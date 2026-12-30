@@ -420,3 +420,30 @@ fn a_plan_claims_its_id_by_frontmatter_and_by_file_name() {
     assert_eq!(id_from_plan_file_name(Path::new("notes.md")), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn printed_idea_command_keeps_flags_and_carries_stdin_details() {
+    let typed: Vec<String> = [
+        "A b",
+        "--why",
+        "it's the goal",
+        "-p",
+        "p1",
+        "--details-file",
+        "-",
+        "--peer",
+        "x-1",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(
+        idea_command(
+            &typed,
+            WAVE_DROPS,
+            Some("two\nlines"),
+            &["--wave-of", "x-2"]
+        ),
+        "fno backlog idea 'A b' --why 'it'\\''s the goal' --details 'two\nlines' --wave-of x-2"
+    );
+}

@@ -2486,6 +2486,8 @@ pub struct IdeaArgs {
     pub peer: Vec<String>,
     pub json_out: bool,
     pub details_file: Option<String>,
+    /// The tail as the caller typed it, so a receipt can print it back.
+    pub typed: Vec<String>,
 }
 
 pub enum ParsedIdea {
@@ -2495,7 +2497,10 @@ pub enum ParsedIdea {
 }
 
 pub fn parse_idea(tail: &[String]) -> ParsedIdea {
-    let mut idea = IdeaArgs::default();
+    let mut idea = IdeaArgs {
+        typed: tail.to_vec(),
+        ..Default::default()
+    };
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
     while i < tail.len() {
@@ -2566,6 +2571,57 @@ fn shlex_quote(token: &str) -> String {
     }
     format!("'{}'", token.replace('\'', "'\\''"))
 }
+
+/// The caller's command again, to paste as printed: every typed argument
+/// except the flags in `drop` (long names), then `extra`. `--details-file -`
+/// becomes `--details <text>`, because a rerun has no stdin to read.
+fn idea_command(typed: &[String], drop: &[&str], details: Option<&str>, extra: &[&str]) -> String {
+    let mut out: Vec<String> = vec!["fno backlog idea".to_string()];
+    let mut tokens = typed.iter();
+    while let Some(arg) = tokens.next() {
+        let name = flag_name(arg).unwrap_or(arg);
+        let takes_value =
+            flag_name(arg).is_some() || matches!(name, "--wave-of" | "--peer" | "--details-file");
+        let value = if takes_value { tokens.next() } else { None };
+        if drop.contains(&name) {
+            continue;
+        }
+        match (name, value) {
+            ("--details-file", Some(v)) if v == "-" => {
+                out.push("--details".to_string());
+                out.push(shlex_quote(details.unwrap_or("")));
+            }
+            _ => {
+                out.push(shlex_quote(arg));
+                out.extend(value.map(|v| shlex_quote(v)));
+            }
+        }
+    }
+    out.extend(extra.iter().map(|e| shlex_quote(e)));
+    out.join(" ")
+}
+
+/// Flags a wave note refuses (it files no node), plus the fold doors.
+const WAVE_DROPS: &[&str] = &[
+    "--blocked-by",
+    "--parent",
+    "--no-epic",
+    "--roadmap-id",
+    "--vision-path",
+    "--project",
+    "--cwd",
+    "--size",
+    "--batch",
+    "--related",
+    "--type",
+    "--priority",
+    "--peer",
+    "--wave-of",
+    "--separate",
+];
+
+/// Flags the two "file it" doors replace.
+const DOOR_DROPS: &[&str] = &["--peer", "--wave-of", "--separate"];
 
 /// Append the wave note to the target's progress_notes under one locked
 /// write, with the keeper's same terminal and missing-target refusals.
@@ -3275,13 +3331,14 @@ fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Re
             .collect();
         lines.push(format!("  {cid}  {status:<10}{score:.2}  \"{title}\""));
     }
+    let details = mint.details.as_deref();
     lines.push(format!(
-        "Same outcome, file it joined: fno backlog idea {} --peer {top}",
-        shlex_quote(&mint.title)
+        "Same outcome, file it joined: {}",
+        idea_command(&idea.typed, DOOR_DROPS, details, &["--peer", &top])
     ));
     lines.push(format!(
-        "Different outcome: fno backlog idea {} --separate",
-        shlex_quote(&mint.title)
+        "Different outcome: {}",
+        idea_command(&idea.typed, DOOR_DROPS, details, &["--separate"])
     ));
     Err(refused(lines.join("\n"), 2))
 }
@@ -3425,7 +3482,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
         return Ok(());
     }
 
-    if add.difficulty.is_some() && !idea.separate {
+    if add.difficulty.is_some() && !idea.separate && idea.peer.is_empty() {
         if let Ok(normalized) =
             wave_normalize_difficulty(add.difficulty.as_deref().expect("checked"))
         {
@@ -3444,10 +3501,11 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
                 }
                 let top = &candidates[0];
                 let top_id = top.get("id").and_then(Value::as_str).unwrap_or("");
-                let wave_command = format!(
-                    "fno backlog idea {} --wave-of {} --difficulty {normalized}",
-                    shlex_quote(&add.title),
-                    top_id,
+                let wave_command = idea_command(
+                    &idea.typed,
+                    WAVE_DROPS,
+                    details.as_deref(),
+                    &["--wave-of", top_id],
                 );
                 let marker = format!(
                     "fold offered: {} status={} holder={} evidence={}",
@@ -3456,10 +3514,8 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
                     top.get("holder").and_then(Value::as_str).unwrap_or("none"),
                     top.get("evidence").and_then(Value::as_str).unwrap_or(""),
                 );
-                let separate_command = format!(
-                    "fno backlog idea {} --separate --difficulty {normalized}",
-                    shlex_quote(&add.title),
-                );
+                let separate_command =
+                    idea_command(&idea.typed, DOOR_DROPS, details.as_deref(), &["--separate"]);
                 if !stdin_is_interactive() {
                     if idea.json_out {
                         println!(
@@ -3479,7 +3535,11 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
                         println!("wave: {wave_command}");
                         println!("separate: {separate_command}");
                     }
-                    return Ok(());
+                    return Err(refused(
+                        "Error: nothing was saved, no id minted. Run one of the printed \
+                         commands: wave adds to the existing node, separate files a new one.",
+                        2,
+                    ));
                 }
                 if confirm(&format!("{marker}. Fold into {top_id}?")) {
                     file_wave(
