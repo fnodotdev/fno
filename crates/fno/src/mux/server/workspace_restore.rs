@@ -45,24 +45,13 @@ pub(crate) enum MuseRevival {
 }
 
 impl super::Core {
-    /// Resume a worker into the placeholder shell a restart left for it, or
-    /// into a new tab of `sid` when there is no untouched one. Returns the
-    /// workspace the worker landed in.
-    pub(super) fn resume_into_seat(
-        &mut self,
-        facts: &HeldWorker,
-        sid: u64,
-        (rows, cols): (u16, u16),
-        plan: Option<&ReentryVerdict>,
-        staged_argv: Option<&[String]>,
-    ) -> Result<(u64, u64, TabId, Option<String>), String> {
-        let (seat, sid) = match self.untouched_seat(facts) {
+    /// The seat a resume takes: the placeholder shell a restart left for this
+    /// worker, with its workspace, or a new tab of `sid`.
+    pub(super) fn seat_for(&self, facts: &HeldWorker, sid: u64) -> (Option<u64>, u64) {
+        match self.untouched_seat(facts) {
             Some((pane, squad)) => (Some(pane), squad),
             None => (None, sid),
-        };
-        let (pane, tab, notice) =
-            self.resume_worker_into(facts, sid, seat, rows, cols, plan, staged_argv)?;
-        Ok((sid, pane, tab, notice))
+        }
     }
 
     /// The held or refused placeholder of this worker that nothing was run in,

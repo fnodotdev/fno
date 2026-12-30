@@ -4767,8 +4767,7 @@ impl Core {
         if dry_run {
             return ResumeOutcome::Planned;
         }
-        // The muse arm lives beside the gesture arms: a muse row never
-        // mints a pane; it revives through the resume door.
+        // A muse row never mints a pane; it revives through the resume door.
         if facts.harness == "muse" {
             return self.resume_muse_arm(client_id, row_name.as_deref(), &facts);
         }
@@ -4846,15 +4845,23 @@ impl Core {
             }
             plan = None;
         }
-        let (sid, pid, tid, fallback_notice) =
-            match self.resume_into_seat(&facts, sid, dims, plan.as_ref(), staged_argv.as_deref()) {
-                Ok(result) => result,
-                Err(error) => {
-                    return ResumeOutcome::Refused {
-                        reason: format!("resume failed: {error}"),
-                    };
-                }
-            };
+        let (seat, sid) = self.seat_for(&facts, sid);
+        let (pid, tid, fallback_notice) = match self.resume_worker_into(
+            &facts,
+            sid,
+            seat,
+            dims.0,
+            dims.1,
+            plan.as_ref(),
+            staged_argv.as_deref(),
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                return ResumeOutcome::Refused {
+                    reason: format!("resume failed: {error}"),
+                };
+            }
+        };
         ResumeOutcome::Resumed {
             pane: pid,
             squad: sid,
