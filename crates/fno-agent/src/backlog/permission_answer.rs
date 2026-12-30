@@ -5,9 +5,10 @@
 //! This module grants nothing. The daemon closes the question once it sends
 //! the answer, and a refusal leaves the question open.
 
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::os::fd::AsFd;
+use std::process::Command;
 
+use crate::bounded_cmd::OutputBounded;
 use crate::paths::AgentsHome;
 
 /// What the answer door said when it refused, in its own words.
@@ -93,7 +94,7 @@ fn route(
 }
 
 /// How long the answer door may take: its daemon call bounds itself at 120 s.
-const DOOR_DEADLINE: Duration = Duration::from_secs(130);
+const DOOR_DEADLINE_S: u64 = 130;
 
 /// `fno-agent` itself takes `ask`; only the `fno` front spells it `mail ask`.
 fn run_door(argv: &[String], proven: bool) -> Result<String, DoorRefusal> {
@@ -106,27 +107,16 @@ fn run_door(argv: &[String], proven: bool) -> Result<String, DoorRefusal> {
 /// passes its own on. A replay (`--unproven`) gets none.
 fn bounded(mut door: Command, proven: bool) -> Result<String, DoorRefusal> {
     let failed = |e: std::io::Error| DoorRefusal(e.to_string());
-    let stdin = if proven {
-        Stdio::inherit()
+    let out = if proven {
+        let own = std::io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(failed)?;
+        door.output_bounded_from(own.into(), DOOR_DEADLINE_S)
     } else {
-        Stdio::null()
-    };
-    let mut child = door
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(failed)?;
-    let started = Instant::now();
-    while child.try_wait().map_err(failed)?.is_none() {
-        if started.elapsed() > DOOR_DEADLINE {
-            // Best effort: the refusal below is what the person reads.
-            drop(child.kill());
-            return Err(DoorRefusal("the answer door did not return".to_string()));
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        door.output_bounded(DOOR_DEADLINE_S)
     }
-    let out = child.wait_with_output().map_err(failed)?;
+    .map_err(failed)?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))

@@ -361,6 +361,7 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         meanwhile: "the worker holds and the session can keep other work moving",
     });
     let filing = crate::outstanding_cmds::AskFiling {
+        permission_hold: true,
         text: file,
         template: false,
         ask: Some("the user answers it at the owning session".to_string()),
@@ -378,7 +379,7 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         job: Vec::new(),
         images: Vec::new(),
     };
-    match crate::outstanding_cmds::file_permission_hold(filing, &ask.cwd) {
+    match crate::outstanding_cmds::file_ask(filing, &ask.cwd) {
         (0, Some(qid)) => Ok(qid),
         (code, _) => Err(HoldError { code }),
     }

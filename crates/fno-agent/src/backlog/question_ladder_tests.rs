@@ -227,6 +227,7 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
         };
         let root = root.path();
         let request = crate::question_intake::IntakeRequest {
+            permission_hold: false,
             question: blocker_file(&blocker),
             template: false,
             ask: Some(blocker.unblock.into()),

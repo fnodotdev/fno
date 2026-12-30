@@ -448,6 +448,7 @@ pub fn outside_question(groups: &[StoredGroup]) -> IntakeRequest {
     }
     options.push("leave everything alone".to_string());
     IntakeRequest {
+        permission_hold: false,
         question,
         template: false,
         ask: None,
@@ -802,6 +803,7 @@ pub fn file_budget_question(
         b.basis
     );
     let req = IntakeRequest {
+        permission_hold: false,
         question,
         template: false,
         ask: None,

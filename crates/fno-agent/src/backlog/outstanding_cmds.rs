@@ -1637,6 +1637,7 @@ fn run_ask(args: &[String]) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let filing = AskFiling {
+        permission_hold: false,
         text,
         template,
         ask,
@@ -1720,6 +1721,8 @@ pub(crate) fn question_file_text(f: QuestionFile) -> String {
 }
 
 pub(crate) struct AskFiling {
+    /// Set by the permission hold alone; see `IntakeRequest::permission_hold`.
+    pub permission_hold: bool,
     pub text: String,
     pub template: bool,
     pub ask: Option<String>,
@@ -1737,16 +1740,8 @@ pub(crate) struct AskFiling {
 /// table: the door `fno inbox outstanding ask` and in-process askers share.
 /// Returns the exit code and the question id.
 pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
-    file(filing, cwd, false)
-}
-
-/// [`file_ask`] for a thread's permission hold, which may have no node.
-pub(crate) fn file_permission_hold(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
-    file(filing, cwd, true)
-}
-
-fn file(filing: AskFiling, cwd: &Path, permission_hold: bool) -> (i32, Option<String>) {
     let AskFiling {
+        permission_hold,
         text,
         template,
         ask,
@@ -1831,6 +1826,7 @@ fn file(filing: AskFiling, cwd: &Path, permission_hold: bool) -> (i32, Option<St
     // records nothing and skips the checks the way it skips the law gates.
     if template {
         let request = crate::question_intake::IntakeRequest {
+            permission_hold: false,
             question: text,
             template: true,
             ask,
@@ -1909,6 +1905,7 @@ fn file(filing: AskFiling, cwd: &Path, permission_hold: bool) -> (i32, Option<St
         }
     }
     let request = crate::question_intake::IntakeRequest {
+        permission_hold,
         question: text,
         template: false,
         ask,
@@ -1936,12 +1933,7 @@ fn file(filing: AskFiling, cwd: &Path, permission_hold: bool) -> (i32, Option<St
             .then(|| crate::escalation::questions_dir(&cwd).join("screens")),
         images,
     };
-    let intake = if permission_hold {
-        crate::question_intake::run_permission_hold_intake
-    } else {
-        crate::question_intake::run_intake
-    };
-    let answer = intake(&request, &home);
+    let answer = crate::question_intake::run_intake(&request, &home);
     for line in &answer.lines {
         eprintln!("{line}");
     }
