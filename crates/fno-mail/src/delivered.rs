@@ -273,12 +273,12 @@ mod tests {
             `@a · fmail-0badc0de1234`\none\ntwo\n`wake x2, newest 5m`";
         let held = held_release(release).unwrap();
         assert_eq!(held.window, "sent 17:24 to 18:23 · held 9m");
-        assert_eq!((held.count, held.mails.len()), (3, 2));
-        assert_eq!(held.mails[0].body, "one\ntwo");
-        assert_eq!(
-            (held.mails[1].sender.as_str(), held.mails[1].id.as_str()),
-            ("wake", "")
-        );
+        assert_eq!(held.count, 3);
+        let [first, fold] = held.mails.as_slice() else {
+            panic!("two entries: {held:?}");
+        };
+        assert_eq!(first.body, "one\ntwo");
+        assert_eq!((fold.sender.as_str(), fold.id.as_str()), ("wake", ""));
         assert!(held_release(&release.replace("3 held", "4 held")).is_none());
         let row = held_row_id(3, &held.window, "u1", 0);
         assert_eq!(
