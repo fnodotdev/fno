@@ -318,6 +318,25 @@ fn note_project_source(seam: &mut Seam, rung: &str, key: &str, value: &str) {
     }
 }
 
+/// claude, gemini and grok take any word on the flag and then fail to start,
+/// so a saved one is checked against the harness's own modes first. A typed
+/// word is the harness's to judge.
+fn foreign_word(harness: &str, mode: &str) -> Option<String> {
+    if !matches!(harness, "claude" | "gemini" | "grok") {
+        return None;
+    }
+    let contract = crate::harness_capabilities::HarnessContract::packaged().ok()?;
+    let modes = contract.harness.get(harness)?.permission_modes.as_ref()?;
+    // claude's help also names `manual`, its current word for `default`.
+    let known = modes.iter().any(|m| m == mode) || (harness == "claude" && mode == "manual");
+    (!known).then(|| {
+        format!(
+            "it is not a {harness} permission mode; valid: {}",
+            modes.join(", ")
+        )
+    })
+}
+
 fn permission_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &str) {
     if stage.scan.permission_value.is_some() || fenced_has(stage, seam, &PERMISSION_FLAGS, None) {
         return;
@@ -329,7 +348,9 @@ fn permission_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &s
     // claude, codex and agy panes read the flag itself; the other pane
     // harnesses take their own spelling.
     let flag = || vec!["--permission-mode".to_string(), mode.clone()];
-    let why = match permission_mappable(harness, &mode, substrate) {
+    let why = match foreign_word(harness, &mode)
+        .map_or_else(|| permission_mappable(harness, &mode, substrate), Err)
+    {
         Err(why) => Some(why),
         Ok(false) => Some(format!(
             "the {harness} {substrate} lane takes no permission mode"

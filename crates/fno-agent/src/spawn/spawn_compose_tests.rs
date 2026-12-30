@@ -1001,6 +1001,15 @@ fn configured_launch_defaults_reach_the_argv() {
         b.stderr
     );
 
+    // A saved codex word never reaches claude, which would not start on it.
+    let foreign = run("permission_mode = \"yolo\"", &["--name", "w", "go"]);
+    assert_eq!(line(&foreign), "spawn --name w go", "{:?}", foreign.stderr);
+    assert!(
+        foreign.stderr.iter().any(|l| l.contains("not applied")),
+        "{:?}",
+        foreign.stderr
+    );
+
     let typed = run(
         all,
         &[
