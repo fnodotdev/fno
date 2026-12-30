@@ -12,6 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::send::{release_budget, reserve_send_budget};
@@ -197,15 +198,17 @@ fn unavailable_refusal(error: &str) -> String {
     )
 }
 
-/// The identity receipt: the pane frame read as JSON while pinning that the
-/// pane still hosts the identity the registry named a moment ago. `Ok`
-/// carries the frame text; `Err` is the refusal, in the Python gate's order.
-fn identity_receipt_frame(
-    session: &str,
-    pane: u64,
-    expected_name: &str,
-    expected_fno_id: &str,
-) -> Result<String, String> {
+/// The `mux pane read --json` answer: the pane's frame and the identity the
+/// mux server joins to it.
+#[derive(Deserialize)]
+struct PaneReceipt {
+    pane_id: Option<u64>,
+    pane_name: Option<String>,
+    registry_fno_id: Option<String>,
+    text: Option<String>,
+}
+
+fn pane_receipt(session: &str, pane: u64) -> Result<PaneReceipt, String> {
     let args: Vec<String> = vec![
         "mux".into(),
         "pane".into(),
@@ -229,7 +232,7 @@ fn identity_receipt_frame(
     // part of the frozen refusal, and the parity normalize translates the
     // "Expecting value: line L column C (char N)" family. char is Python's
     // 0-based offset; a receipt is single-line, so column-1 recovers it.
-    let payload: Value = serde_json::from_slice(&output.stdout).map_err(|err| {
+    let payload: PaneReceipt = serde_json::from_slice(&output.stdout).map_err(|err| {
         format!(
             "pane {pane} identity receipt is invalid JSON (Expecting value: \
                  line {} column {} (char {}))",
@@ -238,23 +241,50 @@ fn identity_receipt_frame(
             err.column().saturating_sub(1),
         )
     })?;
-    if !payload.is_object() || payload.get("pane_id").and_then(Value::as_u64) != Some(pane) {
+    Ok(payload)
+}
+
+/// The row behind a pane the registry holds no binding for: a portal shows a
+/// paneless thread, and only the mux server knows which one. Its receipt names
+/// that row's identity (and names none once a viewer has left its thread), so
+/// a shell pane or an unreadable receipt stays unattributed.
+fn portal_entry<'a>(registry: &'a Registry, session: &str, pane: u64) -> Option<&'a RegistryEntry> {
+    let receipt = pane_receipt(session, pane).ok()?;
+    if receipt.pane_id != Some(pane) {
+        return None;
+    }
+    let id = receipt.registry_fno_id?;
+    let mut rows = registry.entries.iter().filter(|row| {
+        row.mux.is_none()
+            && row.fno_id.as_deref().or(row.harness_session_id.as_deref()) == Some(id.as_str())
+    });
+    let row = rows.next()?;
+    rows.next().is_none().then_some(row)
+}
+
+/// The identity receipt: the pane frame read as JSON while pinning that the
+/// pane still hosts the identity the registry named a moment ago. `Ok`
+/// carries the frame text; `Err` is the refusal, in the Python gate's order.
+fn identity_receipt_frame(
+    session: &str,
+    pane: u64,
+    expected_name: &str,
+    expected_fno_id: &str,
+) -> Result<String, String> {
+    let payload = pane_receipt(session, pane)?;
+    if payload.pane_id != Some(pane) {
         return Err(format!("pane {pane} identity receipt names the wrong pane"));
     }
-    let actual_name = payload.get("pane_name").and_then(Value::as_str);
-    let actual_fno_id = payload.get("registry_fno_id").and_then(Value::as_str);
     // The uuid is the identity; the label may lag a rename.
-    if actual_fno_id != Some(expected_fno_id) {
+    if payload.registry_fno_id.as_deref() != Some(expected_fno_id) {
         return Err(format!(
             "pane {pane} identity mismatch: addressed {expected_name} ({expected_fno_id}) pane hosts {} ({})",
-            actual_name.unwrap_or("<unknown>"),
-            actual_fno_id.unwrap_or("<unknown>"),
+            payload.pane_name.as_deref().unwrap_or("<unknown>"),
+            payload.registry_fno_id.as_deref().unwrap_or("<unknown>"),
         ));
     }
     payload
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+        .text
         .ok_or_else(|| format!("pane {pane} identity receipt has invalid text"))
 }
 
@@ -515,7 +545,7 @@ pub fn run(args: &[String]) -> i32 {
     let registry = load_registry(&registry_path).ok();
     let entry = registry
         .as_ref()
-        .and_then(|r| pane_entry(r, &session, pane));
+        .and_then(|r| pane_entry(r, &session, pane).or_else(|| portal_entry(r, &session, pane)));
     let resolved = match harness_flag.or_else(|| entry.and_then(|e| e.harness.clone())) {
         Some(resolved) => resolved,
         None => {
