@@ -24,6 +24,9 @@ pub struct ClearCaller {
     /// The full session id the harness process above this one records for
     /// itself. No env value and no flag sets it.
     pub process_session: Option<String>,
+    /// The same record before the handle check: one that names another
+    /// session disproves a copied id.
+    pub process_record: Option<String>,
     /// Whether the caller's handle holds a live team.
     pub teamed: bool,
     /// The live teams the caller holds.
@@ -59,6 +62,8 @@ struct Withdrawal {
     reason: String,
     /// The question that stands in for this one, for a duplicate.
     duplicate_of: Option<String>,
+    /// The reason is a lead's ruling, sent from another machine.
+    ruled: bool,
 }
 
 impl From<&str> for Withdrawal {
@@ -66,6 +71,7 @@ impl From<&str> for Withdrawal {
         Self {
             reason: reason.into(),
             duplicate_of: None,
+            ruled: false,
         }
     }
 }
@@ -320,6 +326,12 @@ fn is_own_ask(
     if asker_session.is_some() && caller.process_session.as_deref() == asker_session {
         return true;
     }
+    // A record of another session disproves whatever id the request holds.
+    if let (Some(record), Some(asker_id)) = (caller.process_record.as_deref(), asker_session) {
+        if record != asker_id {
+            return false;
+        }
+    }
     match (
         req.closed_by.as_deref().filter(|value| !value.is_empty()),
         asker_session,
@@ -397,17 +409,20 @@ fn resolve_clear_caller(req: &ClearRequest) -> ClearCaller {
                 .is_some_and(|handle| holds_team(std::slice::from_ref(team), handle))
         })
         .collect();
-    let process_session = process_session(
+    let process_record = process_session(
         &crate::self_identity::ancestry_table(),
         std::os::unix::process::parent_id(),
         &crate::claude_ask::ClaudeHome::from_env().sessions_dirs(),
-    )
-    // A child harness the walk cannot name reaches the parent's record. Its
-    // own session id then disagrees, so both reads must name one session.
-    .filter(|id| ancestry_handle.as_deref() == Some(&*crate::identity::canonical_handle(id)));
+    );
+    let process_session = process_record
+        .clone()
+        // A child harness the walk cannot name reaches the parent's record. Its
+        // own session id then disagrees, so both reads must name one session.
+        .filter(|id| ancestry_handle.as_deref() == Some(&*crate::identity::canonical_handle(id)));
     ClearCaller {
         ancestry_handle,
         process_session,
+        process_record,
         teamed: !teams.is_empty(),
         top: teams.iter().any(|team| Some(team.level) == top_level),
         teams,
@@ -536,6 +551,7 @@ fn stored_id(asked: &Map<String, Value>, closed: &HashSet<String>, typed: &str) 
 /// Whether the caller can withdraw the question on a stated ground: its
 /// asker, the user, a lead whose scope holds its node, or the top lead when
 /// it names no node.
+#[allow(clippy::indexing_slicing)]
 fn check_withdrawer(
     req: &ClearRequest,
     caller: &ClearCaller,
@@ -552,6 +568,11 @@ fn check_withdrawer(
         return Err(Refusal(format!(
             "only its asker or a lead withdraws it, and agent {agent} holds no live team"
         )));
+    }
+    // The rung holder closes the row placed on it, whatever its scope holds.
+    let rung_holder = crate::question_ladder::holder(&question_event["data"]);
+    if rung_holder.is_some() && req.closed_by.as_deref() == rung_holder {
+        return Ok(());
     }
     match field("node") {
         Some(node) if !scope_holds(req, caller, node) => {
@@ -618,6 +639,7 @@ fn check_twin(
     Ok(Withdrawal {
         reason: format!("duplicate of {shown}"),
         duplicate_of: Some(twin),
+        ruled: false,
     })
 }
 
@@ -710,18 +732,38 @@ enum CopyAct {
 /// Carry a withdrawal, or the user's answer given in chat, to the machine
 /// that asked. `None` for every other close: the user's board answer keeps
 /// its own lane, and an agent's answer never travels.
+#[allow(clippy::indexing_slicing)]
 fn act_on_copy(
     req: &ClearRequest,
     caller: &ClearCaller,
     qid: &str,
     question_event: &Value,
     withdrawn: Option<&Withdrawal>,
+    ruled_by: Option<&str>,
 ) -> Option<Result<CopyAct, Refusal>> {
     let machine = crate::question_bus::peer_origin(question_event)?;
     let given: ChatProvenance = Deserialize::deserialize(&req.provenance).unwrap_or_default();
     let quote = given.quote.filter(|quote| !quote.trim().is_empty());
     let chat = given.authority_source.as_deref() == Some("chat_attested");
     let relay = match (withdrawn, req.answer.as_deref(), quote) {
+        (None, Some(text), _) if ruled_by.is_some() => {
+            if question_event["data"][crate::question_bus::TAKES_RULING] != json!(true) {
+                return Some(Err(Refusal(
+                    "the asking machine's build takes no ruling; answer it there".into(),
+                )));
+            }
+            crate::question_bus::Relay::Withdraw {
+                reason: format!(
+                    "ruled by {}: {}",
+                    ruled_by.unwrap_or("a lead"),
+                    cut(text, req.cap)
+                ),
+                duplicate_of: None,
+                expired: false,
+                by_session: req.closed_by.clone(),
+                ruling: Some(crate::question_bus::ruled_digest(&question_event["data"])),
+            }
+        }
         (Some(withdrawn), _, _) => crate::question_bus::Relay::Withdraw {
             reason: withdrawn.reason.clone(),
             duplicate_of: withdrawn
@@ -730,6 +772,7 @@ fn act_on_copy(
                 .map(|twin| crate::numbers::canonical(twin).to_string()),
             expired: matches!(req.ground, Some(WithdrawGround::Expired(_))),
             by_session: req.closed_by.clone(),
+            ruling: None,
         },
         (None, Some(text), Some(quote)) if chat => crate::question_bus::Relay::Chat {
             answer: cut(text, req.cap),
@@ -747,6 +790,12 @@ fn act_on_copy(
         Some(seam) => seam(machine),
         None => crate::question_bus::origin_beats(machine),
     };
+    // A copy closed here alone would lose the ruling.
+    if !beats && ruled_by.is_some() {
+        return Some(Err(Refusal(
+            "the asking machine no longer beats, so a ruling cannot reach it".into(),
+        )));
+    }
     Some(if beats {
         send_to_origin(req, qid, question_event, &relay)
             .map(|note| CopyAct::Sent(format!("outstanding: {shown} was asked on {host}; {note}")))
@@ -790,6 +839,11 @@ fn send_to_origin(
         Ok(true) if chat => {
             Ok("the user's chat answer goes there and closes it on every machine within a minute.".into())
         }
+        Ok(true) if matches!(relay, crate::question_bus::Relay::Withdraw { ruling: Some(_), .. }) => Ok(
+            "your ruling goes there. It stays open here until that machine closes it, and it \
+             records no decision and grants no merge."
+                .into(),
+        ),
         Ok(true) => Ok("the withdrawal goes there and closes it with no answer within a minute.".into()),
         Ok(false) => Err(Refusal(
             "an answer or a withdrawal already went to the asking machine, and the first one stands"
@@ -819,6 +873,11 @@ fn withdrawal_notice(
         from_user: false,
         caveat: None,
         body: Some(match withdrawn.duplicate_of.as_deref() {
+            _ if withdrawn.ruled => format!(
+                "Your question {} was {}. No decision was recorded and it grants no merge.",
+                crate::numbers::display(qid),
+                withdrawn.reason
+            ),
             Some(twin) => format!(
                 "Your question {} closed with no answer: {}. {twin} stands for both. If you \
                  wait on the answer, do not go on without it: end your turn with `<watching \
@@ -844,10 +903,12 @@ pub(crate) fn withdraw_for_peer(
     question_event: &Value,
     reason: &str,
     duplicate_of: Option<String>,
+    ruled: bool,
 ) -> Result<Option<Delivery>, api::ApiError> {
     let withdrawn = Withdrawal {
         reason: reason.to_string(),
         duplicate_of,
+        ruled,
     };
     let (close, line) = close_event(req, qid, None, Some(&withdrawn), None);
     append_close(&req.journal_path, &line, qid).map_err(api::ApiError)?;
@@ -987,6 +1048,7 @@ pub fn run_question_clear() -> i32 {
     0
 }
 
+#[allow(clippy::indexing_slicing)]
 pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
     let provable = match req.answer {
         Some(_) => provable(req),
@@ -1056,6 +1118,8 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         // A scope lead's moot withdrawal names its ruling in --answer and
         // closes as coordination: no decision row, no answer mail.
         let mut lead_reason: Option<Withdrawal> = None;
+        // Who ruled a copy, when the ruling goes to the machine that asked.
+        let mut ruled_by: Option<String> = None;
         // The succession provenance when the closer succeeded the rung's
         // original holder; stamped on the close event in every close arm.
         let mut succession: Option<SucceededRung> = None;
@@ -1195,6 +1259,35 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             } else {
                 own_ask
             }) || user_lane;
+            // A lead that passes this gate on a copy rules it there.
+            // A lead that passes on the user's chat answer rules nothing.
+            let ruling_on_copy = allowed
+                && matches!(authority, Some("role") | Some("agent"))
+                && !user_lane
+                && !own_ask
+                && (holds_rung || scope_lead)
+                && req.answer.is_some()
+                && crate::question_bus::peer_origin(question_event).is_some();
+            if ruling_on_copy {
+                // A rung names who was asked; the role must still be live.
+                if !caller.teamed {
+                    refused += 1;
+                    answer.lines.push(format!(
+                        "outstanding: refused: {shown} takes a ruling from a live lead, and this \
+                         session holds no live role. Nothing was sent."
+                    ));
+                    continue;
+                }
+                if crate::question_ladder::needs_user_here(&question_event["data"]) {
+                    refused += 1;
+                    answer.lines.push(format!(
+                        "outstanding: refused: {shown} is the user's to rule. Nothing was sent."
+                    ));
+                    continue;
+                }
+                let name = rung["holder_name"].as_str().filter(|_| holds_rung);
+                ruled_by = Some(name.unwrap_or(agent).to_string());
+            }
             if !allowed && lead_withdraw {
                 if let Some(ruling) = req.answer.as_deref() {
                     let reason = format!("withdrawn by lead {agent}: {}", cut(ruling, req.cap));
@@ -1228,7 +1321,14 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         // The user's answer given in chat and a withdrawal travel as what
         // they are, never as the user's board answer.
         let mut from_peer = crate::question_bus::peer_origin(question_event).is_some();
-        match act_on_copy(req, &caller, qid, question_event, lead_reason.as_ref()) {
+        match act_on_copy(
+            req,
+            &caller,
+            qid,
+            question_event,
+            lead_reason.as_ref(),
+            ruled_by.as_deref(),
+        ) {
             Some(Ok(CopyAct::Sent(line))) => {
                 answer.lines.push(line);
                 continue;

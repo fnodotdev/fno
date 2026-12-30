@@ -168,6 +168,18 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
     let nudged = std::fs::read_to_string(home.root().join("question-nudged.json")).unwrap();
     assert!(nudged.contains("q-user"));
     assert!(!nudged.contains("q-help"));
+
+    // A lead on another machine gets mail, and a send that saved nothing
+    // leaves the ask to the next sweep.
+    let home = tmp_home("nudge-far");
+    let ladder = LadderDoors {
+        place: |_, _, _| Some(json!({"holder_session": "s-far", "machine": "another-machine"})),
+        mail: |_| 12,
+        ..TEST_LADDER
+    };
+    let cwd = home.root().parent().unwrap().to_path_buf();
+    question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &ladder);
+    assert!(!home.root().join("question-nudged.json").exists());
 }
 
 #[test]
@@ -308,6 +320,7 @@ fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
 
 /// A merged merge question closes whatever its class, and an open one moves
 /// to a lead.
+#[allow(clippy::indexing_slicing)]
 fn closes_and_moves_merge_questions() {
     let home = tmp_home("merge");
     let row = |qid: &str, pr: u64| {
@@ -353,4 +366,32 @@ fn closes_and_moves_merge_questions() {
     assert_eq!(text("/rung/holder_session"), Some("lead-sid"));
     assert_eq!(text("/class"), Some("gate-override"));
     assert!(moved.get("why_user").is_none());
+
+    // With no lead left to take it, the moved question returns to the user.
+    let stored: std::sync::Arc<str> =
+        crate::event_store::journal_text(&index, &["operator_question"]).into();
+    let read = move |_: &Path, _: &AgentsHome| RungFacts {
+        raw: stored.clone(),
+        ..Default::default()
+    };
+    let ladder = LadderDoors {
+        merge: |_, _, _, _, _, _| crate::question_ladder::MergeRoute::User,
+        ..TEST_LADDER
+    };
+    question_sweep_in_at(
+        &home,
+        &emitter,
+        QUESTION_SWEEP_INTERVAL_SECS * 4,
+        Path::new("/repo"),
+        &read,
+        &ladder,
+    );
+    let (asked, _) = crate::question_intake::question_rows(&index);
+    let back = asked.get("D2").map(|row| &row["data"]).unwrap();
+    assert_eq!(
+        back.pointer("/rung/level").and_then(|v| v.as_str()),
+        Some("user")
+    );
+    assert!(back.get(crate::merge_ask::STAMP).is_none());
+    assert!(back["why_user"].is_string());
 }

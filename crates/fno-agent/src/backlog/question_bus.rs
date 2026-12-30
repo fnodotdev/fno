@@ -154,6 +154,10 @@ pub(crate) enum Relay {
         /// The question that stands, by its id on the machine that asked it.
         #[serde(default)]
         duplicate_of: Option<String>,
+        /// A lead ruled it: [`ruled_digest`] of the copy the lead read.
+        /// `reason` then carries the ruling.
+        #[serde(default)]
+        ruling: Option<String>,
     },
 }
 
@@ -181,6 +185,77 @@ impl Relay {
     }
 }
 
+/// The record field an asking machine stamps on what it publishes when it
+/// can take a lead's ruling. A copy without it gets none: an older build
+/// would close the row and drop the checks below.
+pub(crate) const TAKES_RULING: &str = "takes_ruling";
+
+/// What a ruling rules: the question, its options and its class. A climb or
+/// a new stamp leaves it unchanged.
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn ruled_digest(data: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let ruled = json!([data["question"], data["options"], data["class"]]);
+    Sha256::digest(ruled.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A ruling sent to another machine whose copy here is still open.
+pub(crate) struct SentRuling {
+    pub qid: String,
+    pub by_session: Option<String>,
+    pub sent_at: i64,
+    pub reminded: bool,
+}
+
+/// Every ruling this machine sent that no close has answered yet.
+pub(crate) fn rulings_waiting(index: &Path) -> Vec<SentRuling> {
+    let closed = crate::question_intake::question_rows(index).1;
+    let mut out: Vec<SentRuling> = Vec::new();
+    for line in crate::event_store::journal_text(index, &["attention_answer"]).lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(qid) = event.pointer("/data/item_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if event.pointer("/data/relay_refused").is_some() {
+            out.retain(|sent| sent.qid != qid);
+            continue;
+        }
+        if event.pointer("/data/relay_unanswered").is_some() {
+            out.iter_mut()
+                .filter(|sent| sent.qid == qid)
+                .for_each(|sent| sent.reminded = true);
+            continue;
+        }
+        let relay = event.pointer("/data/relay").map(Relay::deserialize);
+        let Some(Ok(Relay::Withdraw {
+            ruling: Some(_),
+            by_session,
+            ..
+        })) = relay
+        else {
+            continue;
+        };
+        let sent_at = event
+            .pointer("/ts")
+            .and_then(Value::as_str)
+            .and_then(crate::event_store::parse_rfc3339_ms);
+        if let (false, Some(sent_at)) = (closed.contains(qid), sent_at) {
+            out.push(SentRuling {
+                qid: qid.to_string(),
+                by_session,
+                sent_at: sent_at / 1000,
+                reminded: false,
+            });
+        }
+    }
+    out
+}
+
 /// The carrier key of a relay on `copy`.
 fn relay_key(relay: &Relay, copy: &str) -> String {
     format!("{}:{copy}", relay.kind())
@@ -197,14 +272,48 @@ fn split_key(key: &str) -> (&str, bool) {
     }
 }
 
+/// The field of the row that marks a refused withdrawal. It frees the copy:
+/// the relays before it no longer stand, so a new one can travel.
+const RELAY_REFUSED: &str = "relay_refused";
+
+/// A superseded `attention_answer` row that notes `mark` on a relayed copy.
+/// No answer fold reads it. The store requires its `sink` and `authority`.
+pub(crate) fn mark_relay(
+    index: &Path,
+    item_id: &str,
+    mark: &str,
+) -> Result<(), crate::backlog::api::ApiError> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("item_id".into(), Value::from(item_id));
+    fields.insert("sink".into(), Value::from("terminal"));
+    fields.insert("authority".into(), Value::from("sink"));
+    fields.insert("superseded".into(), Value::from(true));
+    fields.insert(mark.into(), Value::from(true));
+    crate::events::EventEmitter::new(index, "daemon")
+        .emit_fields("attention_answer", fields)
+        .map_err(|e| crate::backlog::api::ApiError(format!("{mark} {item_id}: {e}")))
+}
+
+/// Drop the withdrawals a refusal ended.
+fn drop_withdrawals(relays: &mut Vec<Relay>) {
+    relays.retain(|relay| !matches!(relay, Relay::Withdraw { .. }));
+}
+
 /// The relays this machine recorded for `item_id`, oldest first.
 pub(crate) fn relays(index: &Path, item_id: &str) -> Vec<Relay> {
-    crate::event_store::journal_text(index, &["attention_answer"])
+    let mut out = Vec::new();
+    for v in crate::event_store::journal_text(index, &["attention_answer"])
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|v| v.pointer("/data/item_id").and_then(Value::as_str) == Some(item_id))
-        .filter_map(|v| Relay::deserialize(v.pointer("/data/relay")?).ok())
-        .collect()
+    {
+        if v.pointer("/data/relay_refused").is_some() {
+            drop_withdrawals(&mut out);
+        } else if let Some(Ok(relay)) = v.pointer("/data/relay").map(Relay::deserialize) {
+            out.push(relay);
+        }
+    }
+    out
 }
 
 /// Whether the machine that asked a question still beats: its fleet beacon
@@ -270,6 +379,8 @@ pub(crate) struct Host {
     pub home: crate::paths::AgentsHome,
     pub graph: PathBuf,
     pub notify: Box<dyn Fn(&str, &str) -> bool>,
+    /// Wakes the lead here that a copied row's rung names.
+    pub wake: Box<dyn Fn(&Value, &str, Option<&str>, &str)>,
     pub deliver: Box<dyn Fn(&crate::question_clear::Delivery, &str) -> String>,
     pub asker_live: fn(&str) -> bool,
 }
@@ -290,6 +401,7 @@ impl Host {
             notify: Box::new(|title, body| {
                 crate::operator_notice::notify_operator_confirmed(title, body, None)
             }),
+            wake: Box::new(crate::question_ladder::wake_holder),
             deliver: Box::new(crate::outstanding_cmds::deliver),
             asker_live: |session| {
                 matches!(
@@ -359,7 +471,9 @@ fn fold(index: &Path) -> Fold {
             let Some(id) = data["item_id"].as_str().map(str::to_string) else {
                 continue;
             };
-            if data["superseded"].as_bool() != Some(true) {
+            if data.get(RELAY_REFUSED).is_some() {
+                drop_withdrawals(out.relays.entry(id).or_default());
+            } else if data["superseded"].as_bool() != Some(true) {
                 out.answers.insert(id, event);
             } else if let Ok(relay) = Relay::deserialize(&data["relay"]) {
                 out.relays.entry(id).or_default().push(relay);
@@ -522,12 +636,16 @@ WHERE machine_id = ? AND closed_at IS NULL"
     for (qid, event) in local.asked.iter().filter(|(_, e)| is_own(e, &me.machine)) {
         let id = SqlValue::Text(qid.clone());
         let published = on_primary.get(qid.as_str()).copied();
+        let mut record = event.clone();
+        if let Some(data) = record.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert(TAKES_RULING.into(), json!(true));
+        }
         if local.closed.get(qid).is_none() && published.is_some_and(|old| old < revision(event)) {
             steps.push((
                 "UPDATE fleet_question SET record = ? \
 WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
                     .to_string(),
-                vec![SqlValue::Text(event.to_string()), mine.clone(), id.clone()],
+                vec![SqlValue::Text(record.to_string()), mine.clone(), id.clone()],
             ));
             continue;
         }
@@ -541,7 +659,7 @@ WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
                     mine.clone(),
                     id,
                     SqlValue::Text(me.host.clone()),
-                    SqlValue::Text(event.to_string()),
+                    SqlValue::Text(record.to_string()),
                 ],
             )),
             (Some(close), true) => steps.push((
@@ -875,6 +993,7 @@ WHERE machine_id = ? AND question_id = ?"
 /// machine's own door. A chat answer records as unproven with the user's
 /// quote, because the relay row travels through stores a worker can write; a
 /// withdrawal closes with no answer.
+#[allow(clippy::indexing_slicing)]
 fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
     let data = &record["data"];
     let (Some(origin_id), Ok(relay)) = (
@@ -931,8 +1050,21 @@ fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
             reason,
             expired,
             duplicate_of,
+            ruling,
             ..
         } => {
+            // Run here too, on this machine's own row and rules: the sender
+            // read a copy.
+            if let Some(read) = &ruling {
+                if *read != ruled_digest(&question["data"]) {
+                    return Applied::Refused("the question changed since it was read".into());
+                }
+                if crate::question_clear::denied_class(question).is_some()
+                    || crate::question_ladder::needs_user_here(&question["data"])
+                {
+                    return Applied::Refused("only the user rules this question".into());
+                }
+            }
             let asker = crate::question_intake::str_field(question, "session_id");
             if let Some(asker) = asker.filter(|session| expired && (me.asker_live)(session)) {
                 return Applied::Refused(format!("its asker {asker} is live and still owns it"));
@@ -946,8 +1078,14 @@ fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
                     .cloned()
                     .unwrap_or(twin)
             });
-            let closed =
-                crate::question_clear::withdraw_for_peer(&req, origin_id, question, &reason, twin);
+            let closed = crate::question_clear::withdraw_for_peer(
+                &req,
+                origin_id,
+                question,
+                &reason,
+                twin,
+                ruling.is_some(),
+            );
             match closed {
                 Ok(notice) => {
                     if let Some(notice) = notice {
@@ -1064,8 +1202,10 @@ WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
         let (origin_id, host) = copy
             .rsplit_once('@')
             .unwrap_or((copy, "the asking machine"));
-        if relayed && key.starts_with("withdraw:") {
+        let withdrawal = relayed && key.starts_with("withdraw:");
+        if withdrawal {
             // An agent's act: the session that withdrew hears, never the user.
+            mark_relay(&me.index(), copy, RELAY_REFUSED).map_err(|error| error.0)?;
             tell_withdrawer(remote, me, key, copy, host, why).map_err(|error| error.0)?;
         } else {
             let title = format!("Your answer to {copy} did not apply");
@@ -1078,13 +1218,17 @@ WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
                 break;
             }
         }
-        remote.execute(
-            &format!(
+        // A refused withdrawal leaves no carrier row, so the next one's key is
+        // free.
+        let done = if withdrawal {
+            "DELETE FROM fleet_question_answer WHERE machine_id = ? AND question_id = ?".to_string()
+        } else {
+            format!(
                 "UPDATE fleet_question_answer SET reported_at = {NOW} \
 WHERE machine_id = ? AND question_id = ?"
-            ),
-            &[mine.clone(), SqlValue::Text(key.to_string())],
-        )?;
+            )
+        };
+        remote.execute(&done, &[mine.clone(), SqlValue::Text(key.to_string())])?;
         reported += 1;
     }
     Ok(reported)
@@ -1236,6 +1380,7 @@ FROM fleet_question WHERE machine_id != ?"
                 }
                 crate::provider_cap::append_questions_row(&index, &record)?;
                 copied += 1;
+                wake_if_ours(me, &id, local_copy, &record);
             }
         } else if !open && local.asked.contains_key(&id) && !local.closed.contains_key(&id) {
             let reason = format!("closed on {host}: {}", text(4));
@@ -1257,6 +1402,23 @@ FROM fleet_question WHERE machine_id != ?"
     }
     hosts.sort();
     Ok((copied, closed, images_materialized, hosts))
+}
+
+/// Wake the lead of this machine a copied row newly names. The asking
+/// machine cannot reach it.
+#[allow(clippy::indexing_slicing)]
+fn wake_if_ours(me: &Host, id: &str, before: Option<&Value>, record: &Value) {
+    let data = &record["data"];
+    let rung = &data["rung"];
+    let holder = crate::question_ladder::holder(data);
+    if rung["machine"].as_str() != Some(me.machine.as_str())
+        || holder.is_none()
+        || before.is_some_and(|row| crate::question_ladder::holder(&row["data"]) == holder)
+    {
+        return;
+    }
+    let question = data["question"].as_str().unwrap_or("");
+    (me.wake)(rung, id, data["node"].as_str(), question);
 }
 
 fn fetch_record(remote: &Remote, machine: &str, qid: &str) -> Result<Option<Value>, String> {

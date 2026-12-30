@@ -1382,6 +1382,25 @@ fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
             "a withdrawal is no ruling"
         );
     }
+
+    // A rung that names a session with no live team gives it no withdrawal.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-held", None);
+    req.provenance = json!({});
+    req.ground = Some(expired("x"));
+    req.closed_by = Some("s-was-lead".into());
+    let caller = req.caller.as_mut().unwrap();
+    caller.ancestry_handle = Some("01a0cbdd".into());
+    caller.asker_live = Some(no);
+    let mut held = ask_from("q-held", "s-w", "which lane?");
+    held["data"]["rung"] = json!({"level": "lead", "holder_session": "s-was-lead"});
+    seed_question(&req, &held);
+    let result = run_clear(&req);
+    assert!(
+        result.lines[0].contains("holds no live team"),
+        "{:?}",
+        result.lines
+    );
 }
 
 /// On a copy, the user's chat answer and a withdrawal travel marked as what
@@ -1395,15 +1414,19 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
         "relayed_by": "01a0cbdd", "quote": "yes close"});
     let role = json!({"authority_source": "role", "decided_by": "01a0cbdd"});
     let unquoted = json!({"authority_source": "chat_attested", "decided_by": "user"});
-    // (provenance or a withdrawal, the origin beats, exit, relays, closes)
-    for (name, provenance, beats, code, relayed, closed) in [
-        ("chat", Some(&chat), true, 0, 1, 0),
-        ("chat, origin gone", Some(&chat), false, 0, 0, 1),
-        ("role", Some(&role), true, 3, 0, 0),
-        ("role, origin gone", Some(&role), false, 3, 0, 0),
-        ("no quote", Some(&unquoted), true, 3, 0, 0),
-        ("withdrawal", None, true, 0, 1, 0),
-        ("withdrawal, origin gone", None, false, 0, 0, 1),
+    // (provenance or a withdrawal, the origin beats, its build takes a
+    // ruling, exit, relays, closes)
+    for (name, provenance, beats, takes, code, relayed, closed) in [
+        ("chat", Some(&chat), true, false, 0, 1, 0),
+        ("chat, rung holder", Some(&chat), true, true, 0, 1, 0),
+        ("chat, origin gone", Some(&chat), false, false, 0, 0, 1),
+        ("role, old origin", Some(&role), true, false, 3, 0, 0),
+        ("role, no live role", Some(&role), true, true, 3, 0, 0),
+        ("role", Some(&role), true, true, 0, 1, 0),
+        ("role, origin gone", Some(&role), false, true, 3, 0, 0),
+        ("no quote", Some(&unquoted), true, true, 3, 0, 0),
+        ("withdrawal", None, true, false, 0, 1, 0),
+        ("withdrawal, origin gone", None, false, false, 0, 0, 1),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let mut req = request(&tmp, "q-9@hostb", provenance.map(|_| "yes"));
@@ -1426,7 +1449,16 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
         copy["data"]["origin_machine"] = json!("m-other");
         copy["data"]["origin_question_id"] = json!("q-9");
         copy["data"]["host"] = json!("hostb");
+        if takes {
+            copy["data"]["takes_ruling"] = json!(true);
+        }
+        if name == "chat, rung holder" {
+            copy["data"]["rung"] = json!({"level": "lead", "holder_session": "test-agent"});
+        }
         seed_question(&req, &copy);
+        if name == "role, no live role" {
+            req.caller.as_mut().unwrap().teamed = false;
+        }
 
         let result = run_clear(&req);
 
@@ -1444,6 +1476,14 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
                 assert_eq!(relayed_by.as_deref(), Some("01a0cbdd"));
             }
             (Some(Relay::Withdraw { expired, .. }), None) => assert!(*expired),
+            (
+                Some(Relay::Withdraw {
+                    reason,
+                    ruling: Some(_),
+                    ..
+                }),
+                Some(_),
+            ) => assert!(reason.starts_with("ruled by 01a0cbdd: yes"), "{reason}"),
             (None, _) => {}
             other => panic!("{name}: {other:?}"),
         }
@@ -1607,4 +1647,17 @@ fn only_the_asking_process_withdraws_when_the_close_names_the_run() {
         let closed = result.exit_code == 0;
         assert_eq!(closed, allowed, "{name}: {:?}", result.lines);
     }
+
+    // Outside a worktree the close carries an env id, which a session can
+    // export. Its own process record still names it.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-run", None);
+    req.closed_by = Some(asker.to_string());
+    req.provenance = json!({});
+    let caller = req.caller.as_mut().unwrap();
+    caller.ancestry_handle = Some("b46339b3".to_string());
+    caller.process_record = Some(other.to_string());
+    seed_question(&req, &ask_with_session("q-run", "b46339b3", asker));
+    let result = run_clear(&req);
+    assert_ne!(result.exit_code, 0, "an exported id: {:?}", result.lines);
 }

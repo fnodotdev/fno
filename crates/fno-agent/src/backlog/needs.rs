@@ -2109,7 +2109,7 @@ pub(crate) fn row_cwd(data: &Value) -> &str {
 
 /// The PRs a question names. A subject can be absent, so the text counts too,
 /// but only as `PR P`: a bare `#2` in prose can mean an option or an issue.
-fn question_prs(data: &Value) -> Vec<u64> {
+pub(crate) fn question_prs(data: &Value) -> Vec<u64> {
     if crate::question_ladder::machine_blocker(data) {
         return Vec::new();
     }
@@ -2151,17 +2151,15 @@ pub(crate) fn ask_subject_resolved(
 }
 
 /// A named PR no longer needs an answer only on a positive read: merged on
-/// one of the question's nodes, or read closed. An unread PR holds the row.
+/// one of the question's nodes, or read closed, in the asker's repo both ways.
+/// The same number in another repo, or an unread PR, holds the row.
 fn pr_settled(
     pr: u64,
     data: &Value,
     nodes: &[String],
     facts: &crate::question_sweep::RungFacts,
 ) -> bool {
-    let merged = nodes
-        .iter()
-        .any(|n| facts.merged_prs.get(n).is_some_and(|prs| prs.contains(&pr)));
-    merged || facts.pr_open.get(&(row_cwd(data).to_string(), pr)) == Some(&false)
+    crate::merge_ask::settled(pr, data, nodes, facts)
 }
 
 /// Every PR number `text` names: `PR P` with any page separator, and `#P`

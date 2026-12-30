@@ -225,12 +225,23 @@ fn fold_facts(
     for (n, p) in merged {
         merged_prs.entry(n.to_string()).or_default().push(*p);
     }
+    // The asker's checkout and every node sit in one repo.
+    let repo = "github.com/o/r".to_string();
     crate::question_sweep::RungFacts {
         statuses: statuses
             .iter()
             .map(|(n, s)| (n.to_string(), s.to_string()))
             .collect(),
         merged_prs,
+        merged_repos: merged
+            .iter()
+            .map(|(n, p)| (n.to_string(), vec![(*p, repo.clone())]))
+            .collect(),
+        pr_repos: statuses
+            .iter()
+            .map(|(n, _)| (n.to_string(), vec![repo.clone()]))
+            .collect(),
+        repos: [("/repo".to_string(), repo.clone())].into(),
         ..Default::default()
     }
 }
@@ -269,6 +280,15 @@ fn a_done_node_holds_a_question_until_the_pr_it_names_reads_closed() {
             vec![("q-pr".to_string(), "node-closed: x-gone done".to_string())]
         );
     }
+    // The same number merged in another repo is not this node's PR.
+    let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-far","question":"Close PR 3212?","cwd":"/repo","node":"x-gone"}}"#;
+    let mut facts = fold_facts(&[("x-gone", "done")], &[]);
+    facts.pr_open.insert(("/repo".to_string(), 3212), false);
+    facts
+        .pr_repos
+        .insert("x-gone".into(), vec!["github.com/o/other".into()]);
+    assert!(settled_questions(raw, &facts).is_empty());
+
     // A bare `#99` in prose names no PR, so it reads nothing and holds nothing.
     let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-opt","question":"Take option #99?","cwd":"/repo","node":"x-gone"}}"#;
     let facts = fold_facts(&[("x-gone", "done")], &[]);

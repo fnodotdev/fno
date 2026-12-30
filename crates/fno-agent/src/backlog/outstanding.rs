@@ -140,6 +140,8 @@ pub struct Outstanding {
     pub blockers_with_no_lead: usize,
     /// Merge questions no live lead holds, by number.
     pub merge_asks_with_no_lead: Vec<String>,
+    /// Rulings sent to another machine that have not closed there, by number.
+    pub rulings_waiting: Vec<String>,
 }
 
 impl Outstanding {
@@ -149,6 +151,7 @@ impl Outstanding {
             && self.queued.is_empty()
             && self.blockers_with_no_lead == 0
             && self.merge_asks_with_no_lead.is_empty()
+            && self.rulings_waiting.is_empty()
             && self.captures.is_empty()
             && self.lane.is_empty()
             && self.verdicts.is_empty()
@@ -238,6 +241,12 @@ impl Outstanding {
                 "merge_asks_with_no_lead".into(),
                 json!(self.merge_asks_with_no_lead),
             );
+        }
+        if let Some(map) = out
+            .as_object_mut()
+            .filter(|_| !self.rulings_waiting.is_empty())
+        {
+            map.insert("rulings_waiting".into(), json!(self.rulings_waiting));
         }
         out
     }
@@ -832,6 +841,10 @@ pub fn collect(src: &Sources, verdicts: Result<Vec<Value>, String>) -> Result<Ou
             .collect(),
         blockers_with_no_lead: crate::question_ladder::blockers_with_no_lead(&src.questions),
         merge_asks_with_no_lead: crate::question_ladder::merge_asks_with_no_lead(&src.questions),
+        rulings_waiting: crate::question_bus::rulings_waiting(&src.questions)
+            .iter()
+            .map(|sent| crate::numbers::display(&sent.qid))
+            .collect(),
         questions,
     })
 }
@@ -1019,6 +1032,14 @@ pub fn render(o: &Outstanding, ctx: &RenderCtx) -> String {
 --answer \"<ruling>\"",
             plural(o.merge_asks_with_no_lead.len() as u64, "merge question"),
             o.merge_asks_with_no_lead.join(", ")
+        ));
+        lines.push(String::new());
+    }
+
+    if !o.rulings_waiting.is_empty() {
+        lines.push(format!(
+            "Ruling sent to the asking machine, not closed there yet: {}.",
+            o.rulings_waiting.join(", ")
         ));
         lines.push(String::new());
     }

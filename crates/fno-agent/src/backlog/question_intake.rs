@@ -1270,6 +1270,7 @@ already waits ({}). Answer it or clear it; the asker amends it with a \
             "question": req.question,
             "blocks": req.blocks,
             "rung": req.rung,
+            "cwd": req.cwd,
         });
         let cwd = req
             .cwd
@@ -1277,16 +1278,16 @@ already waits ({}). Answer it or clear it; the asker amends it with a \
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let mut facts = crate::question_sweep::read_closed_rung_facts(&cwd, home);
+        // This ask is not stored yet, so the facts hold no repo for its cwd.
+        if let Some(repo) = crate::merge_ask::repo_of(&cwd) {
+            facts
+                .repos
+                .insert(crate::needs::row_cwd(&ask_data).to_string(), repo);
+        }
         let merged = merge_pr.and_then(|pr| {
-            let row = json!({"cwd": req.cwd});
-            if let Some(repo) = crate::merge_ask::repo_of(&cwd) {
-                facts
-                    .repos
-                    .insert(crate::needs::row_cwd(&row).to_string(), repo);
-            }
             let mut nodes: Vec<String> = node.map(str::to_string).into_iter().collect();
             nodes.extend(req.blocks.iter().cloned());
-            crate::merge_ask::settled(pr, &row, &nodes, &facts)
+            crate::merge_ask::settled(pr, &ask_data, &nodes, &facts)
                 .then(|| format!("pr-merged: PR {pr} merged"))
         });
         if let Some(reason) =
