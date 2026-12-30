@@ -215,8 +215,10 @@ pub(super) fn mail_sections<'a>(
         } else {
             2
         };
-        if out[at].len() < SECTION_CAP {
-            out[at].push(r);
+        if let Some(section) = out.get_mut(at) {
+            if section.len() < SECTION_CAP {
+                section.push(r);
+            }
         }
     }
     out
@@ -1426,6 +1428,6 @@ index 3333333..4444444 100644
         assert_eq!(you.len(), 1);
         assert_eq!(focused.len(), 1);
         assert_eq!(between.len(), 1);
-        assert_eq!(between[0].ts, "4");
+        assert_eq!(between.first().map(|r| r.ts.as_str()), Some("4"));
     }
 }

@@ -299,6 +299,27 @@ fn mailed(verdict: fno::app_api::mail_door::MailVerdict) -> Reply {
     }
 }
 
+/// The user's mail rides the board's beat: the unread rows for the badge and
+/// the recent rows for the thread list. A broken read sends `None`. False
+/// when the window is gone.
+async fn send_mail(out: &UnboundedSender<Reply>) -> bool {
+    let unread = fno::app_api::mail_door::unread(None).await;
+    if out.send(Reply::MailUnread(unread)).is_err() {
+        return false;
+    }
+    let threads = fno::app_api::mail_door::threads().await;
+    out.send(Reply::MailThreads(threads)).is_ok()
+}
+
+/// One card reply, beside the poll loop so a slow door never holds a read.
+fn spawn_mail_reply(out: UnboundedSender<Reply>, reply: MailReply) {
+    tokio::spawn(async move {
+        let verdict = fno::app_api::mail_door::reply(&reply.id, &reply.text).await;
+        // A closed window has nobody left to tell.
+        out.send(Reply::MailReplied { reply, verdict }).ok();
+    });
+}
+
 /// The poll thread's handle. Dropping it stops the thread at its next wake.
 pub struct Poller {
     asks: UnboundedSender<Ask>,
@@ -356,14 +377,7 @@ impl Poller {
                             if out.send(Reply::Board(Box::new(board.clone()))).is_err() {
                                 return;
                             }
-                            // The user's unread mail rides the same beat; a
-                            // broken read sends None and the badge hides.
-                            let unread = fno::app_api::mail_door::unread(None).await;
-                            if out.send(Reply::MailUnread(unread)).is_err() {
-                                return;
-                            }
-                            let threads = fno::app_api::mail_door::threads().await;
-                            if out.send(Reply::MailThreads(threads)).is_err() {
+                            if !send_mail(&out).await {
                                 return;
                             }
                         }
@@ -396,11 +410,7 @@ impl Poller {
                                 true
                             }
                             Ok(Some(Ask::MailReply(reply))) => {
-                                let verdict =
-                                    fno::app_api::mail_door::reply(&reply.id, &reply.text).await;
-                                if out.send(Reply::MailReplied { reply, verdict }).is_err() {
-                                    return;
-                                }
+                                spawn_mail_reply(out.clone(), reply);
                                 true
                             }
                             Ok(Some(Ask::ChatMail { to, text })) => {
