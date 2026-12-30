@@ -4306,7 +4306,7 @@ fn finish_spawn_request(
             params.insert("spawned_by_cwd".into(), Value::String(c));
         }
     }
-    if fno_agent::spawn_place::relay_leg(params) {
+    if params.contains_key("spawned_by_explicit") {
         let text = |key: &str| params.get(key).and_then(Value::as_str).map(String::from);
         if let Some(session) = text("spawned_by_session") {
             fno_agent::spawn_lineage::set_explicit_parent(
