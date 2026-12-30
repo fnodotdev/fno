@@ -376,12 +376,12 @@ pub(crate) fn release(session_id: &str, held_for_s: i64, clear: bool) -> (Value,
     let cut = crate::mail_inflight::first_marked(&rows, &drain_id);
     let waits_on_flight = cut == Some(0);
     merged.truncate(cut.unwrap_or(merged.len()));
-    // An unconfirmed try can have landed: never type those again.
-    let landed = match (&lock, &sid) {
-        (Ok(_), Some(sid)) => retire_landed(&mut merged, sid, handle, &bus, &msgs),
-        _ => 0,
+    // Rows an unconfirmed try typed: ack what the transcript now shows.
+    let (landed, unseen) = match (&lock, &sid) {
+        (Ok(_), Some(sid)) => ack_landed(sid, handle, &bus, &msgs),
+        _ => (0, 0),
     };
-    let more = cut.is_some();
+    let more = cut.is_some() || unseen > 0;
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;
@@ -466,23 +466,12 @@ fn deliver_batch(
         crate::mail_inflight::mark(sid, id);
     }
     let state = deliver_held(sid, &turn);
+    for id in &ids {
+        crate::mail_inflight::unmark(sid, id);
+    }
     if !state.reached() {
         let reason = state.reason().map(|r| truncate_160(r.to_string()));
-        // The bytes may be in, not yet on record. The marks then stay, so no
-        // lane types these rows until they expire and the transcript shows.
-        let may_be_in = reason.as_deref().is_some_and(|r| {
-            ["not-confirmed", "probe-unavailable", "unreadable"]
-                .iter()
-                .any(|word| r.contains(word))
-        });
-        for id in &ids {
-            if may_be_in {
-                // The lane's own mark drops one of these on a miss.
-                crate::mail_inflight::mark(sid, id);
-            } else {
-                crate::mail_inflight::unmark(sid, id);
-            }
-        }
+        settle_miss(sid, merged, reason.as_deref());
         return Err(reason);
     }
     retire(merged, &state, sid, handle, bus, msgs);
@@ -509,31 +498,51 @@ fn retire(
     }
 }
 
-/// Drop from `merged` the rows a digest in `sid`'s transcript already carries,
-/// and ack the leading ones. A later one is passed when the rest delivers.
-fn retire_landed(
-    merged: &mut Vec<Value>,
-    sid: &str,
-    handle: &str,
-    bus: &std::path::Path,
-    msgs: &[Value],
-) -> usize {
+/// After a missed try: when the bytes may be in, not yet on record, `rows`
+/// are parked for good. They stay unread, and the state row keeps a sender's
+/// retry off them.
+fn settle_miss(sid: &str, rows: &[Value], reason: Option<&str>) {
+    let may_be_in = reason.is_some_and(|r| {
+        ["not-confirmed", "probe-unavailable", "unreadable"]
+            .iter()
+            .any(|word| r.contains(word))
+    });
+    if !may_be_in {
+        return;
+    }
+    for m in rows {
+        let id = str_field(m, "id", "?");
+        if crate::mail_inflight::park(sid, &id) {
+            let from = str_field(m, "from", "?");
+            crate::mail_receipt::record(&id, &DeliveryState::Injected, &from, sid);
+        }
+    }
+}
+
+/// Ack the parked rows a digest in `sid`'s transcript shows. Returns how many
+/// it acked and how many still wait.
+fn ack_landed(sid: &str, handle: &str, bus: &std::path::Path, msgs: &[Value]) -> (usize, usize) {
+    let parked = crate::mail_inflight::parked(sid);
+    if parked.is_empty() {
+        return (0, 0);
+    }
     let Some(transcript) = crate::mail_inject::recipient_transcript(sid) else {
-        return 0;
+        return (0, parked.len());
     };
-    let ids: Vec<String> = merged.iter().map(|m| str_field(m, "id", "?")).collect();
+    let ids: Vec<String> = parked.iter().cloned().collect();
     let typed = typed_in_digest(&transcript, &ids);
-    let lead = ids.iter().take_while(|id| typed.contains(*id)).count();
-    retire(
-        &merged[..lead],
-        &DeliveryState::Injected,
-        sid,
-        handle,
-        bus,
-        msgs,
+    let rows: Vec<Value> = dedupe_keep_order_by_id(
+        msgs.iter()
+            .filter(|m| typed.contains(&str_field(m, "id", "?")))
+            .filter(|m| crate::mail_control_drain::deliverable(m))
+            .cloned()
+            .collect(),
     );
-    merged.retain(|m| !typed.contains(&str_field(m, "id", "?")));
-    typed.len()
+    retire(&rows, &DeliveryState::Injected, sid, handle, bus, msgs);
+    for id in &typed {
+        crate::mail_inflight::unpark(sid, id);
+    }
+    (typed.len(), parked.len() - typed.len())
 }
 
 /// A retry follows its try by minutes, so its digest sits near the end of a

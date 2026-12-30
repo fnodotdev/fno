@@ -116,3 +116,38 @@ pub(crate) fn first_marked(rows: &[&Value], session: &str) -> Option<usize> {
     rows.iter()
         .position(|m| live.contains(crate::bus_read::str_field(m, "id")))
 }
+
+/// The rows of `session` a release typed without proof they landed. No end:
+/// a lane never types such a row again; an ack or the transcript clears it.
+fn typed_dir(session: &str) -> PathBuf {
+    let key = crate::spawn_context::session_identity_key(session);
+    crate::state_layout::place_in(
+        &crate::mail_hold::state_root(),
+        "mail-hold",
+        &format!("{key}.typed"),
+    )
+}
+
+/// Record `row` as typed into `session`. True when written.
+pub(crate) fn park(session: &str, row: &str) -> bool {
+    let plain = row.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if session.is_empty() || row.is_empty() || !plain {
+        return false;
+    }
+    let dir = typed_dir(session);
+    std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join(row), "").is_ok()
+}
+
+pub(crate) fn unpark(session: &str, row: &str) -> bool {
+    std::fs::remove_file(typed_dir(session).join(row)).is_ok()
+}
+
+pub(crate) fn parked(session: &str) -> std::collections::HashSet<String> {
+    let Ok(entries) = std::fs::read_dir(typed_dir(session)) else {
+        return Default::default();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}

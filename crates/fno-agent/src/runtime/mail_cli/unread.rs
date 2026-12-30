@@ -71,7 +71,16 @@ pub fn run(args: &[String]) -> i32 {
     for warning in &warnings {
         eprintln!("{warning}");
     }
-    let unread = unread_listing(&msgs, &name, cursor.as_deref());
+    let mut unread = unread_listing(&msgs, &name, cursor.as_deref());
+    // A row typed without proof it landed stays unread after the cursor
+    // passes it, since no other lane prints it again.
+    let parked = crate::mail_inflight::parked(&name);
+    let behind: Vec<_> = unread_listing(&msgs, &name, None)
+        .into_iter()
+        .filter(|m| parked.contains(str_field(m, "id")))
+        .filter(|m| !unread.iter().any(|u| std::ptr::eq(*u, *m)))
+        .collect();
+    unread.splice(0..0, behind);
 
     if json_out || !std::io::stdout().is_terminal() {
         println!("{}", json_array(&unread));
