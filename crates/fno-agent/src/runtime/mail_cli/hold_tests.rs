@@ -30,7 +30,7 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         struct ReleaseCount {
             held_count: usize,
         }
-        let result: ReleaseCount = serde_json::from_value(release(sid, 0)).unwrap();
+        let result: ReleaseCount = serde_json::from_value(release(sid, 0, true).0).unwrap();
         assert_eq!(result.held_count, 1);
     });
 }

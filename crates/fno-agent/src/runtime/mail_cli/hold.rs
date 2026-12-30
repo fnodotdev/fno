@@ -4,6 +4,7 @@
 //! store. The receipt and help name do-not-disturb (DND); the command
 //! is `hold`.
 
+use super::send::engine::deliver_live_guarded;
 use crate::mail_header::{render_held_release, HeldMessage, HeldRelease};
 use crate::mail_hold::{clock_description, hold_store, live_hold, max_hold, put_hold};
 use crate::mail_notify_self::read_bus;
@@ -11,12 +12,12 @@ use crate::paths::AgentsHome;
 use crate::spawn_context::{resolve_self_identity, OwnedDisposition};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::io::Write as _;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fno_mail::hold::SetBy;
 use fno_mail::session::SessionId;
+use fno_mail::state::DeliveryState;
+use fno_mail::turn::TurnText;
 
 /// The identity refusal shared by both commands: hold writes a record for one
 /// session, so an unprovable self is a hard stop, not a default.
@@ -116,7 +117,9 @@ pub fn run_hold(args: &[String]) -> i32 {
 
     if off {
         let was_on = live_hold(&session_id, chrono::Utc::now()).is_some();
-        let result = release(&session_id, 0);
+        // A miss stays on the bus, and the arm's release timer retries it.
+        let (result, _) = release(&session_id, 0, true);
+        emit_release_marker(&result);
         if result.get("hold_cleared").and_then(Value::as_bool) != Some(true) {
             eprintln!("hold NOT off: the hold record could not be removed, so {handle} still holds mail. Retry, or check the mail-hold store.");
             return 1;
@@ -279,15 +282,56 @@ pub fn run_hold_release(args: &[String]) -> i32 {
         std::thread::sleep(nap);
     }
     let held_for_s = started.elapsed().as_secs() as i64;
-    let result = release(session.as_str(), held_for_s);
+    let (mut result, mut more) = release(session.as_str(), held_for_s, true);
+    emit_release_marker(&result);
+    let mut said = verdict(&result);
+    let mut nap = RETRY_FIRST;
+    while retry_due(&result, more) && started.elapsed() < RETRY_BOUND {
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(RETRY_CAP);
+        // A newer hold has its own timer, and that one owns the mail.
+        if live_hold(session.as_str(), chrono::Utc::now()).is_some() {
+            break;
+        }
+        (result, more) = release(session.as_str(), held_for_s, false);
+        let now_said = verdict(&result);
+        if now_said != said {
+            emit_release_marker(&result);
+            said = now_said;
+        }
+    }
     println!("{}", serde_json::to_string(&result).unwrap_or_default());
     0
 }
 
-/// Drain the held bus for `session_id` and remove its hold record. The
-/// clock text is read before the record goes, and the record goes first so
-/// the lanes the drain hands over to read no hold.
-pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
+/// The first wait after a missed release, doubled up to [`RETRY_CAP`].
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_CAP: Duration = Duration::from_secs(60);
+/// The timer gives up here; the mail stays on the bus for the prompt drain.
+const RETRY_BOUND: Duration = Duration::from_secs(24 * 3600);
+
+fn outcome_of(result: &Value) -> (&str, &str) {
+    let field = |k| result.get(k).and_then(Value::as_str).unwrap_or("");
+    (field("outcome"), field("miss_reason"))
+}
+
+fn verdict(result: &Value) -> (String, String) {
+    let (outcome, reason) = outcome_of(result);
+    (outcome.to_string(), reason.to_string())
+}
+
+/// True while held mail is still owed: a miss, or rows behind another
+/// sender's in-flight one. A session with no row can take nothing.
+fn retry_due(result: &Value, more: bool) -> bool {
+    let (outcome, reason) = outcome_of(result);
+    reason != "no-registry-row" && (outcome == "inject-missed" || more)
+}
+
+/// Drain the held bus for `session_id`. `clear` removes its hold record
+/// first, so the lanes the drain hands over to read no hold; a retry passes
+/// false so it can never remove a newer hold. The second value is true when
+/// rows were left behind an in-flight one.
+pub(crate) fn release(session_id: &str, held_for_s: i64, clear: bool) -> (Value, bool) {
     let session = SessionId::parse(session_id).ok();
     let clock_text = session
         .as_ref()
@@ -295,8 +339,8 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
         .map(|h| clock_description(&h))
         .unwrap_or_else(|| "no hold".to_string());
     let hold_cleared = match &session {
-        Some(s) => hold_store().clear(s).is_ok(),
-        None => true,
+        Some(s) if clear => hold_store().clear(s).is_ok(),
+        _ => true,
     };
 
     let home = AgentsHome::from_env();
@@ -306,6 +350,13 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
     let forms = [crate::spawn_context::session_identity_key(&drain_id)];
     let handle = session_id;
 
+    // One releaser per session: `--off`, the timer and a re-armed timer
+    // would otherwise each type the same rows.
+    let lock = crate::agent_lock::AgentLock::acquire(
+        &home,
+        &format!("mail-release-{}", crate::mail_hold::identity_key(&drain_id)),
+        Duration::from_secs(5),
+    );
     let bus = crate::mail_paths::state_bus_dir(&home);
     let msgs = read_bus(&bus);
     let mut merged: Vec<Value> = Vec::new();
@@ -323,12 +374,17 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
     }
     let rows: Vec<&Value> = merged.iter().collect();
     let cut = crate::mail_inflight::first_marked(&rows, &drain_id);
+    let waits_on_flight = cut == Some(0);
     merged.truncate(cut.unwrap_or(merged.len()));
+    let more = cut.is_some();
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;
     let mut outcome = "empty".to_string();
-    if held_count > 0 {
+    if lock.is_err() || waits_on_flight {
+        outcome = "inject-missed".to_string();
+        miss_reason = Some("release-busy".to_string());
+    } else if held_count > 0 {
         match (&entry, &sid) {
             (Some(entry), Some(sid)) => {
                 let messages: Vec<HeldMessage> = merged
@@ -345,30 +401,47 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
                     harness: entry.harness.clone(),
                     messages,
                 });
-                match crate::mail_envelope::render_at(
+                let turn = crate::mail_envelope::render_at(
                     &json!({"mode": "held-release", "body": digest}),
                     &AgentsHome::shared_registry_json(),
-                ) {
-                    Ok(framed) => {
-                        let (delivered, reason) = deliver_live(sid, &framed);
-                        if delivered {
+                )
+                .and_then(|framed| TurnText::held_release(&framed).map_err(|e| e.to_string()));
+                match turn {
+                    Ok(turn) => {
+                        let ids: Vec<String> =
+                            merged.iter().map(|m| str_field(m, "id", "?")).collect();
+                        // The prompt drain stops at a marked row, so it
+                        // never renders what is being typed.
+                        for id in &ids {
+                            crate::mail_inflight::mark(&drain_id, id);
+                        }
+                        let state = deliver_held(sid, &turn);
+                        if state.reached() {
                             outcome = "delivered".to_string();
                             for form in &forms {
-                                for m in &merged {
+                                for id in &ids {
                                     crate::mail_notify_self::advance_main_cursor(
-                                        &bus,
-                                        &msgs,
-                                        form,
-                                        &str_field(m, "id", "?"),
+                                        &bus, &msgs, form, id,
                                     );
                                 }
                             }
                             for m in &merged {
+                                // Without the state row a sender's retry
+                                // would type this message a second time.
+                                crate::mail_receipt::record(
+                                    &str_field(m, "id", "?"),
+                                    &state,
+                                    &str_field(m, "from", "?"),
+                                    &drain_id,
+                                );
                                 crate::mail_notify_self::emit_marker(handle, m, "printed");
                             }
                         } else {
+                            for id in &ids {
+                                crate::mail_inflight::unmark(&drain_id, id);
+                            }
                             outcome = "inject-missed".to_string();
-                            miss_reason = reason;
+                            miss_reason = state.reason().map(|r| truncate_160(r.to_string()));
                         }
                     }
                     Err(exc) => {
@@ -385,9 +458,7 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
         }
     }
 
-    emit_release_marker(handle, held_count, &outcome, held_for_s);
-
-    json!({
+    let result = json!({
         "handle": handle,
         "clock": clock_text,
         "held_count": held_count,
@@ -396,7 +467,8 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
         "outcome": outcome,
         "miss_reason": miss_reason,
         "hold_cleared": hold_cleared,
-    })
+    });
+    (result, more)
 }
 
 /// The release marker, in the hybrid row shape the deleted Python emitter
@@ -404,12 +476,14 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
 /// state-root store (`paths.state_dir() / "events.jsonl"`), never the
 /// agents-home journal. A failed commit warns to stderr and swallows, as
 /// Python's emitter did.
-fn emit_release_marker(handle: &str, held_count: usize, outcome: &str, held_for_s: i64) {
+fn emit_release_marker(result: &Value) {
+    let pick = |k: &str| result.get(k).cloned().unwrap_or(Value::Null);
     let data = json!({
-        "handle": handle,
-        "held_count": held_count,
-        "outcome": outcome,
-        "held_for_s": held_for_s,
+        "handle": pick("handle"),
+        "held_count": pick("held_count"),
+        "outcome": pick("outcome"),
+        "miss_reason": pick("miss_reason"),
+        "held_for_s": pick("held_for_s"),
     });
     let mut row = data.clone();
     row["ts"] = json!(chrono::Utc::now().to_rfc3339());
@@ -526,50 +600,29 @@ fn register_session_row(
     })
 }
 
-/// One delivery attempt over the inject path: the current binary re-entered
-/// as `mail-inject` with the framed payload on stdin. Success is exit 0; a
-/// clean failure surfaces the inject outcome's own reason when it prints one.
-fn deliver_live(session_id: &str, framed: &str) -> (bool, Option<String>) {
-    let exe = crate::agent_binary::resolve();
-    let mut child = match Command::new(exe)
-        .args(["mail-inject", "--session", session_id])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                false,
-                Some(truncate_160(format!("deliver-raised:OSError: {e}"))),
-            )
-        }
+/// One delivery attempt over the same lane ladder a send walks: pane, codex
+/// thread, keeper, daemon or control socket, by the recipient's row. Guarded,
+/// because nobody watches a release.
+fn deliver_held(session_id: &str, turn: &TurnText) -> DeliveryState {
+    let row = crate::client_commands::load_registry_entries(&AgentsHome::shared_registry_json())
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.get("harness_session_id").and_then(Value::as_str) == Some(session_id));
+    let Some(row) = row else {
+        return DeliveryState::failed("no-registry-row");
     };
+    let mut reasons = Vec::new();
+    let state = deliver_live_guarded(&row, turn, "mail-hold", &mut reasons);
+    // A codex turn that went out unanswered can be running: typing it again
+    // would deliver twice.
+    if reasons
+        .iter()
+        .chain(state.reason().map(str::to_string).iter())
+        .any(|r| r.contains(crate::codex_inject::TURN_UNACKED))
     {
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        let _ = stdin.write_all(framed.as_bytes());
+        return DeliveryState::Injected;
     }
-    match child.wait_with_output() {
-        Ok(out) if out.status.success() => (true, None),
-        Ok(out) => {
-            let reason = std::str::from_utf8(&out.stdout)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| {
-                    v.get("outcome")
-                        .and_then(|o| o.get("reason"))
-                        .and_then(Value::as_str)
-                        .or_else(|| v.get("reason").and_then(Value::as_str))
-                        .map(str::to_string)
-                });
-            (false, reason)
-        }
-        Err(e) => (
-            false,
-            Some(truncate_160(format!("deliver-raised:OSError: {e}"))),
-        ),
-    }
+    state
 }
 
 fn str_field(m: &Value, key: &str, blank: &str) -> String {
