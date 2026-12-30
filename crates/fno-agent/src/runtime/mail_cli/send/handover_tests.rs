@@ -206,3 +206,34 @@ fn ends_without_typing(places: &Places, now: u64) {
     ask(places, &[send("m8", "worker-a", STARTER)]);
     assert!(run(places, now, DeliveryState::Injected).is_empty());
 }
+
+/// A release retry that meets a newer hold types nothing: the gate reads the
+/// session id, and the digest gets no own-send pass from the timer's stamp.
+#[test]
+fn a_held_digest_stays_out_of_a_pane_under_a_new_hold() {
+    use crate::mail_hold::tests::{registry_row, with_hold_env, write_registry};
+    const SID: &str = "ffffabcd-1111-2222-3333-444455556666";
+    with_hold_env(|dir| {
+        write_registry(dir, serde_json::json!([registry_row("worker", SID)]));
+        let _name = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "claude");
+        let _sid = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", SID);
+        crate::mail_hold::put_hold(
+            SID,
+            chrono::Duration::minutes(5),
+            false,
+            fno_mail::hold::SetBy::Conversation,
+            "conversation",
+        )
+        .unwrap();
+        let entry = serde_json::json!({
+            "harness_session_id": SID,
+            "mux": {"session": "main", "pane_id": 3},
+        });
+        let digest = "1 held messages · sent 13:23 · held 3m\n`@a · fmail-1`\nhi";
+        let mut reasons = Vec::new();
+        let state =
+            super::super::engine::mail_inject_pane(&entry, digest, Some(&mut reasons), true);
+        assert!(!state.reached());
+        assert_eq!(reasons, ["bus-only"]);
+    });
+}

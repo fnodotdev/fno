@@ -803,7 +803,8 @@ pub(super) fn mail_inject_pane(
     else {
         return refused(reasons, "no-session-id");
     };
-    if !crate::mail_hold::gate(session, Some(wrapped), chrono::Utc::now()).deliver {
+    // The hold is keyed by the session id: the mux session name matches no row.
+    if !crate::mail_hold::gate(&sid, Some(wrapped), chrono::Utc::now()).deliver {
         return refused(reasons, BUS_ONLY_POLICY);
     }
     // A submit into a pane showing an option prompt dismisses the payload

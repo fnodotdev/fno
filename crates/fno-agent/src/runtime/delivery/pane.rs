@@ -136,6 +136,11 @@ pub(crate) fn deliver_via_pane_state(
             return Err(reason);
         }
     }
+    // Asked again right before typing: a hold can start during the quiet wait.
+    let verdict = crate::mail_hold::gate(session, Some(text), chrono::Utc::now());
+    if !verdict.deliver {
+        return Err("bus-only");
+    }
     let mut transport = PaneTransport {
         server: server.to_string(),
         address: pane_id.to_string(),
@@ -145,9 +150,7 @@ pub(crate) fn deliver_via_pane_state(
         // hold is the user's; under a live conversation hold the directive
         // waits with everything else. A plain send carries no pass and the
         // pane's DND refusal stands.
-        hold_pass: crate::mail_hold::gate(session, Some(text), chrono::Utc::now())
-            .pass
-            .is_some(),
+        hold_pass: verdict.pass.is_some(),
     };
     let typed_since = now_ms();
     let marker = typed_marker(text);

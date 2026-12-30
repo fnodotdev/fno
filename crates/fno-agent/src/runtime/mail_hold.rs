@@ -829,7 +829,12 @@ pub fn gate_with(
             None => return deliver(None),
         }
     };
-    if caller_is_recipient(&sid) {
+    // A release digest is never the session's own send, though its timer
+    // carries the recipient's stamp; it waits on a newer hold.
+    let digest = body
+        .and_then(|b| b.lines().next())
+        .is_some_and(crate::mail_header::is_held_release_line);
+    if !digest && caller_is_recipient(&sid) {
         return deliver(Some("own"));
     }
     // A conversation hold keeps others out of the user's chat. The user's own
