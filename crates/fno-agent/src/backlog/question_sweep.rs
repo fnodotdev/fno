@@ -469,7 +469,6 @@ fn move_merge_questions(
             fields.remove("why_user");
             fields.insert("class".into(), json!("gate-override"));
             fields.insert(crate::merge_ask::STAMP.into(), json!(true));
-            fields.insert(crate::merge_ask::STAMP.into(), json!(true));
             let context = fields.entry("context").or_insert_with(|| json!({}));
             if let Some(context) = context.as_object_mut() {
                 let deadline = crate::provider_cap::epoch_to_rfc3339(now + 86_400);

@@ -631,12 +631,18 @@ pub(crate) fn blockers_with_no_lead(index: &Path) -> usize {
 /// board, so the outstanding listing counts them.
 pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
     let (asked, closed) = crate::question_intake::question_rows(index);
+    let here = crate::claims::machine_id();
     let waiting: Vec<(&str, Option<&str>)> = asked
         .iter()
         .filter_map(|(qid, row)| {
             let data = row.pointer("/data")?;
-            (!closed.contains(qid) && crate::merge_ask::stamped(data))
-                .then(|| (qid.as_str(), holder(data)))
+            // Another machine's held row is not ours to judge: its lead is
+            // not in this registry.
+            let elsewhere = data["origin_machine"].as_str().is_some_and(|m| m != here);
+            (!closed.contains(qid)
+                && crate::merge_ask::stamped(data)
+                && !(elsewhere && holder(data).is_some()))
+            .then(|| (qid.as_str(), holder(data)))
         })
         .collect();
     if waiting.is_empty() {

@@ -379,4 +379,19 @@ fn merge_route_reads_the_auto_merge_switch_and_the_chain() {
     assert_ne!(route(on), MergeRoute::User);
     assert_eq!(route("[auto_merge]\nenabled = false\n"), MergeRoute::User);
     assert_eq!(route("[auto_merge\n"), MergeRoute::User, "unreadable");
+
+    // Another machine's row counts only with no holder: its lead is not ours
+    // to judge.
+    let index = crate::provider_cap::questions_path(&home);
+    for (qid, holder) in [("q-held", json!("s-far")), ("q-unheld", Value::Null)] {
+        let row = json!({"ts": "2026-12-30T00:00:00Z", "type": "operator_question",
+            "source": "target", "data": {"question_id": qid, "question": "Merge PR 5?",
+                "origin_machine": "another-machine", "team_merge": true,
+                "rung": {"level": "lead", "holder_session": holder}}});
+        crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    }
+    assert_eq!(
+        merge_asks_with_no_lead(&index),
+        vec![crate::numbers::display("q-unheld")]
+    );
 }
