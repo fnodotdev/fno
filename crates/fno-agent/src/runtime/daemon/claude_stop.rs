@@ -412,10 +412,28 @@ pub(super) fn exited_row_verdict(
             Err(reason) => unreadable = Some(reason.to_string()),
         }
     }
+    // A codex thread lives in the shared app-server, so no pid and no socket
+    // above can speak for it. Loaded is not a running turn: it sends the stop
+    // down the normal path, which reads whether a turn runs.
+    if super::is_codex_thread_entry(entry) {
+        match super::rm_teardown::codex_thread_id(entry) {
+            None => unreadable = Some("the row names no codex thread id".to_string()),
+            Some(thread) => match crate::codex_inject::thread_loaded(thread) {
+                Ok(true) => {
+                    return ExitedRowVerdict::Live(format!("codex has thread {thread} loaded"))
+                }
+                // A missing or refused socket: the server and its turns are
+                // gone.
+                Ok(false) | Err("no-daemon") => {}
+                Err(reason) => {
+                    unreadable = Some(format!("codex's loaded threads did not answer ({reason})"));
+                }
+            },
+        }
+    }
     // The claude legs: does any account root's roster host the session, and
     // does a live argv hold it? Other harnesses have no existing helper that
-    // answers here (codex threads stay unchecked; a follow-up node tracks
-    // giving them a check).
+    // answers here.
     if entry.harness_kind() == Harness::Claude {
         let sid = entry
             .harness_session_id
