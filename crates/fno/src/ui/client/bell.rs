@@ -245,15 +245,14 @@ pub(crate) fn adopt(view: &mut View) {
 }
 
 /// Busy mode's predicate: any agent row carrying busy state, the same
-/// fields the badges paint - a dnd hold (`[DND]` or `[HELD]`) or held mail
-/// (`[N queued]`). `held_conversation` adds nothing: the hold-store
-/// projection stamps it only beside `dnd` (hold_marks.rs), so every
-/// machine-armed hold already reads through `dnd`.
+/// fields the badges paint - a dnd hold (`[DND]`) or held mail
+/// (`[N queued]`). A `[HELD]` row never counts: the person's own typing
+/// arms that hold, so counting it opens the panel over every message.
 fn layout_busy(view: &View) -> bool {
     view.layout
         .agents
         .iter()
-        .any(|a| a.dnd || a.mail_held.unwrap_or(0) > 0)
+        .any(|a| !a.held_conversation && (a.dnd || a.mail_held.unwrap_or(0) > 0))
 }
 
 /// Busy mode shows the decisions side panel: while a row is busy,
