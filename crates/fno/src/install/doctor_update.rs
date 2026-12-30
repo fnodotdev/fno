@@ -1793,20 +1793,14 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
     }
 }
 
-/// The `--adopt` door's restart: swap a daemon that runs an older build, and
-/// return what the closing line adds when it could not.
-pub(crate) fn restart_after_adopt(agent: &Path) -> String {
+/// What the `--adopt` door's closing line adds. The swap already restarted a
+/// drifted daemon through `pr-watch refresh`, so this only reads the result.
+pub(crate) fn adopt_closing_note(agent: &Path) -> String {
     let home = fno_agent::paths::AgentsHome::from_env();
     if let Some(hold) = fno_agent::hold_marker::read_hold(&home) {
         return adopt_restart_note(Some(&hold.reason), None);
     }
-    chained_restart_if_drifted(agent, false);
-    let failure = RESTART_FAILURE.get();
-    let problem = match daemon_verdict(agent, failure) {
-        Ok(line) => failure.map(|_| line),
-        Err(line) => Some(line),
-    };
-    adopt_restart_note(None, problem.as_deref())
+    adopt_restart_note(None, daemon_verdict(agent, None).err().as_deref())
 }
 
 /// Empty when there is no hold and no problem to report.

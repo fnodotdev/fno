@@ -227,7 +227,7 @@ gh secret set APPLE_NOTARY_ISSUER_ID --repo fnodotdev/fno --body "<issuer-uuid>"
 
 ### Update a release install
 
-Run `fno update`. It installs the newest GitHub release. After it, run `fno restart` once. Your agents keep running. The install line restarts the daemon itself. Each release also sets the oldest version that still works. Below that version, `fno` refuses every command except `fno update` and `fno doctor`, and it prints the fix.
+Run `fno update`. It installs the newest GitHub release. After it, run `fno restart` once. Your agents keep running. The update and the install line restart an older daemon themselves. Each release also sets the oldest version that still works. Below that version, `fno` refuses every command except `fno update` and `fno doctor`, and it prints the fix.
 
 Plugin updates are separate. In Claude Code, run `/plugin update`.
 

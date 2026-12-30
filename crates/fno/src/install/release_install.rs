@@ -577,9 +577,7 @@ pub(crate) fn adopt_release(unpacked: &Path) -> i32 {
             ),
         }
     }
-    // The files are in place. A daemon that started on the older build keeps
-    // serving it while any agent is live, so swap it now.
-    let restart = crate::doctor_update::restart_after_adopt(&bin.join("fno-agent"));
+    let restart = crate::doctor_update::adopt_closing_note(&bin.join("fno-agent"));
     println!(
         "fno update: done; {} runs {running}.{restart}",
         bin.join(FRONT_DOOR).display()
