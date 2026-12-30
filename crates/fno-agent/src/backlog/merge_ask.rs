@@ -248,6 +248,7 @@ pub(crate) const MERGE_HOP: &str = "merge-ask";
 pub(crate) fn on_the_users_board(raw: &str, settled: &[(String, String)]) -> Vec<(String, Value)> {
     let (asked, closed) = crate::needs::open_question_rows(raw);
     let rules = crate::question_ladder::Rules::default();
+    let here = crate::claims::machine_id();
     let mut out: Vec<(String, Value)> = asked
         .into_iter()
         .filter(|(qid, data)| {
@@ -259,7 +260,10 @@ pub(crate) fn on_the_users_board(raw: &str, settled: &[(String, String)]) -> Vec
             let moved = data["via"]
                 .as_array()
                 .is_some_and(|via| via.iter().any(|hop| hop["action"] == MERGE_HOP));
+            // Each machine moves its own rows, as the ladder's climb does.
+            let elsewhere = data["origin_machine"].as_str().is_some_and(|m| m != here);
             !closed.contains(qid)
+                && !elsewhere
                 && !settled.iter().any(|(id, _)| id == qid)
                 && !moved
                 && !lead_asked

@@ -311,7 +311,11 @@ fn closes_and_moves_merge_questions() {
             r#"{{"ts":"2026-12-30T02:10:57Z","type":"operator_question","source":"target","data":{{"question_id":"{qid}","question":"Merge PR {pr} at fc6af5d973?","class":"irreversible","why_user":"irreversible","cwd":"/repo","node":"x-{pr}"}}}}"#
         )
     };
-    let raw = format!("{}\n{}", row("D1", 1), row("D2", 2));
+    let elsewhere = row("D3", 3).replace(
+        r#""cwd":"/repo""#,
+        r#""cwd":"/repo","origin_machine":"another-machine""#,
+    );
+    let raw = format!("{}\n{}\n{elsewhere}", row("D1", 1), row("D2", 2));
     let read = move |_: &Path, _: &AgentsHome| {
         let mut facts = RungFacts {
             raw: raw.as_str().into(),
@@ -336,6 +340,10 @@ fn closes_and_moves_merge_questions() {
     let (asked, closed) = crate::question_intake::question_rows(&index);
     assert!(closed.contains("D1"), "the merged one closes");
     assert!(!closed.contains("D2"));
+    assert!(
+        !asked.contains_key("D3"),
+        "another machine's row stays as it is"
+    );
     let moved = asked.get("D2").and_then(|row| row.get("data")).unwrap();
     let text = |path: &str| moved.pointer(path).and_then(serde_json::Value::as_str);
     assert_eq!(text("/rung/holder_session"), Some("lead-sid"));
