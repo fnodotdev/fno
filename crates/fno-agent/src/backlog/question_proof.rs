@@ -67,6 +67,8 @@ pub(crate) enum Held {
     BadSignature {
         host: String,
     },
+    /// Nothing names the machine this row must come from.
+    NoHost,
     /// A confirmed machine signed a row that names another one.
     WrongHost {
         signer: String,
@@ -83,6 +85,9 @@ pub(crate) fn open(
     fields: &[Value],
     hosts: &[&str],
 ) -> Result<(), Held> {
+    if hosts.is_empty() {
+        return Err(Held::NoHost);
+    }
     if hosts.iter().any(|host| view.forgotten(host)) {
         return Err(Held::Forgotten);
     }
@@ -203,15 +208,14 @@ fn unknown_line(count: usize, hosts: &BTreeMap<String, Option<String>>) -> Strin
 }
 
 /// What waits, one line per unknown-machine group and per known machine and
-/// reason. All unknown machines share one line, so an invented host cannot
-/// add lines.
+/// reason. All unknown machines share one line, whatever hosts they name.
 pub(crate) fn waiting(held: &[Held]) -> Vec<Waiting> {
     let mut unknown: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut unknown_rows = 0;
     let mut known: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
     for why in held {
         match why {
-            Held::Forgotten => {}
+            Held::Forgotten | Held::NoHost => {}
             Held::Unknown { host, fingerprint } => {
                 unknown_rows += 1;
                 let key = unknown.entry(host.clone()).or_default();

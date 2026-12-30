@@ -484,6 +484,8 @@ fn a_row_applies_only_with_a_confirmed_proof() {
         assert_eq!(got, want, "{name}");
     }
     assert!(open(&view, Some(&good), "answer", &fields, &["hostb"]).is_err());
+    let nowhere = open(&view, Some(&good), "question", &fields, &[]);
+    assert_eq!(nowhere, Err(Held::NoHost));
     assert_eq!(std::fs::read(&pins).unwrap(), before, "open never pins");
     forget(&pins, "hostb").unwrap();
     let view = trusted(&pins).unwrap();
@@ -566,7 +568,11 @@ fn an_older_builds_rows_wait_and_then_apply() {
     let grant = format!("merge-grant:fno#7@{}", "a1".repeat(20));
     let shot = tb.path().join("shot.png");
     std::fs::write(&shot, b"png").unwrap();
-    for (qid, images) in [("q-old", json!([])), ("../q-path", json!([shot]))] {
+    for (qid, images) in [
+        ("q-old", json!([])),
+        ("q-relay", json!([])),
+        ("../q-path", json!([shot])),
+    ] {
         let event = json!({"ts": "2026-12-01T00:00:00Z", "type": "operator_question",
             "source": "test", "data": {"question_id": qid, "question": "merge it?",
             "asker": "s-1", "session_id": "s-1", "subject": grant, "images": images}});
@@ -585,13 +591,30 @@ fn an_older_builds_rows_wait_and_then_apply() {
     assert_eq!(notices.borrow().len(), 1, "a restart repeats no notice");
 
     beat(remote, &b).unwrap();
-    assert_eq!(beat(remote, &a).unwrap().copied, 2);
+    assert_eq!(beat(remote, &a).unwrap().copied, 3);
     let copy = fold(&a.index()).asked.remove("../q-path@hostb").unwrap();
     assert_eq!(
         copy.pointer("/data/images/0").and_then(Value::as_str),
         shot.to_str(),
-        "an id with a separator writes no file here"
+        "a shot is written under a plain file name only"
     );
+
+    // An unsigned withdrawal leaves its question open.
+    let withdraw = Relay::Withdraw {
+        reason: "not needed".into(),
+        expired: false,
+        by_session: Some("s-lead".into()),
+        duplicate_of: None,
+        ruling: None,
+    };
+    assert!(crate::attention_arm::append_relay_row(&a.home, "q-relay@hostb", &withdraw).unwrap());
+    beat(remote, &a).unwrap();
+    strip("UPDATE fleet_question_answer SET proof = NULL");
+    beat(remote, &b).unwrap();
+    assert!(!fold(&b.index()).closed.contains_key("q-relay"));
+    beat(remote, &a).unwrap();
+    beat(remote, &b).unwrap();
+    assert!(fold(&b.index()).closed.contains_key("q-relay"));
 
     crate::attention_arm::append_answer_row(
         &a.home,
@@ -604,16 +627,19 @@ fn an_older_builds_rows_wait_and_then_apply() {
     )
     .unwrap();
     beat(remote, &a).unwrap();
-    strip("UPDATE fleet_question_answer SET proof = NULL");
+    strip("UPDATE fleet_question_answer SET proof = NULL WHERE question_id = 'q-old@hostb'");
     let waits = beat(remote, &b).unwrap();
     assert_eq!((waits.answers_applied, waits.answers_refused), (0, 0));
     beat(remote, &a).unwrap();
     assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
 
-    // A refusal with no proof tells nobody and is decided again.
-    strip("UPDATE fleet_question_answer SET refused = 'forged'");
+    // A refusal under any other stamp tells nobody, and the answer applies.
+    strip(
+        "UPDATE fleet_question_answer SET refused = 'kept', stamp_proof = 'other', \
+         applied_at = NULL WHERE question_id = 'q-old@hostb'",
+    );
     assert_eq!(beat(remote, &a).unwrap().refusals_reported, 0);
-    beat(remote, &b).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
     let left = remote
         .execute(
             "SELECT refused FROM fleet_question_answer WHERE refused IS NOT NULL",
