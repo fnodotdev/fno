@@ -4,7 +4,7 @@
 //! proof that a pane's child ended.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::{mux_pane_is_absent, CASCADE_TIMEOUT};
 use crate::pane_stop::MuxCallError;
@@ -120,18 +120,17 @@ pub(super) fn keeper_list() -> Result<Vec<ListedKeeper>, MuxCallError> {
         .map_err(|err| format!("the pane keeper list is unreadable: {err}").into())
 }
 
-/// The minute of margin absorbs a wall clock that was stepped after boot.
+/// A stepped wall clock moves the boot reading, and reading a running worker's
+/// socket as older than the boot would free it. An unknown boot is not earlier.
 fn predates_boot(socket: &Path) -> bool {
-    let uptime = Duration::from_nanos(crate::MonotonicTimestamp::now().as_nanos());
-    if uptime.is_zero() {
-        return false;
-    }
-    let Some(boot) = SystemTime::now().checked_sub(uptime) else {
+    let Some(boot_ms) = crate::host_boot_epoch_ms() else {
         return false;
     };
+    let margin = Duration::from_secs(crate::boot_revival::BOOT_DRIFT_S);
+    let boot = UNIX_EPOCH + Duration::from_millis(boot_ms.unsigned_abs());
     std::fs::symlink_metadata(socket)
         .and_then(|meta| meta.modified())
-        .is_ok_and(|made| made + Duration::from_secs(60) < boot)
+        .is_ok_and(|made| made + margin < boot)
 }
 
 /// Why the row's keeper child cannot be called gone, `None` when it can. No

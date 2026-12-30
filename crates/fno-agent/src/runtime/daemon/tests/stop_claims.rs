@@ -443,6 +443,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         None,
     );
     let unread = Some("no claim was released");
+    let held = format!("keeper child pid {pid} still runs");
     // A socket file made before this boot: a reboot left it.
     let rebooted = short_home("oldboot");
     let oldsock = old_socket(&rebooted);
@@ -460,7 +461,15 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             down,
             none.clone(),
             keeper(pid),
-            Some(words.as_str()),
+            Some(held.as_str()),
+        ),
+        // A live row, its server gone: `pane kill` cannot work.
+        (
+            "livedown",
+            down,
+            none.clone(),
+            keeper(pid),
+            Some(held.as_str()),
         ),
         (
             "stalesock",
@@ -495,7 +504,11 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
         // The swept shape: exited, no recorded pid, only the pane ref.
         let mut row = ask_row("w", Some("2020-01-01T00:00:00Z"));
-        row.status = AgentStatus::Exited;
+        row.status = if tag.starts_with("live") {
+            AgentStatus::Live
+        } else {
+            AgentStatus::Exited
+        };
         row.harness = Some("codex".into());
         row.fno_id = Some("w-own".into());
         row.mux = Some(state::MuxRef {
@@ -565,7 +578,13 @@ fn assert_the_shared_probe_reads_the_keeper() {
         "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"stale\":\"no listener\",\"socket\":\"{}\"}}]'",
         old_socket(&rebooted).display()
     );
-    let fresh = r#"echo '[{"session":"main","pane_key":"7","stale":"no listener"}]'"#;
+    // A socket made this boot says nothing about its child.
+    let new_socket = rebooted.root().join("main-8.sock");
+    std::fs::File::create(&new_socket).unwrap();
+    let fresh = format!(
+        "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"stale\":\"no listener\",\"socket\":\"{}\"}}]'",
+        new_socket.display()
+    );
     let none = "printf '%s' '[]'";
     let gone = "echo 'no such pane: 7' >&2; exit 1";
     let down = "echo 'cannot reach session main: connection refused' >&2; exit 1";
@@ -573,7 +592,7 @@ fn assert_the_shared_probe_reads_the_keeper() {
         ("down-held", down, held.as_str(), PaneProbe::Unknown),
         ("lost-held", gone, held.as_str(), PaneProbe::Unknown),
         ("down-blind", down, "exit 1", PaneProbe::Unknown),
-        ("down-stale", down, fresh, PaneProbe::Unknown),
+        ("down-stale", down, fresh.as_str(), PaneProbe::Unknown),
         ("down-ended", down, ended.as_str(), PaneProbe::Absent),
         // After a reboot: no server, no keeper, at most a socket file.
         ("reboot-bare", down, none, PaneProbe::Absent),
