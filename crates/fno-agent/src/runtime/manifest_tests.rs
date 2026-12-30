@@ -303,7 +303,8 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         No database for now. Orders stay in plain files and\n       we decide again when there are more than a hundred a\n       \
         day.\n    5. Type something else\n\n  \u{2191}/\u{2193} to navigate \u{b7} enter to select \u{b7} esc to cancel\n\
         \u{2500}\u{2500}\u{2500} zml130 \u{2500}";
-    for screen in [plan, long_menu] {
+    let narrow = plan.replace("esc to cancel", "esc to\n   cancel");
+    for screen in [plan, long_menu, narrow.as_str()] {
         let v = m.evaluate(&view(screen)).expect("a rule matches");
         assert_eq!(v.rule_id, "live_blocked_form", "{screen}");
     }

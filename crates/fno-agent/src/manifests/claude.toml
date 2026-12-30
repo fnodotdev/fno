@@ -103,10 +103,10 @@ region = "bottom_non_empty_lines(40)"
 gate = { all = [
   { any = [
     { all = [
-      { regex = '[Ee]nter to select[^\n]*(\n[^\n]*){0,2}\z' },
-      { regex = '[Ee]sc to cancel[^\n]*(\n[^\n]*){0,2}\z' },
+      { regex = '[Ee]nter\s+to\s+select[^\n]*(\n[^\n]*){0,2}\z' },
+      { regex = '[Ee]sc\s+to\s+cancel[^\n]*(\n[^\n]*){0,2}\z' },
     ] },
-    { regex = '(?ms)^\s*\x{276f}\s*[0-9]\..*[Ee]sc to cancel[^\n]*(?-s:(\n.*){0,2})\z' },
+    { regex = '(?ms)^\s*\x{276f}\s*[0-9]\..*[Ee]sc\s+to\s+cancel[^\n]*(?-s:(\n.*){0,2})\z' },
   ] },
   { not = { regex = '[Ee]sc to interrupt[^\n]*(\n[^\n]*){0,7}\z' } },
 ] }

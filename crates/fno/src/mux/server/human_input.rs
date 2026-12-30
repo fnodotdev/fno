@@ -176,6 +176,7 @@ fn shows_permission_prompt(harness: &str, screen: &str) -> bool {
             .is_some_and(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
     });
     selected
+        && footer_is_last(screen)
         && fno_agent::runtime::manifest::evaluate_screen_json(harness, screen)
             .ok()
             .and_then(|v| serde_json::from_value::<ScreenVerdict>(v).ok())
@@ -186,6 +187,33 @@ fn shows_permission_prompt(harness: &str, screen: &str) -> bool {
                     "permission_prompt" | "approval_prompt" | "live_blocked_form"
                 )
             })
+}
+
+/// Does "esc to cancel" close the screen: within its last three lines,
+/// wrapped or not, with no composer line among them? An idle agent that
+/// quotes a prompt has its composer below the quote.
+fn footer_is_last(screen: &str) -> bool {
+    let mut tail: Vec<&str> = screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(3)
+        .collect();
+    tail.reverse();
+    let composer = tail.iter().any(|line| {
+        line.strip_prefix(|c: char| matches!(c, '\u{276f}' | '\u{203a}' | '\u{2595}'))
+            .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    });
+    let words: Vec<&str> = tail
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    !composer
+        && words
+            .join(" ")
+            .to_ascii_lowercase()
+            .contains("esc to cancel")
 }
 
 /// The `operator_submit` journal row: where and when a human pressed Enter.
@@ -1072,7 +1100,7 @@ mod tests {
         };
         show(
             &mut core,
-            "Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No\r\n",
+            "Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No\r\nesc to cancel\r\n",
         );
         core.input_tail_at(pane, b"1", t0);
         core.input_tail_at(pane, b"\r", t0);
@@ -1099,6 +1127,24 @@ mod tests {
              enter to confirm \u{b7} esc to cancel\r\n",
         );
         core.input_tail_at(pane, b"1", t0 + Duration::from_secs(20));
+        // A half-width pane wraps the plan footer.
+        show(
+            &mut core,
+            "Would you like to proceed?\r\n\u{276f} 1. Yes\r\n  2. No\r\n\
+             ctrl+g to edit in Vim \u{b7} esc to\r\n   cancel\r\n\u{2500}\u{2500}\u{2500}\r\n",
+        );
+        core.input_tail_at(pane, b"1", t0 + Duration::from_secs(20));
+        assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
+        // An idle Codex quoting its own prompt: the words are a draft.
+        core.agents[0].harness = Some("codex".into());
+        std::thread::sleep(Duration::from_millis(2));
+        show(
+            &mut core,
+            "Would you like to run the following command?\r\n\u{203a} 1. Yes, proceed (y)\r\n\
+             Press enter to confirm or esc to cancel\r\n\u{203a} half a thought\r\n  100% left\r\n",
+        );
+        core.input_tail_at(pane, b"x", t0 + Duration::from_secs(30));
+        assert_eq!(journal_rows(&dir, "operator_typing").len(), 2);
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
         assert!(journal_rows(&dir, "operator_submit").is_empty());
         std::env::remove_var("FNO_AGENT_HOME");
