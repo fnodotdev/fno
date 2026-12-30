@@ -478,6 +478,23 @@ fn a_row_applies_only_with_a_confirmed_proof() {
                 host: "hosta".into(),
             }),
         ),
+        (
+            "dotted name of the signer",
+            Some(good.clone()),
+            &fields,
+            "hostb.lan",
+            Ok(()),
+        ),
+        (
+            "dotted name of another machine",
+            Some(sealed(&mine, "hosta")),
+            &fields,
+            "hostb.lan",
+            Err(Held::WrongHost {
+                signer: "hosta".into(),
+                host: "hostb.lan".into(),
+            }),
+        ),
     ];
     for (name, proof, fields, host, want) in cases {
         let got = open(&view, proof.as_deref(), "question", fields, &[host]);

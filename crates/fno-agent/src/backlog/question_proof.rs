@@ -126,7 +126,9 @@ pub(crate) fn open(
         return Err(Held::BadSignature { host: proof.signer });
     }
     for host in hosts {
-        if *host != proof.signer && view.pin_of(host) != Some(proof.key.as_str()) {
+        // A dotted name is the signer's when its first part is the signer.
+        let named_signer = host.split('.').next() == Some(proof.signer.as_str());
+        if !named_signer && view.pin_of(host) != Some(proof.key.as_str()) {
             return Err(Held::WrongHost {
                 signer: proof.signer,
                 host: (*host).to_string(),
