@@ -276,14 +276,14 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
 
     assert!(seen_age(remote, "m-B").unwrap().is_some_and(|age| age < 60));
     assert_eq!(seen_age(remote, "m-gone").unwrap(), None);
+
+    a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules();
 }
 
 /// The asking machine runs the checks again on a ruling, with its own row and
 /// rules; a copied row wakes the lead here that its rung names.
-#[test]
 #[allow(clippy::indexing_slicing)]
 fn a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules() {
-    let _root = crate::paths::DeclaredRoot::declare("question-bus-ruling");
     let dir = tempfile::tempdir().unwrap();
     let mut me = machine("m-B", "hostb", &dir, &Notices::default());
     let mailed = Notices::default();
