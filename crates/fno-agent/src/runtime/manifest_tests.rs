@@ -253,6 +253,33 @@ fn bundled_manifests_all_parse() {
 // badging `idle` while a prompt is up would be a false-ready (forbidden).
 #[test]
 fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
+    // Footers measured on live screens that take keys; an idle footer is not one.
+    for (agent, footer, blocked) in [
+        (
+            "claude",
+            "↓ to navigate · ↑ to switch tabs · esc to go back",
+            true,
+        ),
+        (
+            "claude",
+            "↑/↓ to navigate · enter to open · esc to close",
+            true,
+        ),
+        ("claude", "↓ to navigate · / to search · n to close", true),
+        ("codex", "enter select · esc back", true),
+        ("codex", "t trust all · enter review · esc close", true),
+        ("codex", "← for agents · ? for shortcuts", false),
+        ("claude", "⏵⏵ auto mode on (shift+tab to cycle)", false),
+    ] {
+        let screen = crate::readiness::ScreenView {
+            visible_text: footer,
+            cursor_row: 0,
+            cursor_col: 0,
+            osc_title: Some("\u{2802} working"),
+            osc_progress: None,
+        };
+        assert_eq!(bundled(agent).any_blocked(&screen), blocked, "{footer}");
+    }
     let m = bundled("claude");
     // A permission prompt with the composer box still rendered below it.
     let screen = "do you want to proceed?\n\

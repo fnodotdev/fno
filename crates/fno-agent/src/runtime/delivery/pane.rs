@@ -136,6 +136,13 @@ pub(crate) fn deliver_via_pane_state(
             return Err(reason);
         }
     }
+    // `option-prompt` is never retried through the raw door.
+    if pane_id
+        .parse::<u64>()
+        .is_ok_and(|pane| crate::mail_cli::pane_prepare::takes_keys(server, pane, &row_hosted))
+    {
+        return Err("option-prompt");
+    }
     let mut transport = PaneTransport {
         server: server.to_string(),
         address: pane_id.to_string(),

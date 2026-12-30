@@ -103,6 +103,17 @@ gate = { all = [
   { not = { any = [ { contains = "esc to interrupt" }, { contains = "Esc to interrupt" } ] } },
 ] }
 
+# A footer that offers esc or a single key: the screen takes keys, not text.
+[[rule]]
+id = "key_footer"
+state = "blocked"
+priority = 955
+region = "bottom_non_empty_lines(2)"
+gate = { all = [
+  { regex = '(?i)\besc (to go back|to close|to cancel|back|close|skip)\b|\bn to close\b' },
+  { not = { any = [ { contains = "esc to interrupt" }, { contains = "Esc to interrupt" } ] } },
+] }
+
 # Idle composer box: a line in the box body starts with ❯ and is not a select
 # hint. prompt_box_body already scopes to the composer, so scrollback is out.
 [[rule]]
