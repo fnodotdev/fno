@@ -7,6 +7,11 @@ use crate::mail_cli::send::resolve::ReachableSession;
 /// `from_session` beats the display handle.
 #[test]
 fn transcript_receipt_tier_checks_the_envelope() {
+    // The app's in-process argv: a dash-leading body stays the body.
+    let parsed = parse_args(&in_process_args("fmail-abc", "--help")).unwrap();
+    assert_eq!(parsed.to.as_deref(), Some("fmail-abc"));
+    assert_eq!(parsed.body.as_deref(), Some("--help"));
+
     let tag = serde_json::json!({
         "id": "m-1", "from": "9a063cd3",
         "from_session": "9a063cd3-69d4-415a-ada5-649b0164189c",
@@ -137,11 +142,4 @@ fn unreadable_store_is_skipped_for_the_next_candidate() {
         resolve_live_sender("fmail-123abc456def").as_deref(),
         Some(asker)
     );
-}
-
-#[test]
-fn an_in_process_reply_parses_a_dash_leading_body_as_the_body() {
-    let parsed = parse_args(&in_process_args("fmail-abc", "--help")).unwrap();
-    assert_eq!(parsed.to.as_deref(), Some("fmail-abc"));
-    assert_eq!(parsed.body.as_deref(), Some("--help"));
 }
