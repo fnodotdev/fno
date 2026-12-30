@@ -396,6 +396,26 @@ pub(crate) fn lead_gone_for_a_day(home: &crate::paths::AgentsHome, now: i64) -> 
     newest.is_some_and(|seen| now - seen > LEAD_GONE_SECS)
 }
 
+/// Whether a row on another machine's rung stays there: its holder is still
+/// published, or the map does not read and the row moved within the last day.
+/// One missed bus pass moves nothing.
+pub(crate) fn held_far(home: &crate::paths::AgentsHome, data: &Value, now: i64) -> bool {
+    if !rung_elsewhere(&data["rung"]) {
+        return false;
+    }
+    match crate::remote_leads::published(home, now) {
+        Some(leads) => holder(data).is_some_and(|session| {
+            leads
+                .iter()
+                .any(|l| l.team.holder_session.as_deref() == Some(session))
+        }),
+        None => data["ts"]
+            .as_str()
+            .and_then(crate::event_store::parse_rfc3339_ms)
+            .is_some_and(|ms| now - ms / 1000 <= LEAD_GONE_SECS),
+    }
+}
+
 /// [`merge_route`] over a world the caller read. `chain` is whether this
 /// machine has a lead that was live in the last day; a lead on another
 /// machine takes the row either way.

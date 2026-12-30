@@ -563,15 +563,15 @@ fn check_withdrawer(
     let Some(agent) = closer.filter(|_| !own_ask) else {
         return Ok(());
     };
-    // The rung holder closes the row placed on it, whatever its scope holds.
-    let rung_holder = crate::question_ladder::holder(&question_event["data"]);
-    if rung_holder.is_some() && req.closed_by.as_deref() == rung_holder {
-        return Ok(());
-    }
     if !caller.teamed {
         return Err(Refusal(format!(
             "only its asker or a lead withdraws it, and agent {agent} holds no live team"
         )));
+    }
+    // The rung holder closes the row placed on it, whatever its scope holds.
+    let rung_holder = crate::question_ladder::holder(&question_event["data"]);
+    if rung_holder.is_some() && req.closed_by.as_deref() == rung_holder {
+        return Ok(());
     }
     match field("node") {
         Some(node) if !scope_holds(req, caller, node) => {

@@ -1382,6 +1382,25 @@ fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
             "a withdrawal is no ruling"
         );
     }
+
+    // A rung that names a session with no live team gives it no withdrawal.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-held", None);
+    req.provenance = json!({});
+    req.ground = Some(expired("x"));
+    req.closed_by = Some("s-was-lead".into());
+    let caller = req.caller.as_mut().unwrap();
+    caller.ancestry_handle = Some("01a0cbdd".into());
+    caller.asker_live = Some(no);
+    let mut held = ask_from("q-held", "s-w", "which lane?");
+    held["data"]["rung"] = json!({"level": "lead", "holder_session": "s-was-lead"});
+    seed_question(&req, &held);
+    let result = run_clear(&req);
+    assert!(
+        result.lines[0].contains("holds no live team"),
+        "{:?}",
+        result.lines
+    );
 }
 
 /// On a copy, the user's chat answer and a withdrawal travel marked as what

@@ -564,7 +564,7 @@ fn return_merge_questions(
             value.unwrap_or("").to_string()
         };
         let cwd = PathBuf::from(text("cwd").trim());
-        if !(ladder.on)(&cwd) {
+        if !(ladder.on)(&cwd) || crate::question_ladder::held_far(home, &data, now) {
             continue;
         }
         let some = |v: String| Some(v).filter(|v| !v.is_empty());
@@ -591,6 +591,23 @@ fn return_merge_questions(
         }
     }
     (returned, errors)
+}
+
+/// The argv of one scheduler mail, so a pause holds it.
+fn scheduler_mail(to: &str, body: String, style_exception: &str) -> Vec<String> {
+    vec![
+        crate::mail_cli::send_raw::agents_binary(),
+        "mail".to_string(),
+        "send".to_string(),
+        to.to_string(),
+        body,
+        "--style-exception".to_string(),
+        style_exception.to_string(),
+        "--from-name".to_string(),
+        "fno/questions".to_string(),
+        "--origin".to_string(),
+        "scheduler".to_string(),
+    ]
 }
 
 /// Ask the node's lead once whether each stale user-class ask still stands.
@@ -627,7 +644,19 @@ fn nudge_stale_user_asks(
             "node {node} closed while the user still owes {qid}. Does the ask still stand? \
 Withdraw it with fno inbox outstanding clear {qid}, or leave it. {question}"
         );
-        (ladder.wake)(&rung, &qid, Some(node.as_str()), &text);
+        if crate::question_ladder::rung_elsewhere(&rung) {
+            // No wake reaches another machine. Mail does.
+            let Some(to) = rung["holder_session"].as_str() else {
+                continue;
+            };
+            let why = "generated notice naming the ask a closed node left open";
+            let code = (ladder.mail)(&scheduler_mail(to, text, why));
+            if code != 0 && code != crate::mail_receipt::NOT_LANDED_EXIT {
+                continue;
+            }
+        } else {
+            (ladder.wake)(&rung, &qid, Some(node.as_str()), &text);
+        }
         seen.insert(qid.clone());
         nudged.push(qid);
     }
@@ -693,19 +722,8 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             crate::numbers::display(&qid),
             missing.join(", ")
         );
-        let argv = vec![
-            crate::mail_cli::send_raw::agents_binary(),
-            "mail".to_string(),
-            "send".to_string(),
-            token,
-            body,
-            "--style-exception".to_string(),
-            "generated readiness notice naming the missing question fields".to_string(),
-            "--from-name".to_string(),
-            "fno/questions".to_string(),
-            "--origin".to_string(),
-            "scheduler".to_string(),
-        ];
+        let why = "generated readiness notice naming the missing question fields";
+        let argv = scheduler_mail(&token, body, why);
         match (ladder.mail)(&argv) {
             0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),
             crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),

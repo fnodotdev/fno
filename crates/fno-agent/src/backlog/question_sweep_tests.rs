@@ -168,6 +168,18 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
     let nudged = std::fs::read_to_string(home.root().join("question-nudged.json")).unwrap();
     assert!(nudged.contains("q-user"));
     assert!(!nudged.contains("q-help"));
+
+    // A lead on another machine gets mail, and a send that saved nothing
+    // leaves the ask to the next sweep.
+    let home = tmp_home("nudge-far");
+    let ladder = LadderDoors {
+        place: |_, _, _| Some(json!({"holder_session": "s-far", "machine": "another-machine"})),
+        mail: |_| 12,
+        ..TEST_LADDER
+    };
+    let cwd = home.root().parent().unwrap().to_path_buf();
+    question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &ladder);
+    assert!(!home.root().join("question-nudged.json").exists());
 }
 
 #[test]

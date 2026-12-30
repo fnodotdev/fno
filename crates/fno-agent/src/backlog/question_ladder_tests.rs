@@ -555,6 +555,20 @@ fn a_lead_chain_is_gone_only_after_a_day_of_silence() {
         );
         assert_eq!(lead_gone_for_a_day(&home, now), gone, "{hours} h");
     }
+
+    // A row on another machine's lead stays through a bus that does not
+    // read, for a day after its last move.
+    for (machine, hours, stays) in [
+        ("another-machine", 1, true),
+        ("another-machine", 25, false),
+        (crate::claims::machine_id().as_str(), 1, false),
+    ] {
+        let data = serde_json::json!({
+            "ts": crate::provider_cap::epoch_to_rfc3339(now - hours * 3600),
+            "rung": {"level": "lead", "holder_session": "s-far", "machine": machine},
+        });
+        assert_eq!(held_far(&home, &data, now), stays, "{machine} {hours} h");
+    }
 }
 
 /// A ruling the asking machine has not closed within a check-in reaches its
