@@ -3,6 +3,7 @@
 //! cannot disagree. A doubtful row is no merge question: closing or rerouting
 //! a question the user still owes is the worse mistake.
 
+use serde::Deserialize;
 use serde_json::Value;
 
 /// Words that say a permission check stopped the asker. Only the person can
@@ -14,14 +15,50 @@ const REFUSAL_MARKS: [&str; 4] = [
     "permission refus",
 ];
 
+/// The fields of a stored question row this reads. A row that does not parse is
+/// no merge question.
+#[derive(Deserialize)]
+struct AskRow {
+    question: Option<String>,
+    subject: Option<String>,
+    class: Option<String>,
+    why_user: Option<String>,
+    why: Option<String>,
+    options: Option<Vec<Offered>>,
+    context: Option<Context>,
+    trace: Option<Asker>,
+}
+
+/// An option as a stored row holds it, or as the flag form gives it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Offered {
+    Stored { text: String },
+    Flag(String),
+}
+
+#[derive(Deserialize)]
+struct Context {
+    blocked_because: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Asker {
+    actor_kind: Option<String>,
+}
+
+fn trimmed(field: &Option<String>) -> &str {
+    field.as_deref().unwrap_or("").trim()
+}
+
 /// The PR a question asks to merge, approve or read before the merge, or
 /// `None` when it asks anything else.
 pub(crate) fn merge_ask(data: &Value) -> Option<u64> {
     if crate::needs::live_request(data) || crate::question_ladder::machine_blocker(data) {
         return None;
     }
-    let text = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").trim();
-    let subject = text("subject");
+    let row = AskRow::deserialize(data).ok()?;
+    let subject = trimmed(&row.subject);
     // A review refusal and a head-scoped merge grant each lift on the
     // user's answer alone.
     if crate::review_refusal::is_subject(subject)
@@ -29,12 +66,12 @@ pub(crate) fn merge_ask(data: &Value) -> Option<u64> {
     {
         return None;
     }
-    let title = text("question")
+    let title = trimmed(&row.question)
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or_default();
     // A look question: the user judges paint, so no merge closes it for them.
-    let looks = [text("class"), text("why_user")]
+    let looks = [trimmed(&row.class), trimmed(&row.why_user)]
         .into_iter()
         .any(|w| crate::question_ladder::class_word(w) == Some("taste"));
     if looks
@@ -45,11 +82,11 @@ pub(crate) fn merge_ask(data: &Value) -> Option<u64> {
     {
         return None;
     }
-    let blocked = data
-        .pointer("/context/blocked_because")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let stated = [title, text("why"), text("why_user"), blocked]
+    let blocked = row
+        .context
+        .as_ref()
+        .map_or("", |c| trimmed(&c.blocked_because));
+    let stated = [title, trimmed(&row.why), trimmed(&row.why_user), blocked]
         .join(" ")
         .to_ascii_lowercase();
     if REFUSAL_MARKS.iter().any(|mark| stated.contains(mark)) {
@@ -64,11 +101,11 @@ pub(crate) fn merge_ask(data: &Value) -> Option<u64> {
     let [pr] = prs.as_slice() else {
         return None;
     };
-    asks_to_merge(title, data).then_some(*pr)
+    asks_to_merge(title, row.options.as_deref().unwrap_or_default()).then_some(*pr)
 }
 
 /// The title holds one question, and that question is the merge itself.
-fn asks_to_merge(title: &str, data: &Value) -> bool {
+fn asks_to_merge(title: &str, options: &[Offered]) -> bool {
     if title.matches('?').count() != 1 {
         return false;
     }
@@ -96,7 +133,7 @@ fn asks_to_merge(title: &str, data: &Value) -> bool {
         }
         [.., "read", "before", "merge"] => true,
         [.., "and", "merge"] | [.., "so", "i", "can", "merge"] | [.., "can", "i", "merge"] => {
-            !words.contains(&"or") && offers_merge(data)
+            !words.contains(&"or") && offers_merge(options)
         }
         _ => false,
     }
@@ -137,15 +174,13 @@ fn head_tail(tail: &[&str]) -> bool {
     }
 }
 
-/// An option of the row is the merge. A row holds options as objects with a
-/// `text`, or as plain words from the flag form.
-fn offers_merge(data: &Value) -> bool {
-    data.get("options")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|o| o.as_str().or_else(|| o.get("text").and_then(Value::as_str)))
-        .any(|o| o.to_ascii_lowercase().contains("merge"))
+/// An option of the row is the merge.
+fn offers_merge(options: &[Offered]) -> bool {
+    options.iter().any(|option| match option {
+        Offered::Stored { text } | Offered::Flag(text) => {
+            text.to_ascii_lowercase().contains("merge")
+        }
+    })
 }
 
 /// The merge a row asks for already happened, or the PR closed, in the repo
@@ -207,13 +242,11 @@ pub(crate) fn on_the_users_board(raw: &str, settled: &[(String, String)]) -> Vec
     let mut out: Vec<(String, Value)> = asked
         .into_iter()
         .filter(|(qid, data)| {
-            let lead_asked = data.pointer("/trace/actor_kind").and_then(Value::as_str)
-                == Some("lead")
-                && data
-                    .get("why_user")
-                    .and_then(Value::as_str)
-                    .and_then(crate::question_ladder::class_word)
-                    .is_some_and(|c| c != "irreversible" && rules.user_only(c));
+            let lead_asked = AskRow::deserialize(data).is_ok_and(|row| {
+                row.trace.and_then(|t| t.actor_kind).as_deref() == Some("lead")
+                    && crate::question_ladder::class_word(trimmed(&row.why_user))
+                        .is_some_and(|c| c != "irreversible" && rules.user_only(c))
+            });
             let moved = data["via"]
                 .as_array()
                 .is_some_and(|via| via.iter().any(|hop| hop["action"] == MERGE_HOP));

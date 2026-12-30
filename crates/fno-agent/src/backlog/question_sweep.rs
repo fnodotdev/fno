@@ -283,46 +283,53 @@ pub(crate) fn statuses_among(cwd: &Path, nodes: &[String]) -> RungFacts {
     rung_facts(status_rows(&graph, Some(nodes.to_vec())).map(std::sync::Arc::new))
 }
 
+/// The fields `rung_facts` reads off one graph row.
+#[derive(serde::Deserialize)]
+struct RungRow {
+    id: String,
+    status: String,
+    title: Option<String>,
+    merge_status: Option<String>,
+    pr_number: Option<u64>,
+    pr_url: Option<String>,
+    additional_prs: Option<Vec<LaterPr>>,
+}
+
+#[derive(serde::Deserialize)]
+struct LaterPr {
+    number: Option<u64>,
+    url: Option<String>,
+    merge_status: Option<String>,
+}
+
 fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts {
     let mut facts = RungFacts::default();
     if let Some(rows) = rows {
         for row in rows.iter() {
-            let (Some(id), Some(status)) = (
-                row.get("id").and_then(serde_json::Value::as_str),
-                row.get("status").and_then(serde_json::Value::as_str),
-            ) else {
+            let Ok(row) = <RungRow as serde::Deserialize>::deserialize(row) else {
                 continue;
             };
-            facts.statuses.insert(id.to_string(), status.to_string());
-            if let Some(title) = row.get("title").and_then(serde_json::Value::as_str) {
-                facts.titles.insert(id.to_string(), title.to_string());
+            let id = row.id.as_str();
+            facts.statuses.insert(id.to_string(), row.status);
+            if let Some(title) = row.title {
+                facts.titles.insert(id.to_string(), title);
             }
             // The stamp is not a rung by itself (a multi-ship node can carry
             // one while work remains); it only feeds the pr-merged rule,
             // which also demands the question name the PR. Later ships ride
             // additional_prs and feed the same rule.
-            let repo = |url: Option<&serde_json::Value>| {
-                url.and_then(serde_json::Value::as_str)
-                    .and_then(crate::merge_grant::qualified_repo_from_pr_url)
-            };
+            let repo =
+                |url: Option<&str>| url.and_then(crate::merge_grant::qualified_repo_from_pr_url);
             let mut merged: Vec<(u64, Option<String>)> = Vec::new();
-            if row.get("merge_status").and_then(serde_json::Value::as_str) == Some("merged") {
-                if let Some(pr) = row.get("pr_number").and_then(serde_json::Value::as_u64) {
-                    merged.push((pr, repo(row.get("pr_url"))));
+            if row.merge_status.as_deref() == Some("merged") {
+                if let Some(pr) = row.pr_number {
+                    merged.push((pr, repo(row.pr_url.as_deref())));
                 }
             }
-            if let Some(serde_json::Value::Array(items)) = row.get("additional_prs") {
-                for item in items {
-                    if item.get("merge_status").and_then(serde_json::Value::as_str)
-                        == Some("merged")
-                    {
-                        if let Some(pr) = item
-                            .get("number")
-                            .and_then(serde_json::Value::as_i64)
-                            .and_then(|p| u64::try_from(p).ok())
-                        {
-                            merged.push((pr, repo(item.get("url"))));
-                        }
+            for item in row.additional_prs.into_iter().flatten() {
+                if item.merge_status.as_deref() == Some("merged") {
+                    if let Some(pr) = item.number {
+                        merged.push((pr, repo(item.url.as_deref())));
                     }
                 }
             }
