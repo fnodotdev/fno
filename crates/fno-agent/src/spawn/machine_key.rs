@@ -209,7 +209,7 @@ pub fn confirmed_path(pins_file: &Path) -> PathBuf {
 struct Confirmed {
     /// Host to the key the user stands behind.
     #[serde(default)]
-    confirmed: Pins,
+    confirmed: BTreeMap<String, String>,
     /// Hosts the user removed; their rows stop counting as waiting.
     #[serde(default)]
     forgotten: BTreeSet<String>,
