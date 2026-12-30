@@ -43,12 +43,18 @@ pub(super) async fn stop_keeper_row(
             "agent_stop_refused",
             &json!({"name": name, "backend": "keeper-thread"}),
         );
-        let why = keeper_child_unproven(entry).map_or_else(String::new, |reason| {
-            format!(
-                ": {reason}, then stop again, or `fno agent session rm {name} --force` \
-                 drops the row"
-            )
-        });
+        // `rm --force` stops a live row too, so it is the way out only once
+        // nothing answers the socket.
+        let why = if std::os::unix::net::UnixStream::connect(sock).is_ok() {
+            ": its keeper still answers; close any viewer of it and stop again".to_string()
+        } else {
+            keeper_child_unproven(entry).map_or_else(String::new, |reason| {
+                format!(
+                    ": {reason}, then stop again, or `fno agent session rm {name} --force` \
+                     drops the row"
+                )
+            })
+        };
         return Response::err(
             req.id,
             ErrorCode::Internal,

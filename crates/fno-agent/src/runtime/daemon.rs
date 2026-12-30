@@ -3572,7 +3572,7 @@ fn keeper_thread_sock(entry: &RegistryEntry) -> Option<std::path::PathBuf> {
 /// with. Only a seated subscriber's Kill is honored (pane_keeper.rs: first
 /// come, first seated; the slot clears on disconnect), so a viewer holding
 /// the seat makes this time out and the caller refuses rather than reporting
-/// a stop it did not perform. On Kill the keeper SIGKILLs the child, unlinks
+/// a stop it did not perform. On Kill the keeper ends the child, unlinks
 /// its socket and exits. A refused socket alone is not that: a keeper that died
 /// got no Kill, so the row's child is read too, and its socket file is kept.
 async fn stop_keeper_confirmed(sock: &std::path::Path, entry: &RegistryEntry) -> bool {
@@ -4041,6 +4041,7 @@ async fn handle_rm_with(
         && !stop_worker_confirmed(ctx, &rm_teardown::stop_view(&entry, force)).await
     {
         let why = keeper_child_unproven(&entry)
+            .filter(|_| !force)
             .map(|reason| format!(": {reason}, or pass --force"))
             .unwrap_or_default();
         return Response::err(
