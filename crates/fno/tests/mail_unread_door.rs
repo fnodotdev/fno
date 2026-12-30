@@ -56,7 +56,9 @@ fn front_door_lists_unread_after_the_cursor_without_fno_agent() {
         .env("HOME", &root)
         .env("FNO_AGENT_BIN", &stub)
         .current_dir(&root)
-        .output()
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(|child| child.wait_with_output())
         .expect("fno mail unread runs");
     assert_eq!(String::from_utf8_lossy(&deferred.stdout), "sibling\n");
     let _ = std::fs::remove_dir_all(&root);
