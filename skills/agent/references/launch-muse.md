@@ -83,6 +83,19 @@ Captured from `Muse Code 1.4.12 (1.4.12-R6909.1)`.
 | `--approval-judge <off\|on>` | LLM approval judge for Prompt-bound calls (default: on) |
 | `-h, --help` | Print this help |
 
+#### Safety (approval and the sandbox are ON by default)
+
+| Flag | What it does |
+|---|---|
+| `--yolo` | Disable approval and sandbox, trust this workspace, withhold request_user_input (this run) |
+| `--trust-workspace` | Load this workspace's skills and rules (this run) |
+| `--disable-approval` | Disable tool approval prompts for this run |
+| `--disable-sandbox` | Disable shell filesystem/network sandboxing for this run |
+| `--sandbox-network <MODE>` | Sandbox network mode (default: proxy-only) |
+| `--disable-write` | Disable non-shell workspace filesystem writes |
+| `--disable-shell` | Disable workspace shell execution |
+| `--enable-shell-tool` | Use the legacy shell tool instead of the managed platform shell |
+
 ### `muse serve --help`
 
 Captured from `Muse Code 1.4.12 (1.4.12-R6909.1)`.
@@ -94,6 +107,33 @@ Captured from `Muse Code 1.4.12 (1.4.12-R6909.1)`.
 | `-h, --help` | Print this help |
 | `--no-session-log` | Use memory-only sessions |
 | `-c, --config <KEY=VALUE>` | Set one setting for this host (repeatable; values are JSON). Secrets only as whole-value ${VAR}; unknown or clashing keys refuse the run. |
+
+#### Provider selection (this process only; never rewrites settings)
+
+| Flag | What it does |
+|---|---|
+| `--preset <PRESET>` | Existing preset for this host (this process only; never rewrites settings) |
+| `--provider <PROVIDER>` | Startup provider for this host: echo, meta, or local (default: from your settings, else meta) |
+| `--model <MODEL>` | Model id for non-echo providers (default: your configured model, else the provider's default) |
+| `--contributor-mode <on\|off>` | Per-process contributor mode override (this host only; never persisted) |
+| `--disable-request-user-input` | Withhold request_user_input from the main conversation of every served session (side chats keep it) |
+
+#### Sandbox posture (fixed for the host's lifetime)
+
+| Flag | What it does |
+|---|---|
+| `--disable-sandbox` | Disable shell filesystem/network sandboxing for this host |
+| `--sandbox-network <MODE>` | Sandbox network mode (default: proxy-only) |
+| `--disable-write` | Disable non-shell workspace filesystem writes |
+| `--disable-shell` | Disable workspace shell execution |
+| `--trust-workspace` | Load each session workspace's skills and rules |
+
+#### Socket daemon (multi-client; sessions choose trust per session)
+
+| Flag | What it does |
+|---|---|
+| `--listen [unix:<PATH>]` | Serve a multi-client socket daemon instead of the stdio host (bare: the well-known per-user-machine socket) |
+| `--allow-workspace-trust` | Allow sessions on this daemon to choose workspace trust (socket-only: requires --listen; sessions default untrusted) |
 
 ### `muse --help`
 
@@ -149,3 +189,17 @@ Captured from `Muse Code 1.4.12 (1.4.12-R6909.1)`.
 | `--approval-judge <off\|on>` | LLM approval judge for Prompt-bound calls (default: on) |
 | `--no-session-log` | Do not persist session event logs to disk |
 | `--echo-delay-ms <MS>` | Deterministic echo reply delay (echo provider only) |
+
+#### Safety (approval and the sandbox are ON by default)
+
+| Flag | What it does |
+|---|---|
+| `--yolo` | Disable approval and sandbox, trust this workspace, withhold request_user_input (this run) |
+| `--disable-request-user-input` | Withhold request_user_input for this run |
+| `--trust-workspace` | Trust this workspace for this run (load its skills and rules); does not save trust |
+| `--disable-approval` | Disable tool approval prompts for this workspace run |
+| `--disable-sandbox` | Disable shell filesystem/network sandboxing for this run |
+| `--sandbox-network <MODE>` | Sandbox network mode: restricted\|enabled\|proxy-only (default: proxy-only) |
+| `--disable-write` | Disable non-shell workspace filesystem writes |
+| `--disable-shell` | Disable workspace shell execution |
+| `--enable-shell-tool` | Use the legacy shell tool instead of the managed platform shell |

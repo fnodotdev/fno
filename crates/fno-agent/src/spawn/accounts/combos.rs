@@ -222,6 +222,12 @@ fn members(name: &str, csv: &str, cwd: &Path, out: &mut Out) -> Result<Vec<Strin
     Ok(list)
 }
 
+/// A project file never defines a combo: no reader takes one from it.
+fn project_combos_refusal() -> String {
+    let key = crate::trusted_config::TrustedKey::AccountsCombos;
+    format!("error: {}", key.project_write_refusal())
+}
+
 fn scope_of(word: &str) -> Scope {
     if word == "project" {
         Scope::Project
@@ -283,9 +289,12 @@ fn combo_table(strategy: &str, sticky: i64, providers: &[String]) -> Item {
 
 fn add(args: Args, cwd: &Path, out: Out) -> Out {
     let name = args.name.unwrap_or_default();
+    if args.scope.as_deref() == Some("project") {
+        return out.fail(&project_combos_refusal());
+    }
     let strategy = args.strategy.unwrap_or_else(|| "fallback".to_string());
     let sticky = args.sticky.unwrap_or(1);
-    let scope = args.scope.unwrap_or_else(|| "project".to_string());
+    let scope = args.scope.unwrap_or_else(|| "global".to_string());
     let mut out = out;
     let providers = match members(
         &name,
@@ -401,7 +410,10 @@ fn list(as_json: bool, cwd: &Path, out: Out) -> Out {
 
 fn remove(args: Args, cwd: &Path, out: Out) -> Out {
     let name = args.name.unwrap_or_default();
-    let scope = args.scope.unwrap_or_else(|| "project".to_string());
+    if args.scope.as_deref() == Some("project") {
+        return out.fail(&project_combos_refusal());
+    }
+    let scope = args.scope.unwrap_or_else(|| "global".to_string());
     let mut out = out;
     let mut cleared = false;
     let written = write_scope(&scope, cwd, &mut out, |block| {
@@ -482,6 +494,8 @@ fn test(name: &str, cwd: &Path, out: Out) -> Out {
 
 fn use_combo(args: Args, cwd: &Path, out: Out) -> Out {
     let name = args.name.unwrap_or_default();
+    // The pointer names a machine combo per project. The connections screen
+    // sends no scope, so a global default would switch every project.
     let scope = args.scope.unwrap_or_else(|| "project".to_string());
     match records::load_combos(Some(cwd), cwd) {
         Ok(combos) if combos.iter().any(|c| c.name == name) => {}
@@ -505,7 +519,10 @@ fn use_combo(args: Args, cwd: &Path, out: Out) -> Out {
 
 fn update(args: Args, cwd: &Path, out: Out) -> Out {
     let name = args.name.unwrap_or_default();
-    let scope = args.scope.unwrap_or_else(|| "project".to_string());
+    if args.scope.as_deref() == Some("project") {
+        return out.fail(&project_combos_refusal());
+    }
+    let scope = args.scope.unwrap_or_else(|| "global".to_string());
     let mut out = out;
     let providers = match members(
         &name,
@@ -559,4 +576,31 @@ fn update(args: Args, cwd: &Path, out: Out) -> Out {
         py_list_repr(&providers)
     ));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `combos use` with no scope writes the project file and leaves the
+    /// machine file alone.
+    #[test]
+    fn combos_use_defaults_to_the_project_file() {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let machine = dir.path().join("machine.toml");
+        let body = "[[accounts.records]]\nid = \"a\"\n\n[accounts.combos.pair]\nstrategy = \"fallback\"\nproviders = [\"a\"]\n";
+        std::fs::write(&machine, body).unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".fno")).unwrap();
+        let _pin = crate::claims::EnvVarGuard::set("FNO_CONFIG", &machine.display().to_string());
+        let _pwd = crate::claims::EnvVarGuard::set("PWD", &project.display().to_string());
+        let out = run_in(&["use".to_string(), "pair".to_string()], &project);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let written = std::fs::read_to_string(project.join(".fno/config.toml")).unwrap();
+        assert!(written.contains("active_combo"), "{written}");
+        assert_eq!(std::fs::read_to_string(&machine).unwrap(), body);
+    }
 }

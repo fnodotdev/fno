@@ -8,7 +8,7 @@
 //! presence-preserving `Value`; string-only readers take the typed string.
 //! docs/rust-style.md R1.
 
-use crate::lenient_de::{opt_bool, opt_i64, opt_string, opt_value_present};
+use crate::lenient_de::{opt_bool, opt_i64, opt_string, opt_value_present, opt_vec_lenient};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -82,6 +82,16 @@ pub(crate) struct RowTail {
     pub(crate) bucket: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) workflow: Option<String>,
+}
+
+/// One run of the head's `actions/runs` listing, cut to the fields the red
+/// cancel sorts by: the run id and the event that started it.
+#[derive(Deserialize, Default)]
+pub(crate) struct RunEvent {
+    #[serde(default)]
+    pub(crate) id: u64,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) event: Option<String>,
 }
 
 /// One element of the issue-labels read (`repos/<slug>/issues/<n>/labels`).
@@ -267,6 +277,22 @@ pub(crate) struct StepRowTail {
 pub(crate) struct StepsTail {
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) steps: Option<Value>,
+}
+
+/// One job row of a run's jobs response.
+#[derive(Deserialize, Default)]
+pub(crate) struct JobRowTail {
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) id: Option<i64>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) steps: Option<Value>,
+}
+
+/// The run's jobs response, each job with its steps block.
+#[derive(Deserialize, Default)]
+pub(crate) struct JobsTail {
+    #[serde(default, deserialize_with = "opt_vec_lenient")]
+    pub(crate) jobs: Option<Vec<JobRowTail>>,
 }
 
 /// The detail entry the failure collector builds, presence-probed between

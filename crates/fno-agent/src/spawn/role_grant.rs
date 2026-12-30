@@ -35,6 +35,13 @@ Usage: fno agent hq promote [OPTIONS] [HANDLE]
 Options:
   --scope TEXT  Territory to grant. Repeat for a multi-project portfolio or a
                 set of epics; the role level is derived.
+  --hand-off-from HANDLE
+                Move the role over --scope from this live holder to HANDLE in
+                one write. Run by the attended user or a lead above the
+                holder. The holder itself omits this flag: promoting over its
+                own scope from its own session vacates its row in the same
+                write. A role that the user granted moves only by the user or
+                its holder. A refusal leaves every role as it was.
   --reclaim     Return the current holder's role to its recorded grantor.
   --help        Show this message and exit.
 ";
@@ -42,7 +49,8 @@ Options:
 /// `status --role HANDLE --scope S... | --reclaim [HANDLE]`.
 pub fn run_role(args: &[String]) -> i32 {
     let args = crate::client_commands::expand_eq(args);
-    let (mut handle, mut scopes, mut reclaim) = (String::new(), Vec::new(), false);
+    let (mut handle, mut scopes, mut reclaim, mut hand_off_from) =
+        (String::new(), Vec::new(), false, None);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -51,6 +59,13 @@ pub fn run_role(args: &[String]) -> i32 {
                 return 0;
             }
             "--reclaim" => reclaim = true,
+            "--hand-off-from" => match it.next() {
+                Some(v) => hand_off_from = Some(v),
+                None => {
+                    eprintln!("role: --hand-off-from requires a value");
+                    return 2;
+                }
+            },
             "--scope" => match it.next() {
                 Some(v) => scopes.push(v),
                 None => {
@@ -92,7 +107,7 @@ pub fn run_role(args: &[String]) -> i32 {
         eprintln!("role: HANDLE and at least one --scope are required");
         return 2;
     }
-    match promote(&home, &handle, &scopes) {
+    match promote(&home, &handle, &scopes, hand_off_from.as_deref()) {
         Ok(receipt) => {
             let fields: Vec<(&str, Value)> = vec![
                 ("name", receipt["promoted"].clone()),
@@ -200,6 +215,171 @@ fn remove_manifest(scope: &str, owner_cwd: &str, expected_session: &str) {
     }));
 }
 
+/// Why the hand-off refused. Typed on this seam so the three hand-off
+/// helpers keep R6 (no new string-error signatures) while promote's public
+/// surface stays the string form the CLI prints.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct VacateError(String);
+
+impl From<VacateError> for String {
+    fn from(e: VacateError) -> String {
+        e.0
+    }
+}
+
+/// The lead ruling's one shared check: may this caller take the role stored
+/// on `row` over `scope`? Read under the registry lock, on the live stored
+/// rows. It admits in exactly three cases: the attended user; the row that is
+/// the caller's own; a caller whose stored rung is strictly above the row's
+/// (a smaller number), whose scope passes the grant check, and whose target
+/// was not granted by the user. A missing rung on either side refuses.
+fn may_vacate(
+    calling: &Calling,
+    caller_live: Option<&RegistryEntry>,
+    row: &RegistryEntry,
+    scope: &str,
+    projects: &HashMap<String, String>,
+    entries: &[Value],
+) -> Result<(), VacateError> {
+    if caller_live.is_none() && matches!(calling, Calling::Human) {
+        return Ok(());
+    }
+    let refusal = |why: String| {
+        VacateError(format!(
+            "refusing to take the role held by {}: {why}",
+            py_repr_str(&row.name)
+        ))
+    };
+    let Some(caller) = caller_live else {
+        return Err(refusal(
+            "the calling session is neither the attended shell nor a live registered \
+             row, so its authority cannot be read"
+                .into(),
+        ));
+    };
+    // Case 2: the row is the caller's own (name AND session, the same
+    // identity the lock-time match uses).
+    if caller.name == row.name && holder_session(caller) == holder_session(row) {
+        return Ok(());
+    }
+    // Case 3: a strictly higher rung, grant authority over the vacated
+    // scope, and a role the user did not grant.
+    let Some(caller_rung) = caller.role_level else {
+        return Err(refusal(
+            "the calling row stores no rung, so the ranks cannot be compared".into(),
+        ));
+    };
+    let Some(row_rung) = row.role_level else {
+        return Err(refusal(
+            "it stores no rung, so the ranks cannot be compared".into(),
+        ));
+    };
+    if caller_rung >= row_rung {
+        return Err(refusal(format!(
+            "it holds rung {row_rung} and the caller holds {caller_rung}; a lead takes a \
+             role only from a strictly lower rung (a larger number), never from a peer or \
+             a superior"
+        )));
+    }
+    if row.role_grantor.as_deref() == Some("human") {
+        return Err(refusal(
+            "the user granted it; the user takes it back, or its holder hands it off \
+             from its own session"
+                .into(),
+        ));
+    }
+    if let Some(denial) = grant_refusal(calling, scope, projects, entries) {
+        return Err(refusal(denial));
+    }
+    Ok(())
+}
+
+/// The `--hand-off-from` holder, found again under the lock and proved able
+/// to hand the scope over: live, holding the requested territory, carrying a
+/// session, and admitted by `may_vacate`. Every refusal here returns before
+/// the manifest arm, so a failed hand-off leaves nothing behind.
+fn holder_checks(
+    rows: &mut [RegistryEntry],
+    expect: &RegistryEntry,
+    scope: &str,
+    calling: &Calling,
+    caller_live: Option<&RegistryEntry>,
+    projects: &HashMap<String, String>,
+    entries: &[Value],
+) -> Result<RegistryEntry, VacateError> {
+    let holder = locked(rows, expect).map(|r| r.clone()).ok_or_else(|| {
+        VacateError(format!(
+            "refusing the hand-off: no live row matches the holder {}; the registry moved \
+             under the grant.",
+            py_repr_str(&expect.name)
+        ))
+    })?;
+    if terminal(&holder) {
+        return Err(VacateError(format!(
+            "refusing the hand-off from {}: its STORED status is {}, which is terminal, so \
+             there is no live holder to hand the scope over. `fno agent registry reconcile` \
+             frees the scope if the session is really gone.",
+            py_repr_str(&holder.name),
+            py_repr_str(&status_of(&holder))
+        )));
+    }
+    if !crate::loop_lead::same_territory(
+        holder.role_scope.as_deref().unwrap_or(""),
+        scope,
+        projects,
+    ) {
+        return Err(VacateError(format!(
+            "refusing the hand-off from {}: it does not hold {} (it holds {}), so it has \
+             nothing to hand over.",
+            py_repr_str(&holder.name),
+            py_repr_str(scope),
+            holder
+                .role_scope
+                .as_deref()
+                .map_or("None".into(), py_repr_str)
+        )));
+    }
+    if holder_session(&holder).is_none() {
+        return Err(VacateError(format!(
+            "refusing the hand-off from {}: it carries no session, so its manifest and \
+             retired-lead marker could not be retired cleanly.",
+            py_repr_str(&holder.name)
+        )));
+    }
+    may_vacate(calling, caller_live, &holder, scope, projects, entries)?;
+    Ok(holder)
+}
+
+/// Vacate one row inside the grant's single registry write: clear the role
+/// fields, name it in the receipt, and return (name, session, cwd) for the
+/// post-commit marker and manifest cleanup. The caller's own row on a
+/// holder-self succession; the named holder on a `--hand-off-from`.
+fn vacate_row(
+    rows: &mut [RegistryEntry],
+    expect: &RegistryEntry,
+    handle: &str,
+    receipt: &mut Map<String, Value>,
+) -> Result<(String, String, String), VacateError> {
+    let row = locked(rows, expect).ok_or_else(|| {
+        VacateError(format!(
+            "refusing to role {}: the row holding the vacated role disappeared before the \
+             write committed.",
+            py_repr_str(handle)
+        ))
+    })?;
+    row.role_level = None;
+    row.role_scope = None;
+    row.role_grantor = None;
+    let name = expect.name.clone();
+    receipt.insert("succession_vacated".into(), name.clone().into());
+    Ok((
+        name,
+        holder_session(row).unwrap_or_default(),
+        row.cwd.clone(),
+    ))
+}
+
 /// The caller as the grant check reads it. Shared with the raw-pair spawn
 /// gate so both doors read one caller vocabulary.
 pub(crate) fn caller_payload(calling: &Calling) -> Value {
@@ -275,8 +455,15 @@ fn widen_answer(scope: &str, caller: &RegistryEntry, target: &str, entries: &[Va
 /// Grant a role to one existing row from an attended human shell, from a level
 /// 0 lead over any scope, or from an agent whose own role strictly contains the
 /// requested scope. A row that already holds a role is re-scoped in the same
-/// registry write, and the receipt names what was vacated.
-pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Value, String> {
+/// registry write, and the receipt names what was vacated. With
+/// `--hand-off-from`, the named live holder gives the scope up in that same
+/// write instead of refusing it, under the ruling's `may_vacate` check.
+pub fn promote(
+    home: &AgentsHome,
+    handle: &str,
+    scopes: &[String],
+    hand_off_from: Option<&str>,
+) -> Result<Value, String> {
     let projects = projects();
     let entries = graph_entries();
     let resolved = crate::territory::resolve_role_kind(&json!({
@@ -291,6 +478,24 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
     let calling = calling_row(home);
     let resolved_target = resolve_target(home, handle)
         .map_err(|e| format!("{e}. `fno agent session list` shows every handle you can role."))?;
+    let resolved_holder = match hand_off_from {
+        Some(h) => Some(resolve_target(home, h).map_err(|e| {
+            format!(
+                "{e}. The holder named by --hand-off-from must be a registered live row \
+                 holding the scope."
+            )
+        })?),
+        None => None,
+    };
+    if let Some(holder) = &resolved_holder {
+        if holder.name == resolved_target.name {
+            return Err(format!(
+                "refusing the hand-off: {} is named as both holder and target; name the \
+                 session that holds the scope and a different session to receive it.",
+                py_repr_str(&holder.name)
+            ));
+        }
+    }
     let target_name = resolved_target.name.clone();
     let caller = match &calling {
         Calling::Agent(row, _) => Some(RegistryEntry::clone(row)),
@@ -342,11 +547,22 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
 
     let mut receipt = Map::new();
     let mut vacated_owner = (String::new(), String::new());
-    let mut succession_vacated: Option<String> = None;
+    // The row that gives its role up in this write: the named holder on a
+    // --hand-off-from run, the caller on a holder-self succession. (name,
+    // session, cwd): the session arms the retired-lead marker and the
+    // manifest removal after the commit.
+    let mut vacated_row: Option<(String, String, String)> = None;
+    let named_handoff = hand_off_from.is_some();
     let rows_after = crate::state::update_registry(&home.registry_json(), |reg| {
-        if let Some(c) = &caller {
-            let live = locked(&mut reg.entries, c).map(|r| r.clone());
-            if let Some(live) = &live {
+        let caller_live = caller
+            .as_ref()
+            .and_then(|c| locked(&mut reg.entries, c).map(|r| r.clone()));
+        if caller.is_some() {
+            // A caller whose row vanished between the grant check and this
+            // write still fails the territory check below: with no live row
+            // its scope reads as None, which no held territory equals, the
+            // same refusal as on main.
+            if let Some(live) = &caller_live {
                 if terminal(live) {
                     return Err(format!(
                         "refusing to role {}: the grantor's STORED status is {}, which is \
@@ -357,9 +573,10 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
                     ));
                 }
             }
-            let live_scope = live.as_ref().and_then(|r| r.role_scope.clone());
+            let live_scope = caller_live.as_ref().and_then(|l| l.role_scope.clone());
             let held = granting_scope.as_deref().unwrap_or("");
-            if !crate::loop_lead::same_territory(live_scope.as_deref().unwrap_or(""), held, &projects) {
+            if !crate::loop_lead::same_territory(live_scope.as_deref().unwrap_or(""), held, &projects)
+            {
                 return Err(format!(
                     "refusing to role {}: this session's own role moved from {} to {} while the \
                      grant was in flight, so the authority it was checked against no longer holds. \
@@ -370,6 +587,36 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
                     live_scope.as_deref().map_or("None".into(), py_repr_str)
                 ));
             }
+        }
+        // Moved ahead of the manifest arm: a succession that cannot prove
+        // its holder refuses before anything is armed, so the refusal leaves
+        // no manifest behind.
+        if succession && hand_off_from.is_none() {
+            if caller_live
+                .as_ref()
+                .is_none_or(|l| holder_session(l).is_none())
+            {
+                return Err(format!(
+                    "refusing to role {}: the calling row carries no session, so the \
+                     succession cannot prove its holder.",
+                    py_repr_str(handle)
+                ));
+            }
+        }
+        // A caller that itself holds the granted territory cannot also name a
+        // different holder: the vacate below would take the named holder's
+        // row only, and the caller would keep ruling the scope it just
+        // handed off. That shape exists only when the registry already
+        // drifted into two live same-territory holders, so the combination
+        // refuses and names the way out.
+        if succession && named_handoff {
+            let name = caller.as_ref().map_or(handle, |c| c.name.as_str());
+            return Err(format!(
+                "refusing the hand-off: {} still holds {}; hand off your own row by \
+                 omitting --hand-off-from, or move it to another territory first.",
+                py_repr_str(name),
+                py_repr_str(&scope)
+            ));
         }
         let Some(target) = locked(&mut reg.entries, &resolved_target).map(|r| r.clone()) else {
             return Err(format!(
@@ -391,14 +638,67 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
                 py_repr_str(&status_of(&target))
             ));
         }
+        // A hand-off must land on a row that is proved live: a target
+        // identified only by its short id has no session to arm, carry or
+        // retire cleanly.
+        if named_handoff
+            && target.harness_session_id.is_none()
+            && target.cc_session_id.is_none()
+        {
+            return Err(format!(
+                "refusing to role {}: a hand-off target must be live, and it stores no \
+                 harness or cc session id, so the role would land on an unnamed row. \
+                 Re-register it in its live session (`fno agent registry register`), then \
+                 retry.",
+                py_repr_str(&target.name)
+            ));
+        }
+        // The ruling's first ask: the named holder, proved able to hand the
+        // scope over before anything is armed.
+        let holder_to_vacate = match &resolved_holder {
+            Some(expect) => Some(holder_checks(
+                &mut reg.entries,
+                expect,
+                &scope,
+                &calling,
+                caller_live.as_ref(),
+                &projects,
+                &entries,
+            )?),
+            None => None,
+        };
         // Half a role rules no territory, so this grant completes it and vacates nothing.
         let held = target.role_scope.clone().zip(target.role_level);
+        // The ruling's second ask: promote replaces a role the target
+        // already holds, and only the receipt said so. A caller that may not
+        // take that role refuses here, naming it.
+        if let Some((old_scope, _)) = &held {
+            may_vacate(
+                &calling,
+                caller_live.as_ref(),
+                &target,
+                old_scope,
+                &projects,
+                &entries,
+            )
+            .map_err(|e| {
+                format!(
+                    "{} The re-scope would vacate the target's current role {}.",
+                    e,
+                    py_repr_str(old_scope)
+                )
+            })?;
+        }
         let (vacated_scope, vacated_level) = held.map_or((None, None), |(s, l)| (Some(s), Some(l)));
         vacated_owner = (holder_session(&target).unwrap_or_default(), target.cwd.clone());
         // An agent grantor's own row legitimately overlaps the delegated
-        // scope; every other RIVAL live row is a second ruler.
+        // scope; every other RIVAL live row is a second ruler. The named
+        // hand-off holder is not a rival: it hands its scope over in this
+        // same write.
+        let holder_name = resolved_holder.as_ref().map(|h| h.name.clone());
         let holder = reg.entries.iter().find(|r| {
             r.name != target.name
+                && holder_name.as_deref() != Some(r.name.as_str())
                 && (caller.is_none() || r.name != grantor_name)
                 && !terminal(r)
                 && crate::loop_lead::team_rivals_pub(
@@ -436,31 +736,19 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
             row.role_scope = Some(scope.clone());
             row.role_grantor = Some(recorded_grantor.clone());
         }
-        // The succession half of the same write: the caller's own row
-        // vacates as the target arms, so the scope never has two rulers.
-        // The row resolves through locked() (name AND session), the same
-        // identity match the grantor liveness read above uses.
-        if succession {
+        // The hand-off half of the same write: the named holder vacates as
+        // the target stamps, so the scope is never doubly ruled and never
+        // briefly unruled.
+        if let Some(expect) = &holder_to_vacate {
+            vacated_row = Some(vacate_row(&mut reg.entries, expect, handle, &mut receipt)?);
+        }
+        // The succession half (no --hand-off-from): the caller's own row
+        // vacates as the target stamps, so the scope never has two rulers.
+        // Its session proof already ran at the top of the closure, before
+        // the manifest arm, so a refusal here leaves nothing armed.
+        if succession && hand_off_from.is_none() {
             if let Some(c) = &caller {
-                let row = locked(&mut reg.entries, c).ok_or_else(|| {
-                    format!(
-                        "refusing to role {}: the calling row disappeared before the \
-                         succession committed.",
-                        py_repr_str(handle)
-                    )
-                })?;
-                if holder_session(row).is_none() {
-                    return Err(format!(
-                        "refusing to role {}: the calling row carries no session, so the \
-                         succession cannot prove its holder.",
-                        py_repr_str(handle)
-                    ));
-                }
-                row.role_level = None;
-                row.role_scope = None;
-                row.role_grantor = None;
-                receipt.insert("succession_vacated".into(), c.name.clone().into());
-                succession_vacated = Some(c.name.clone());
+                vacated_row = Some(vacate_row(&mut reg.entries, c, handle, &mut receipt)?);
             }
         }
         receipt.insert("promoted".into(), target.name.clone().into());
@@ -470,13 +758,25 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
         receipt.insert("vacated_scope".into(), json!(vacated_scope));
         receipt.insert("vacated_level".into(), json!(vacated_level));
         receipt.insert("lead_loop_armed".into(), manifest.is_some().into());
+        if manifest.is_none() {
+            // The hq door keeps granting with the loop off; the notice
+            // carries the same remedy the spawn gate refuses with.
+            receipt.insert(
+                "notice".into(),
+                json!("lead loop disabled: enable it with `fno config set lead.enabled true`"),
+            );
+        }
         Ok(reg.entries.clone())
     })
     .map_err(|e| format!("the registry write failed: {e}"))??;
     if let Some(session) = resolved_target.harness_session_id.as_deref() {
         crate::retired_lead::clear(home, session);
     }
-    if let Some(vacated_name) = &succession_vacated {
+    if let Some((vacated_name, vacated_session, vacated_cwd)) = &vacated_row {
+        // Spawn-lane parity (docs/architecture/lead.md succession marker):
+        // the row that gave up a lead role on purpose gets the marker, so
+        // its wakes do not treat it as a lead that went idle or died.
+        crate::retired_lead::write(home, vacated_session, &scope, "succession");
         let events = crate::events::EventEmitter::new(home.events_jsonl(), "agents");
         let _ = events.emit(
             "agent_role_vacated",
@@ -484,12 +784,21 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
                 "scope": scope,
                 "level": Value::Null,
                 "holder": vacated_name,
-                "holder_session": caller.as_ref().and_then(holder_session),
+                "holder_session": if vacated_session.is_empty() {
+                    Value::Null
+                } else {
+                    json!(vacated_session)
+                },
                 "grantor": Value::Null,
-                "cause": "succession",
+                "cause": if named_handoff { "hand-off" } else { "succession" },
                 "successor": target_name,
             }),
         );
+        // The vacated row's manifest, in its own cwd space. The
+        // expected-session guard makes this a no-op when the same file was
+        // just re-armed for the successor, so the successor never loses its
+        // fresh manifest to the old holder's cleanup.
+        remove_manifest(&scope, vacated_cwd, vacated_session);
     }
 
     // Clear the vacated manifest BEFORE arming missions: a role killed between
@@ -533,6 +842,23 @@ pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Val
         send_term_command(&address, &command)
     };
     receipt.insert("term_delivery".into(), delivery.into());
+    // The ruling: the old holder is not told in-band, so the receipt says
+    // who to mail. Skipped when the caller IS the vacated holder (a plain
+    // holder-self succession already knows).
+    if named_handoff {
+        if let Some((vacated_name, _, _)) = &vacated_row {
+            if caller.as_ref().is_none_or(|c| c.name != *vacated_name) {
+                receipt.insert(
+                    "mail_holder".into(),
+                    format!(
+                        "mail {}: its {} role moved to {}; the holder is not told in-band",
+                        vacated_name, scope, target_name
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
     Ok(Value::Object(receipt))
 }
 

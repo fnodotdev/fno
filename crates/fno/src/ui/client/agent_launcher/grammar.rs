@@ -78,10 +78,11 @@ fn row_key(field: Focus, label: &str) -> String {
 }
 
 /// The word a typed query is matched against: lowercase, no leading dashes,
-/// no `<value>` slot.
+/// no `<value>` or `[value]` slot.
 fn core(label: &str) -> String {
     let lower = label.to_lowercase();
     let head = lower.split(" <").next().unwrap_or("");
+    let head = head.split(" [").next().unwrap_or("");
     head.trim_start_matches('-').to_string()
 }
 
@@ -429,5 +430,7 @@ mod tests {
             let (text, hits) = parse(prose, &vocab);
             assert_eq!((text.as_str(), hits.len()), (prose, 0), "{prose}");
         }
+        // An optional value slot is not part of a flag's name.
+        assert!(names("--debug [filter]", "debug"));
     }
 }

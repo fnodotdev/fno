@@ -490,9 +490,19 @@ fn resolve_reentry_inner(
     // live process still names. An attach starts no process, so a wrong
     // witness costs a failed attach and never a restarted session.
     let revive = transition == ReentryTransition::Revive;
-    let verdict = revive.then(|| crate::row_verdict::fno_verdict(entry));
-    let live = matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
-        || (revive && claude_home.session_live(&session_id));
+    // A pane row a crash left behind is never an attach: its last report
+    // and its pid both outlive the process. The gate below decides it.
+    let crashed = crate::session_holder::pane_process_gone(entry);
+    let verdict = revive.then(|| {
+        if crashed {
+            crate::row_verdict::RowVerdict::Finished("its pane process is gone".into())
+        } else {
+            crate::row_verdict::fno_verdict(entry)
+        }
+    });
+    let live = !crashed
+        && (matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
+            || (revive && claude_home.session_live(&session_id)));
     let transition = if live {
         ReentryTransition::Attach
     } else {
@@ -659,6 +669,11 @@ fn resolve_reentry_inner(
             argv.push(short_id.clone());
         }
         ReentryTransition::Resume | ReentryTransition::Recover | ReentryTransition::Revive => {
+            if crate::session_holder::resume_needs_holder_check(entry) {
+                if let Some(why) = crate::session_holder::live_refusal("claude", &session_id) {
+                    return Err(format!("row {name:?} may still be running: {why}"));
+                }
+            }
             // A job `claude agents --json --all` lists restarts under
             // `claude respawn`, running or stopped. An unlisted one, or an
             // unreadable listing, comes back under its own id with
@@ -804,7 +819,9 @@ fn resolve_reentry_inner(
         }
     }
 
-    if transition == ReentryTransition::Revive {
+    // A finished row turns a revive into a resume above. It is still a tap on
+    // a window, so whatever it starts must end attached in that pane.
+    if revive && transition.starts_a_process() {
         argv = relaunch_then_attach(argv, &short_id);
     }
 
@@ -1076,7 +1093,27 @@ pub fn run_reentry_plan(args: &[String], home: &crate::paths::AgentsHome) -> i32
         Some(home),
     ) {
         Ok(plan) => {
-            match serde_json::to_string_pretty(&plan) {
+            // The mux posts one notice on a start at peak; an attach starts
+            // nothing.
+            let held = (transition != ReentryTransition::Attach)
+                .then(|| {
+                    crate::spawn::peak::session_held(
+                        home,
+                        &plan.session_id,
+                        crate::spawn::peak::now_epoch(),
+                    )
+                })
+                .flatten();
+            let rendered = match held {
+                Some(held) => serde_json::to_value(&plan).and_then(|mut value| {
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("peak_until".into(), serde_json::json!(held.off_peak));
+                    }
+                    serde_json::to_string_pretty(&value)
+                }),
+                None => serde_json::to_string_pretty(&plan),
+            };
+            match rendered {
                 Ok(json) => println!("{json}"),
                 Err(e) => {
                     eprintln!("reentry-plan: could not serialize the plan: {e}");

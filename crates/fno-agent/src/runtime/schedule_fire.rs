@@ -151,12 +151,12 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
             .iter()
             .any(|t| t == name || t.starts_with(&format!("{name}=")))
     };
+    // Added flags lead the argv: the spawn refuses its own flag after the prompt.
     if row.force && !has_flag("--force") && !has_flag("-F") {
-        argv.push("--force".into());
+        argv.insert(0, "--force".into());
     }
     if !row.scheduler_session.is_empty() && !has_flag("--spawned-by") {
-        argv.push("--spawned-by".into());
-        argv.push(row.scheduler_session.clone());
+        argv.splice(0..0, ["--spawned-by".into(), row.scheduler_session.clone()]);
     }
     if let Ok(seam) = std::env::var(SEAM_ENV) {
         if !seam.is_empty() {
@@ -327,7 +327,7 @@ fn fire_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc>) 
     let Some((program, args)) = argv.split_first() else {
         return;
     };
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new(program),
         args,
         stdin: None,
@@ -398,7 +398,7 @@ fn poll_on_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc
         return;
     };
     let args = vec!["-c".to_string(), command.clone()];
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new("/bin/sh"),
         args: &args,
         stdin: None,

@@ -97,6 +97,32 @@ fn granted_census_stage(ppid: u32) -> crate::claims::proof_tests::CensusGuard {
     ])
 }
 
+/// The gate sits at the client seam, before the dry-run branch and every
+/// settle: a planned promotion with the loop off is exit 2 naming the exact
+/// remedy, no promotion at all passes untouched, and the loop on admits the
+/// promotion.
+#[test]
+fn lead_gate_refuses_a_planned_promotion_only_while_the_loop_is_off() {
+    let _guard = PlanEnvGuard::take();
+    let tmp = tempfile::tempdir().unwrap();
+    let off = tmp.path().join("off.toml");
+    std::fs::write(&off, "# no lead section\n").unwrap();
+    let on = tmp.path().join("on.toml");
+    std::fs::write(&on, "[lead]\nenabled = true\n").unwrap();
+    let planned = Some(Promotion {
+        ask: json!({}),
+        scope: "alpha".to_string(),
+        hand_off: false,
+        caller_session: None,
+    });
+    assert_eq!(lead_gate(&None), Ok(()));
+    let _off = crate::claims::EnvVarGuard::set("FNO_CONFIG", off.display().to_string().as_str());
+    assert_eq!(lead_gate(&planned), Err(2));
+    assert!(LEAD_DISABLED_REFUSAL.contains("fno config set lead.enabled true"));
+    let _on = crate::claims::EnvVarGuard::set("FNO_CONFIG", on.display().to_string().as_str());
+    assert_eq!(lead_gate(&planned), Ok(()));
+}
+
 /// The bare command (`spawn --promote <scope> --hand-off`, no `--name`)
 /// draws the successor's name at plan. The seam mints no name for a
 /// hand-off, so the settle draw is the only name source; an empty one
@@ -172,6 +198,106 @@ fn a_bare_hand_off_draws_the_successor_name_at_plan() {
         Ok(None) => panic!("the bare hand-off planned nothing: {:?}", params),
         Err(code) => panic!("the bare hand-off refused with exit {code}"),
     }
+}
+
+/// A rehearsal and a successor that never comes up both leave the three
+/// stores as they were: the name claims, the name history and the roles.
+#[test]
+fn a_hand_off_that_never_completes_changes_nothing() {
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let registry = agents.join("registry.json");
+    let holder = json!({"name": "kara", "status": "live", "role_scope": "alpha", "role_level": 2,
+        "cwd": tmp.path().display().to_string(), "harness": "claude",
+        "harness_session_id": "hand-off-uuid-1", "created_at": "2026-11-06T00:00:00Z"});
+    crate::registry_store::seed_raw(
+        &registry,
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [holder.clone()]}).to_string(),
+    );
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        "[[work.workspaces.main.projects]]\nname = \"alpha\"\npath = \"/repo/alpha\"\n",
+    )
+    .unwrap();
+    std::env::set_var(crate::paths::HOME_ENV, &agents);
+    std::env::set_var("FNO_CONFIG", tmp.path().join("config.toml"));
+    std::env::set_var("FNO_HOME", tmp.path());
+    std::env::set_var("FNO_CLAIMS_ROOT", tmp.path().join("claims"));
+    std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
+    std::env::set_var("FNO_HARNESS_NAME", "claude");
+    std::env::set_var("FNO_HARNESS_SESSION_ID", "hand-off-uuid-1");
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", "hand-off-uuid-1");
+    let doc_dir = crate::paths_cli::handoffs_dir(&std::env::current_dir().unwrap());
+    std::fs::create_dir_all(&doc_dir).unwrap();
+    let today = chrono::Utc::now().date_naive();
+    std::fs::write(
+        doc_dir.join("canon-role-alpha.md"),
+        format!(
+            "## Merge order and why\n<!-- fno:session -->\n- {today} 12:00Z: handed the fleet to kara; parked the open threads.\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
+
+    let claims = |root: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let names_store = agents.join("team_names.json");
+    let history_before = std::fs::read(&names_store).ok();
+    let claims_before = claims(&tmp.path().join("claims"));
+    let rows = |path: &std::path::Path| {
+        serde_json::to_value(crate::state::load_registry(path).unwrap().entries).unwrap()
+    };
+    let registry_before = rows(&registry);
+
+    let mut params = json!({"promote": ["alpha"], "hand_off": true, "dry_run": true});
+    let mut name = String::new();
+    let promotion = plan(&mut params, &mut name, "bg")
+        .unwrap_or_else(|code| panic!("the dry-run hand-off refused with exit {code}"))
+        .expect("the dry-run hand-off planned nothing");
+    assert_eq!(
+        promotion
+            .ask
+            .pointer("/plan/outcome")
+            .and_then(Value::as_str),
+        Some("succeeded")
+    );
+    assert_eq!(name, "", "a dry run draws no name");
+    assert_eq!(claims(&tmp.path().join("claims")), claims_before);
+    assert_eq!(std::fs::read(&names_store).ok(), history_before);
+    assert_eq!(rows(&registry), registry_before);
+
+    // The launched successor never names a session, and the lane stamped
+    // the role at mint.
+    let successor = json!({"name": "zed", "status": "live", "role_scope": "alpha", "role_level": 2,
+        "short_id": "abcd1234", "cwd": tmp.path().display().to_string(), "harness": "claude",
+        "created_at": "2026-11-06T00:01:00Z"});
+    crate::registry_store::seed_raw(
+        &registry,
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [holder, successor]}).to_string(),
+    );
+    assert_eq!(
+        settle_within(Some(&promotion), 0, "zed", std::time::Duration::ZERO),
+        0
+    );
+    let reg = crate::state::load_registry(&registry).unwrap();
+    assert_eq!(
+        reg.find("kara").unwrap().role_scope.as_deref(),
+        Some("alpha"),
+        "the predecessor keeps the role"
+    );
+    assert_eq!(reg.find("zed").unwrap().role_scope, None);
+    assert_eq!(reg.find("zed").unwrap().role_level, None);
+    assert_eq!(std::fs::read(&names_store).ok(), history_before);
 }
 
 /// Pin the census chain the ambient walk reads, starting at this test
@@ -926,4 +1052,15 @@ fn an_operator_driven_hand_off_derives_from_the_vacating_holder() {
     );
     assert_eq!(params.get("portal_new"), Some(&json!(true)));
     assert_eq!(params.get("hand_off_placement"), Some(&json!(true)));
+}
+
+/// A `--spawned-by` word never outranks the captured caller as grantor.
+#[test]
+fn a_named_parent_grants_only_when_no_caller_was_captured() {
+    assert_eq!(
+        grantor(Some("s-caller"), Some("s-named-higher")),
+        "s-caller"
+    );
+    assert_eq!(grantor(None, Some("s-named")), "s-named");
+    assert_eq!(grantor(None, None), "human");
 }

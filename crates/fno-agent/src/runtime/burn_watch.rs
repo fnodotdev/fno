@@ -57,7 +57,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 /// (roster polls plus content confirms) before the respawn returns, so the
 /// 30 s budget would cut it short by construction; 180 s is the bound
 /// `fno agent fleet watchdog` gives the same command.
-const RESUME_RUN_TIMEOUT: Duration = Duration::from_secs(180);
+pub(crate) const RESUME_RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A mail send's bound. A send can try two live rungs (the socket inject,
 /// then the pane), each waiting up to [`crate::mail_inject::LIVE_RUNG_WORST_S`].

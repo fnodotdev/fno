@@ -242,6 +242,7 @@ fn spawn_receipt_marks_an_unrecorded_prompt_unverified() {
 }
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn spawn_writes_python_readable_row_and_emits_done() {
     // Create-machinery coverage: dispatch_claude_spawn writes the registry row.
     let home = AgentsHome::at(tmpdir("create-home"));
@@ -251,6 +252,8 @@ fn spawn_writes_python_readable_row_and_emits_done() {
     install_fake_claude(&bin);
     let path = path_with(&bin);
     let sessions = ch.sessions_dir();
+    // The claude thread mint must read a parent the request named.
+    fno_agent::spawn_lineage::set_explicit_parent("s-lead-over-ssh", None, None);
 
     let out = dispatch_claude_spawn(
         &home,
@@ -291,6 +294,7 @@ fn spawn_writes_python_readable_row_and_emits_done() {
     let v: serde_json::Value = serde_json::from_str(&reg).unwrap();
     let row = &v["agents"][0];
     assert_eq!(row["short_id"], "7c5dcf5d");
+    assert_eq!(row["spawned_by_session"], "s-lead-over-ssh");
     assert_eq!(row["harness"], "claude");
     assert_eq!(row["provider"], "anthropic");
     assert_eq!(

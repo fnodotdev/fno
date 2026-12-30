@@ -70,7 +70,9 @@ jobs:
 
       - name: Start sshd and trust its key
         if: matrix.ssh
-        timeout-minutes: 5
+        # The apt call is bounded (100s update, 150s install, one retry
+        # each); the key setup after it is quick.
+        timeout-minutes: 10
         run: |
           bash scripts/ci/apt-install.sh openssh-server
           mkdir -p ~/.ssh && chmod 700 ~/.ssh

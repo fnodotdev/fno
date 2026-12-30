@@ -95,3 +95,24 @@ fn resume_lowering_treats_a_gone_process_as_dead() {
         "working"
     );
 }
+
+/// A session silent since before a reboot reads its real silence here,
+/// while the awake age it carries beside it stays the boot-clamped value
+/// the reapers read. No stamp is no age, never the awake one.
+#[test]
+fn the_real_age_reads_the_stamp_not_the_awake_clock() {
+    let twelve_days_ago = serde_json::json!({
+        "state": "stalled",
+        "last_activity_age_s": 13_904.0,
+        "last_event_at": "2026-12-14T22:00:00Z",
+    });
+    let probe = parse_truth_payload(&twelve_days_ago).unwrap();
+    let now = crate::session_truth::parse_stamp("2026-12-27T01:53:00Z").unwrap();
+    assert_eq!(probe.real_age_s(now), Some(1_050_780.0));
+    assert_eq!(probe.last_activity_age_s, Some(13_904.0));
+    let unstamped = serde_json::json!({"state": "working", "last_activity_age_s": 13_904.0});
+    assert_eq!(
+        parse_truth_payload(&unstamped).unwrap().real_age_s(now),
+        None
+    );
+}

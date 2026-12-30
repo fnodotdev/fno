@@ -638,10 +638,12 @@ fn guard_preset_ladder_env_config_and_malformed() {
     assert!(guard_enabled(&dir, "backlog-impostor"));
     assert!(guard_enabled(&dir, "git-protection"));
     assert!(!guard_enabled(&dir, "recursive-grep"));
-    // The config key on its own: off disables everything gatable.
+    // A project file may pick a stricter preset, never a weaker one.
     let off = write_project_settings("guard-off", "guards.preset = \"off\"\n");
+    assert!(guard_enabled(&off, "backlog-impostor"));
     assert!(!guard_enabled(&off, "recursive-grep"));
-    assert!(!guard_enabled(&off, "backlog-impostor"));
+    let strict = write_project_settings("guard-strict", "guards.preset = \"strict\"\n");
+    assert!(guard_enabled(&strict, "recursive-grep"));
     // The env beats the config key.
     std::env::set_var("FNO_GUARD_PRESET", "strict");
     assert!(guard_enabled(&off, "recursive-grep"));
@@ -1014,6 +1016,38 @@ fn deep_read_merges_profile_leaves_across_tiers_ac2_hp() {
     );
 }
 
+/// Every read shape leaves a project's launch settings out and keeps the
+/// person's own, whichever file sets them.
+#[test]
+fn a_project_file_does_not_change_launch_settings() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let (cwd, global) = deep_fixture(
+        "launch",
+        "[agents.defaults]\nmodel = \"p\"\nroute = \"p\"\neffort = \"high\"\n",
+        "[agents.defaults]\nmodel = \"m\"\n",
+    );
+    std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &global);
+    let keys = ["agents", "defaults"];
+    let want = Value::Table(
+        "effort = \"high\"\nmodel = \"m\"\n"
+            .parse()
+            .expect("a table"),
+    );
+    assert_eq!(config_value_deep(&cwd, &keys), Some(want.clone()));
+    assert_eq!(
+        config_table_merged(&cwd, &keys).map(Value::Table),
+        Some(want)
+    );
+    let model = config_lookup(&cwd, &["agents", "defaults", "model"]);
+    assert_eq!(model.as_ref().and_then(Value::as_str), Some("m"));
+    assert_eq!(config_lookup(&cwd, &["agents", "defaults", "route"]), None);
+    let carriers = config_sources_deep(&cwd, &keys, "model");
+    let carriers: Vec<_> = carriers.iter().filter(|s| s.carries_leaf).collect();
+    assert_eq!(carriers.len(), 1);
+    clear_config_env();
+}
+
 #[test]
 fn deep_read_skips_unparseable_and_absent_candidates_ac2_err() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1206,6 +1240,11 @@ fn auto_merge_grant_dispatches_is_main_checkout_only_from_a_worktree() {
     )
     .unwrap();
 
+    assert!(
+        !auto_merge_grant_dispatches(&linked),
+        "a project file never gives the grant"
+    );
+    read_as_machine_file(&linked.parent().unwrap().join("main/.fno/config.toml"));
     assert!(
         auto_merge_grant_dispatches(&linked),
         "the main checkout's grant=dispatch must win over the worktree's legacy false"

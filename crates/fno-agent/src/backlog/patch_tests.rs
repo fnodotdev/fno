@@ -306,8 +306,11 @@ fn the_move_to_ready_refuses_a_coarse_customers_audience_without_persona() {
             "plan_path": plan,
             "audience": "customers",
             "done_means": "the merge check reads the acceptance",
+            // An absolute project id names its own persona directory.
+            "project": dir.path(),
         }),
     );
+    std::fs::write(dir.path().join("solo-operator.md"), "persona").unwrap();
     let (_d, graph) = write_graph(&[victim]);
     let message = refusal_of(&graph, &req("x-s2", Some("ready"), &[]));
     assert!(message.contains("customer:<persona>"), "{message}");

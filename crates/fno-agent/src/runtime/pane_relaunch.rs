@@ -235,7 +235,6 @@ pub(crate) fn build_resume_argv_tokens_split(
         // so it goes right after the binary, ahead of the grant, as in the
         // Python twin.
         argv.splice(1..1, crate::codex_ask::hook_trust_flag());
-        argv.splice(1..1, crate::codex_ask::lean_worker_flags());
         argv.splice(1..1, crate::spawn::codex_blank_slate::plugin_off_for_user());
     }
     Some(argv)
@@ -302,6 +301,31 @@ fn pinned_folder(
     Ok(Some(folder))
 }
 
+/// Say why a crashed pane row's session may not be resumed yet.
+fn refused_as_crashed(session_id: &str) -> bool {
+    let why = crate::paths::AgentsHome::from_env_opt()
+        .and_then(|home| crate::session_holder::crashed_row_refusal(&home, session_id));
+    if let Some(why) = &why {
+        eprintln!("resume-argv: {why}");
+    }
+    why.is_some()
+}
+
+/// The `--json` answer: the argv, plus `peak_until` when the session's
+/// provider is inside its peak hours.
+fn argv_reply(argv: &[String], session_id: &str) -> serde_json::Value {
+    let mut reply = serde_json::json!({ "argv": argv });
+    let held = crate::paths::AgentsHome::from_env_opt().and_then(|home| {
+        crate::spawn::peak::session_held(&home, session_id, crate::spawn::peak::now_epoch())
+    });
+    if let Some(held) = held {
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("peak_until".into(), serde_json::json!(held.off_peak));
+        }
+    }
+    reply
+}
+
 /// The `fno-agent resume-argv` command: render one harness's
 /// interactive-resume argv through the ONE builder the CLI command lane uses,
 /// so the mux gesture consumes the same argv instead of re-deriving the
@@ -344,6 +368,9 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
     }
     let harness = positional[0];
     let session_id = positional[1];
+    if refused_as_crashed(session_id) {
+        return crate::reentry::REENTRY_REFUSED_EXIT;
+    }
     // this command's stdout is a recipe the mux gesture pastes into a
     // pane, and a pane spawn has no secret-free channel for a route's key
     // (the claude verdict prefix puts `env K=V` on the argv, visible in ps).
@@ -400,7 +427,7 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
     match build_resume_argv_split(harness, session_id, cwd.as_deref(), pin_cd) {
         Some(argv) => {
             if json {
-                println!("{}", serde_json::json!({ "argv": argv }).to_string());
+                println!("{}", argv_reply(&argv, session_id));
             } else {
                 let quoted = argv
                     .iter()

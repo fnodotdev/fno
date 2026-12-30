@@ -144,6 +144,7 @@ Options:
                            positional arg).
   --body-file <path>       Read the body from a file ('-' = stdin); binds in
                            every mode.
+  --subject <str>          One-line subject, 200 characters at most.
   --ref-pr <int>           With --kind: PR number reference for triage.
   --ref-node <str>         With --kind: graph node id reference.
   --ref-gate <str>         With --kind: named gate/milestone reference.

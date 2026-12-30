@@ -1,6 +1,6 @@
 //! The codex pane arm (PR 2 of the pane-port split): the wrapped argv, the
-//! daemon baseline, the two-oracle bind wait, the seed delivery and the
-//! late-bind pass, ported from the Python leg (`mux_spawn.py`'s
+//! two-oracle bind wait, the seed delivery and the late-bind pass, ported
+//! from the Python leg (`mux_spawn.py`'s
 //! `build_pane_argv` codex branch and bind section, `codex_pane.py`,
 //! `codex_rollout.py`).
 //!
@@ -20,7 +20,6 @@ use crate::pid::Pid;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use super::{
@@ -59,9 +58,7 @@ const BIND_POLL_INTERVAL: Duration = Duration::from_millis(750);
 const LATE_BIND_BUDGET: Duration = Duration::from_millis(2_000);
 const LATE_BIND_RETRY: Duration = Duration::from_millis(250);
 
-/// The one codex pane arm. Stateless: the per-spawn state rides the
-/// process-global baseline slot (the pane door answers one spawn per
-/// process, so the slot holds exactly this spawn's baseline).
+/// The one codex pane arm. Stateless.
 pub struct CodexArm;
 
 /// The arm instance `pane_arm_for` returns; a static so the
@@ -83,7 +80,7 @@ impl PaneArm for CodexArm {
     }
 
     /// The git-grant gate, the splice-site collision refusal, then daemon
-    /// ensure, the loaded-ids baseline and the wrapped argv - the Python
+    /// ensure and the wrapped argv - the Python
     /// leg's ordering (the seam gate first, then `dispatch_spawn_pane`'s
     /// collision before `ensure_codex_daemon` at :3655).
     fn prepare(&self, ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal> {
@@ -119,11 +116,6 @@ impl PaneArm for CodexArm {
                 after_pane: None,
             });
         }
-        // The pre-spawn snapshot: the bind wait diffs the loaded set against
-        // it, so a sibling pane's thread can never read as "the one new id".
-        // An unreachable daemon stores None - distinct from empty, which
-        // would let a loaded stranger bind (codex_pane.py:151-159).
-        store_baseline(capture_baseline(ctx));
         // Pre-trust the launch cwd (`simple.rs`'s agy twin): the pane reaches
         // its prompt instead of parking on the folder-trust modal, whose row
         // carries no session id and stalled every spawn read behind it.
@@ -148,9 +140,6 @@ impl PaneArm for CodexArm {
         pane: &PaneFacts,
         plan: &ArmPlan,
     ) -> Result<ArmBind, PaneRefusal> {
-        // The prepare() snapshot, taken. A later spawn overwrites the slot,
-        // which is why the door answers one spawn per process.
-        let baseline = take_baseline();
         if pane.child_pid.is_none() {
             if let Err(failure) =
                 super::readiness::wait_alive_for_arm(&pane.session, pane.pane_id, &super::FsMux)
@@ -163,7 +152,7 @@ impl PaneArm for CodexArm {
                 reason: "no-child-pid-to-correlate".to_string(),
             });
         }
-        let mut probe = BindProbe::real(ctx, pane, baseline.as_ref());
+        let mut probe = BindProbe::real(ctx, pane);
         let bind = await_binding(
             Duration::from_millis(binding_window_ms()),
             &FsMux,
@@ -290,23 +279,17 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// a complete role-level and scope) gets full access, because a lead writes
 /// the state root, and each other spawn the bounded pair.
 pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<String>), PaneRefusal> {
-    use crate::codex_posture::{permission_pane_tokens, resolve_thread_posture, CodexPosture};
+    use crate::codex_posture::{
+        permission_pane_tokens, resolve_thread_posture, typed_posture, CodexPosture,
+    };
     let refuse = |why: String| PaneRefusal {
         line: format!("fno agent spawn: {why}"),
         exit_code: EXIT_REFUSAL,
         after_pane: None,
     };
-    let (mut yolo, mut mode, mut rest) = (None, None, Vec::new());
-    let mut tokens = ctx.passthrough.iter();
-    while let Some(token) = tokens.next() {
-        match (token.as_str(), token.strip_prefix("--permission-mode=")) {
-            (_, Some(inline)) => mode = Some(inline),
-            ("--yolo" | "--dangerously-bypass-approvals-and-sandbox", _) => yolo = Some(true),
-            ("--permission-mode", _) => mode = tokens.next().map(String::as_str),
-            _ => rest.push(token.clone()),
-        }
-    }
-    let posture = resolve_thread_posture(yolo, mode, ctx.promoted.then_some(1)).map_err(refuse)?;
+    let typed = typed_posture(&ctx.passthrough);
+    let posture = resolve_thread_posture(typed.yolo, typed.mode, ctx.promoted.then_some(1))
+        .map_err(refuse)?;
     let (sandbox, approval) = (posture.sandbox, posture.approval);
     let full = CodexPosture::full_access();
     let mode = if (sandbox, approval) == (full.sandbox, full.approval) {
@@ -315,7 +298,7 @@ pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<Stri
         format!("{}:{}", sandbox.as_scalar(), approval.as_str())
     };
     let tokens = permission_pane_tokens("codex", &mode).map_err(refuse)?;
-    Ok((tokens, rest))
+    Ok((tokens, typed.rest))
 }
 
 /// The wrapped provider argv and its held seed, byte-parity-checked against
@@ -347,8 +330,18 @@ pub(crate) fn build_wrapped(
     argv.extend(["-C".to_string(), ctx.cwd.to_string_lossy().into_owned()]);
     argv.extend(posture);
     argv.extend(crate::codex_ask::hook_trust_flag());
-    argv.extend(crate::codex_ask::lean_worker_flags());
     argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
+    // The pane paints its own thread id: the daemon names no pane for a
+    // thread. The update modal would hold the thread back past the window.
+    let config = crate::codex_store::codex_home()
+        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+        .unwrap_or_default();
+    for setting in [
+        format!("tui.status_line={}", status_line_value(&config)),
+        "check_for_update_on_startup=false".to_string(),
+    ] {
+        argv.extend(["-c".to_string(), setting]);
+    }
     // Provider passthrough appends after fno's own tokens (`mux_spawn.py:970`),
     // then the whole argv is add-dir-stripped (`strip_remote_add_dirs`,
     // writable_dirs.py:95): codex >= 0.156.1 refuses --add-dir on a --remote
@@ -369,6 +362,30 @@ pub(crate) fn build_wrapped(
         delivered_seed: None,
         preassigned_id: None,
     }
+}
+
+#[derive(Default, serde::Deserialize)]
+struct UserConfig {
+    #[serde(default)]
+    tui: UserTui,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct UserTui {
+    status_line: Option<Vec<String>>,
+}
+
+/// The user's status line, or codex's default two items, with the thread id
+/// first: a narrow pane wraps the line, so the id stays whole and on screen.
+fn status_line_value(config: &str) -> String {
+    let mut items = toml::from_str::<UserConfig>(config)
+        .unwrap_or_default()
+        .tui
+        .status_line
+        .unwrap_or_else(|| vec!["model-with-reasoning".into(), "current-dir".into()]);
+    items.retain(|item| item != "thread-id");
+    items.insert(0, "thread-id".into());
+    serde_json::Value::from(items).to_string()
 }
 
 /// The `FNO_AGENT_SELF` config-set leaf, `codex_shell_env_args`
@@ -476,34 +493,6 @@ fn strip_remote_add_dirs(argv: &mut Vec<String>) {
     }
 }
 
-/// The prepare() -> bind_and_seed() channel for the pre-spawn daemon
-/// baseline. The pane door answers ONE spawn per process, so a single slot
-/// holds exactly this spawn's snapshot; prepare() overwrites, bind_and_seed()
-/// takes. `None` means the daemon could not answer pre-spawn - the oracle is
-/// DISABLED for the spawn, never treated as empty (codex_pane.py:151-159).
-fn baseline_slot() -> &'static Mutex<Option<HashSet<String>>> {
-    use std::sync::OnceLock;
-    static SLOT: OnceLock<Mutex<Option<HashSet<String>>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
-}
-
-fn store_baseline(baseline: Option<HashSet<String>>) {
-    *baseline_slot().lock().unwrap_or_else(|p| p.into_inner()) = baseline;
-}
-
-fn take_baseline() -> Option<HashSet<String>> {
-    baseline_slot()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take()
-}
-
-/// The loaded-session ids the daemon reports for `ctx.cwd`, as a
-/// realpath-compared set (`codex_pane.py:108-141`).
-fn capture_baseline(ctx: &PaneContext) -> Option<HashSet<String>> {
-    discover_loaded_for_cwd(&ctx.cwd).ok()
-}
-
 /// Sync form of `discover_loaded_threads`, filtered to threads whose cwd
 /// realpath matches. Every `Err` is "the daemon could not answer" and rides
 /// the same `'static str` vocabulary the inject lane uses.
@@ -545,71 +534,45 @@ fn binding_window_ms() -> u64 {
         .unwrap_or(60_000)
 }
 
-/// The one new session id the daemon reports for this cwd, or `None` (zero,
-/// or two-or-more - a sibling race). Pure form of `_codex_daemon_candidate`'s
-/// diff (codex_pane.py:184-191).
-fn sole_new_id(loaded: &HashSet<String>, baseline: &HashSet<String>) -> Option<String> {
-    let new_ids: Vec<&String> = loaded.difference(baseline).collect();
-    match new_ids.len() {
-        1 => Some(new_ids[0].clone()),
-        _ => None,
-    }
+/// The loaded thread that this pane's screen names, or `None`. The screen is
+/// the only place a thread meets its pane: a thread another pane loads late is
+/// new to the daemon too. Whitespace goes first, a narrow pane wraps the id.
+/// The lowest mention wins, the status line sits under the transcript.
+fn shown_thread_id(screen: &str, loaded: &HashSet<String>) -> Option<String> {
+    let flat: String = screen.split_whitespace().collect();
+    loaded
+        .iter()
+        .filter_map(|id| Some((flat.rfind(id.as_str())?, id)))
+        .max()
+        .map(|(_, id)| id.clone())
 }
 
-/// The two-oracle bind probe (`codex_pane.py:194-300`), holding the
-/// repeat-before-trust state the daemon leg needs: rollout-fd FIRST (process
-/// ground), then the daemon leg rate-limited to one call each interval, whose
-/// candidate must repeat on a second probe before it is trusted.
+/// The two-oracle bind probe (`codex_pane.py:194-300`): rollout-fd FIRST
+/// (process ground), then the daemon leg rate-limited to one call each
+/// interval, which trusts only a loaded thread the pane itself shows.
 struct BindProbe<'a> {
-    baseline: Option<&'a HashSet<String>>,
     fd_probe: Box<dyn FnMut() -> Option<String> + 'a>,
     daemon_probe: Box<dyn FnMut() -> Option<String> + 'a>,
-    /// Liveness gate before a repeated daemon candidate is trusted: the
-    /// detached daemon seeing a session does not prove the pane is up.
-    /// `Some(false)` blocks the bind; unknown passes (Python trusts only a
-    /// CONFIRMED absence).
-    alive: Box<dyn Fn() -> Option<bool> + 'a>,
     now_ms_fn: Box<dyn Fn() -> i64 + 'a>,
     last_daemon_probe_ms: i64,
-    prev_candidate: Option<String>,
 }
 
 impl<'a> BindProbe<'a> {
     /// The real probe: the fd oracle reads the pane child's tree, the daemon
-    /// oracle diffs a fresh loaded-set against the baseline, liveness reads
-    /// `pane ls`.
-    fn real(
-        ctx: &'a PaneContext,
-        pane: &'a PaneFacts,
-        baseline: Option<&'a HashSet<String>>,
-    ) -> Self {
+    /// oracle matches the loaded set against the pane's screen.
+    fn real(ctx: &'a PaneContext, pane: &'a PaneFacts) -> Self {
         let child_pid = pane.child_pid;
         let fd_probe = Box::new(move || child_pid.and_then(rollout_session_id_for_tree));
-        let cwd = ctx.cwd.clone();
-        let owned_baseline = baseline.cloned();
         let daemon_probe = Box::new(move || {
-            let baseline = owned_baseline.as_ref()?;
-            let loaded = discover_loaded_for_cwd(&cwd).ok()?;
-            sole_new_id(&loaded, baseline)
+            let loaded = discover_loaded_for_cwd(&ctx.cwd).ok()?;
+            shown_thread_id(&pane_tail(&FsMux, pane), &loaded)
         });
-        let session = pane.session.clone();
-        let pane_id = pane.pane_id;
-        let alive = Box::new(move || pane_alive(&FsMux, &session, pane_id));
         BindProbe {
-            baseline,
             fd_probe,
             daemon_probe,
-            alive,
             now_ms_fn: Box::new(now_ms),
             last_daemon_probe_ms: 0,
-            prev_candidate: None,
         }
-    }
-
-    /// The oracle-disabled state: no pre-spawn baseline, so the daemon leg
-    /// is off for the whole spawn (the fd leg still runs).
-    fn oracle_disabled(&self) -> bool {
-        self.baseline.is_none()
     }
 
     /// One poll: the sole session id this pane proved, or `None`.
@@ -619,25 +582,10 @@ impl<'a> BindProbe<'a> {
         }
         let now = (self.now_ms_fn)();
         if now - self.last_daemon_probe_ms < CODEX_DAEMON_PROBE_INTERVAL_MS {
-            // A rate-limit skip is not an observation.
             return None;
         }
         self.last_daemon_probe_ms = now;
-        if self.oracle_disabled() {
-            return None;
-        }
-        let candidate = (self.daemon_probe)();
-        if candidate.is_none() || candidate != self.prev_candidate {
-            // Not yet repeated: the next probe decides whether a single
-            // candidate is real or a race seen half-way.
-            self.prev_candidate = candidate;
-            return None;
-        }
-        if (self.alive)() == Some(false) {
-            // The candidate repeated but the pane is already gone.
-            return None;
-        }
-        candidate
+        (self.daemon_probe)()
     }
 }
 
@@ -660,7 +608,7 @@ fn await_binding(
         }
         if !first_pass && now_ms() >= deadline {
             return ArmBind::Unbound {
-                reason: expired_reason(probe),
+                reason: "binding-window-expired".to_string(),
             };
         }
         let fresh = pane_tail(mux, pane);
@@ -679,21 +627,11 @@ fn await_binding(
         }
         if now_ms() >= deadline {
             return ArmBind::Unbound {
-                reason: expired_reason(probe),
+                reason: "binding-window-expired".to_string(),
             };
         }
         first_pass = false;
         std::thread::sleep(BIND_POLL_INTERVAL);
-    }
-}
-
-/// The Unbound reason on a blown window: the disable note when the daemon
-/// oracle never ran, the clock otherwise.
-fn expired_reason(probe: &BindProbe) -> String {
-    if probe.oracle_disabled() {
-        "daemon: no pre-spawn baseline, oracle disabled for this spawn".to_string()
-    } else {
-        "binding-window-expired".to_string()
     }
 }
 
@@ -815,4 +753,24 @@ fn open_file_paths(pid: i32) -> Vec<PathBuf> {
     Pid::try_from(i64::from(pid))
         .map(|p| p.open_file_paths())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pane_binds_only_the_thread_its_own_screen_shows() {
+        let loaded: HashSet<String> = ["019a-mine", "019a-late"].map(String::from).into();
+        // Another pane's thread is loaded and new; this screen does not show it.
+        assert_eq!(shown_thread_id("Update available", &loaded), None);
+        assert_eq!(
+            shown_thread_id("resumed 019a-late\n  019a-mi\n  ne · model", &loaded),
+            Some("019a-mine".to_string())
+        );
+        assert_eq!(
+            status_line_value("[tui]\nstatus_line = [\"current-dir\", \"thread-id\"]"),
+            r#"["thread-id","current-dir"]"#
+        );
+    }
 }

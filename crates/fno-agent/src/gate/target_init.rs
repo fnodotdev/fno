@@ -248,14 +248,8 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     let script_path = resolve_init_script();
     if !script_path.is_file() {
         return Err(refuse(format!(
-            "fno do target init: needs the footnote plugin (skills + hooks), which \
-             a bare `pip install fno` does not ship - the bundled CLI has no \
-             pipeline to bootstrap.\n\
-             Install the plugin and run from its checkout:\n\
-             \x20 clone the footnote repo, then run `claude --plugin-dir \
-             /path/to/footnote`\n\
-             Or set CLAUDE_PLUGIN_ROOT / FNO_REPO_ROOT to an existing plugin \
-             checkout. (resolved, not on disk: {})",
+            "fno do target init: needs the footnote plugin (skills + hooks): \
+             {NO_PLUGIN_FILES} (resolved, not on disk: {})",
             script_path.display(),
         )));
     }
@@ -456,6 +450,11 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     Ok(code)
 }
 
+/// What a machine with no plugin tree can do about it.
+pub(crate) const NO_PLUGIN_FILES: &str = "the plugin files are not on this machine. \
+     Start one Claude Code or Codex session, or run `fno config setup auto-wire` \
+     with network access. A plugin checkout named by CLAUDE_PLUGIN_ROOT also works.";
+
 /// The env-hint order `resolve_plugin_script` documents: CLAUDE_PLUGIN_ROOT,
 /// FNO_REPO_ROOT, the persisted plugin-root pointer, then the running repo.
 /// Both hints are authoritative: when set, the script is expected there and
@@ -528,7 +527,7 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(rel))
 }
 
-fn resolve_init_script() -> PathBuf {
+pub(crate) fn resolve_init_script() -> PathBuf {
     let toplevel = || -> Option<String> {
         let out =
             fno_proto::git::git_in(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))

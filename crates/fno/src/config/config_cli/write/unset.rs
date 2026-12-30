@@ -102,6 +102,7 @@ pub fn unset_value(key: &str, scope: &str) -> Res<UnsetResult> {
     let mut was = Value::Null;
     let mut present = false;
     let written = locked_update(&target, scope, None, |mut existing| {
+        let before = existing.clone();
         if let Some(value) = super::deep_unset(&mut existing, &store) {
             was = value;
             present = true;
@@ -114,6 +115,7 @@ pub fn unset_value(key: &str, scope: &str) -> Res<UnsetResult> {
                 }
             }
         }
+        super::caller::refuse_agent_lineage(&before, &existing, scope)?;
         Ok(existing)
     })?;
     if let Some(holder) = &holder {

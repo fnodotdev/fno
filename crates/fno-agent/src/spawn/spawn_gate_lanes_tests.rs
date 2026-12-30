@@ -942,10 +942,16 @@ fn login_lane_rows() {
     for account in ["", "default"] {
         let (binding, probe, calls) = login_lane_fakes(Ok(None), Login::LoggedIn);
         let mut warnings = Vec::new();
-        assert!(
-            check_account_login_with(None, account, binding, probe, no_record, &mut warnings)
-                .is_ok()
-        );
+        assert!(check_account_login_with(
+            None,
+            None,
+            account,
+            binding,
+            probe,
+            no_record,
+            &mut warnings
+        )
+        .is_ok());
         assert_eq!(calls.get(), 0, "account {account:?} must call nothing");
         assert!(warnings.is_empty());
     }
@@ -953,6 +959,7 @@ fn login_lane_rows() {
     let (binding, probe, calls) = login_lane_fakes(Ok(None), Login::LoggedIn);
     let mut warnings = Vec::new();
     assert!(check_account_login_with(
+        None,
         Some("zai"),
         "makers",
         binding,
@@ -964,20 +971,57 @@ fn login_lane_rows() {
     assert_eq!(calls.get(), 0);
     assert!(warnings.is_empty());
 
+    // Rule 2: a named non-claude harness admits before any binding read -
+    // the probe is claude-only, so an opencode worker never rides it. With
+    // the route axis alone this input reached the probe (the refuse path the
+    // blocks below prove with harness `None`), which refused an opencode
+    // spawn on a claude login it does not use.
+    let (binding, probe, calls) = login_lane_fakes(
+        Ok(Some("/tmp/acct".to_string())),
+        Login::LoggedOut("Login expired".to_string()),
+    );
+    let mut warnings = Vec::new();
+    assert!(check_account_login_with(
+        Some("opencode"),
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
+    assert_eq!(calls.get(), 0, "harness rule must call nothing");
+    assert!(warnings.is_empty());
+
     let (binding, probe, calls) =
         login_lane_fakes(Err("no such account".to_string()), Login::LoggedIn);
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert_eq!(calls.get(), 1, "binding once, probe never");
     assert!(warnings.is_empty());
 
     let (binding, probe, calls) = login_lane_fakes(Ok(None), Login::LoggedIn);
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert_eq!(calls.get(), 1, "binding once, probe never");
     assert!(warnings.is_empty());
 
@@ -986,8 +1030,16 @@ fn login_lane_rows() {
         Login::LoggedOut("Login expired".to_string()),
     );
     let mut warnings = Vec::new();
-    let err = check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings)
-        .expect_err("a logged-out account must refuse");
+    let err = check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings,
+    )
+    .expect_err("a logged-out account must refuse");
     assert_eq!(err.exit_code, crate::spawn_gate::EXIT_PROVIDER_CAP);
     let receipt = err.receipt.expect("refusal carries the receipt");
     assert_eq!(receipt["reason"], "account_not_logged_in");
@@ -1010,9 +1062,16 @@ fn login_lane_rows() {
         Login::Unknown("probe timed out after 20s".to_string()),
     );
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert_eq!(
         warnings.len(),
         1,
@@ -1023,9 +1082,16 @@ fn login_lane_rows() {
     let (binding, probe, _calls) =
         login_lane_fakes(Ok(Some("/tmp/acct".to_string())), Login::LoggedIn);
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert!(warnings.is_empty());
 }
 

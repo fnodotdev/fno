@@ -1287,6 +1287,16 @@ impl MemberEvidence {
                 .as_deref()
                 .or(row.claude_session_uuid.as_deref())
                 .or(row.session_id.as_deref());
+            // A pane the mux saw exit is tombstoned, so a dead pane row
+            // under an untombstoned member is a crash: the session can be
+            // resumed, and the row removes nothing.
+            if row.liveness == crate::agents_view::Liveness::Dead
+                && row.mux.is_some()
+                && row.harness.is_some()
+                && pair_session.is_some()
+            {
+                continue;
+            }
             match row.liveness {
                 crate::agents_view::Liveness::Alive => {
                     alive_names.insert(row.name.clone());

@@ -296,3 +296,35 @@ fn response_names_keep_handles_and_clear_id_fallbacks() {
     assert_eq!(super::display_name("2222bbbb-aaaa", "2222bbbb-aaaa"), "");
     assert_eq!(super::display_name("2222bbbb-aaaa", "2222bbbb"), "");
 }
+
+/// The board row carries the shown fields, the newest four replied
+/// responses oldest first, and the count of every replied response.
+#[test]
+fn the_board_row_keeps_the_newest_replied_responses_and_their_count() {
+    let text = "please make the requests board load fast again";
+    let turns: Vec<AskTurn> = (0..6)
+        .map(|i| {
+            let mut t = turn(
+                &format!("s{i}"),
+                &format!("t{i}"),
+                &format!("2026-11-1{i}T00:00:00Z"),
+                text,
+            );
+            t.reply_excerpt = if i == 3 {
+                "  ".into()
+            } else {
+                format!("reply {i}")
+            };
+            t
+        })
+        .collect();
+    let fold = fold(&turns, &HashMap::new(), &[], now());
+    let row = fold.rows.first().expect("one merged row");
+    let board = row.board();
+    assert_eq!(board.replied, 5);
+    let shown: Vec<&str> = board.responses.iter().map(|r| r.reply.as_str()).collect();
+    assert_eq!(shown, ["reply 1", "reply 2", "reply 4", "reply 5"]);
+    assert_eq!((board.text, board.ask_count), (row.text.as_str(), 6));
+    let json = serde_json::to_value(&board).expect("serializes");
+    assert!(json.get("aliases").is_none() && json.get("rank_score").is_none());
+}

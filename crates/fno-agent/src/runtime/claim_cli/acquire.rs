@@ -452,19 +452,7 @@ fn ordinary_acquire(
             )
         }),
     };
-    // task: leases keep the lazy session witness the old engine arm gave
-    // them: a pid-less thread claim is assessed through it on contention.
-    let outcome = if key.starts_with("task:") || key.starts_with("node:") {
-        let witness = |record: &ClaimRecord| {
-            let (witness, _drain) = crate::claim_commands::default_session_witness();
-            witness(record)
-        };
-        let witness: claims::SessionWitness<'_> = &witness;
-        claims::acquire_with_session_witness(key, &a.holder, opts, Some(witness))
-    } else {
-        claims::acquire(key, &a.holder, opts)
-    };
-    match outcome {
+    match claims::acquire(key, &a.holder, opts) {
         AcquireOutcome::Acquired(claim) => {
             // A launch-window claim is not work: the worker's handover opens the row.
             if key.starts_with("node:") && !a.holder.starts_with(HANDOVER_HOLDER_PREFIX) {

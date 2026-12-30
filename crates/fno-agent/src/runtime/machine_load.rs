@@ -321,7 +321,14 @@ fn app_bundle(command: &str) -> Option<String> {
 /// The group label for a process command: the app name for a bundle
 /// process, else the argv0 basename.
 fn app_group_name(command: &str) -> String {
-    app_bundle(command).unwrap_or_else(|| argv0_basename(command).to_string())
+    let first = command.split_whitespace().next().unwrap_or("");
+    // A bundle path named by an argument is not this process's app: its
+    // words would leave as the group name.
+    let own_bundle = first.starts_with('/')
+        && (first.contains(".app/") || !std::path::Path::new(first).is_file());
+    app_bundle(command)
+        .filter(|_| own_bundle)
+        .unwrap_or_else(|| crate::footprint_cause::program_name(command))
 }
 
 /// The group label parts: the argv0 basename of a command line.
