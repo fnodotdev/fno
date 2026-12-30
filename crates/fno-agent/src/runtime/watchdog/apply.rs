@@ -3,6 +3,7 @@
 use super::tail::{tail_facts, CONFIRM_RECORDS, TAIL_RECORDS};
 use super::{branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, STRANDED, WAKE};
 use crate::harness::{AsHarness, Harness};
+use crate::paths::AgentsHome;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -106,6 +107,24 @@ pub(crate) fn apply_verdict(
     apply_wake(v, cwd, agent, None)
 }
 
+/// The peak hold over the vendor a wake would land on. Only a person or a lead
+/// wakes through this door, so the wake runs and prints the warning.
+fn wake_held(
+    home: &AgentsHome,
+    session_id: &str,
+    cwd: &str,
+    route: Option<&str>,
+    now: i64,
+) -> Option<crate::spawn::peak::Held> {
+    let dir = std::path::Path::new(cwd);
+    match route {
+        Some(route) => {
+            crate::spawn::peak::held(dir, &crate::spawn_route::route_vendor(route, dir)?, now)
+        }
+        None => crate::spawn::peak::session_held(home, session_id, now),
+    }
+}
+
 /// Move a stranded row off the capped provider, by hand. The tick starts the
 /// same move through [`super::restart`].
 fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
@@ -203,6 +222,14 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
 }
 
 fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
+    // The child resume prints it too, but this call captures the child's stderr.
+    crate::spawn::peak::warn_resume(wake_held(
+        &AgentsHome::from_env(),
+        &v.row_id,
+        cwd,
+        route,
+        crate::spawn::peak::now_epoch(),
+    ));
     let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
     let mut args = vec![

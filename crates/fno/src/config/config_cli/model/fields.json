@@ -1180,6 +1180,14 @@
     {
      "name": "auto_approve_routine",
      "default": false
+    },
+    {
+     "name": "learn_from_conversations",
+     "default": false
+    },
+    {
+     "name": "save_conversations",
+     "default": false
     }
    ]
   },
@@ -3626,6 +3634,14 @@
     {
      "name": "lifecycle",
      "default": null
+    },
+    {
+     "name": "peak",
+     "default": null
+    },
+    {
+     "name": "billed_by",
+     "default": null
     }
    ]
   },
@@ -4339,6 +4355,8 @@
   "user.timezone",
   "user.working_hours",
   "user.auto_approve_routine",
+  "user.learn_from_conversations",
+  "user.save_conversations",
   "allow_rules.default",
   "allow_rules.roles",
   "join.sandbox",

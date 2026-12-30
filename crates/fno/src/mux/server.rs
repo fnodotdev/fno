@@ -100,6 +100,7 @@ mod search_nav;
 mod serve_attach;
 mod shell_run;
 mod template_restore;
+mod turn_done;
 use pane_scroll::{wheel_gate, WheelGateState};
 mod link_drive;
 pub(crate) mod links;
@@ -2526,9 +2527,9 @@ impl Core {
                         .unwrap_or_default(),
                     forked_from_session_id: joined_row
                         .and_then(|a| a.forked_from_session_id.clone()),
-                    // (v90) The seat's portal index, under the same one-row
-                    // rule the sideline marker wears.
+                    // (v90) The seat's portal index, as the sideline marks it.
                     portal: self.portal_marker(Some(pid)),
+                    host: Some(entry.pty.pane_host()),
                 }
             })
             .collect();
@@ -4766,8 +4767,7 @@ impl Core {
         if dry_run {
             return ResumeOutcome::Planned;
         }
-        // The muse arm lives beside the gesture arms: a muse row never
-        // mints a pane; it revives through the resume door.
+        // A muse row never mints a pane; it revives through the resume door.
         if facts.harness == "muse" {
             return self.resume_muse_arm(client_id, row_name.as_deref(), &facts);
         }
@@ -4845,10 +4845,11 @@ impl Core {
             }
             plan = None;
         }
+        let (seat, sid) = self.seat_for(&facts, sid);
         let (pid, tid, fallback_notice) = match self.resume_worker_into(
             &facts,
             sid,
-            None,
+            seat,
             dims.0,
             dims.1,
             plan.as_ref(),
@@ -5428,14 +5429,12 @@ impl Core {
         };
         self.bind_worker_pane(&detached, pid);
         let members = self.squad_members.entry(sid).or_default();
-        let exact_identity = facts
-            .as_ref()
-            .map(|facts| (facts.harness.as_str(), facts.harness_session_id.as_str()));
-        let existing = exact_identity
-            .and_then(|(harness, session_id)| {
+        let exact_id = facts.as_ref().map(|f| f.harness_session_id.as_str());
+        let existing = persisted_session_id
+            .or(exact_id)
+            .and_then(|session_id| {
                 members.iter().position(|member| {
                     member.worker.as_deref() == Some(name)
-                        && member.harness.as_deref() == Some(harness)
                         && member.harness_session_id.as_deref() == Some(session_id)
                 })
             })
@@ -5454,7 +5453,7 @@ impl Core {
                     return None;
                 };
                 let member = &members[*index];
-                if exact_identity.is_some()
+                if exact_id.is_some()
                     && (member.harness.is_some() || member.harness_session_id.is_some())
                 {
                     return None;
@@ -7407,13 +7406,19 @@ impl Core {
                 if sess == &self.session_name {
                     let pid = *pane;
                     let exited = a.exited || !self.panes.contains_key(&pid);
-                    let badge = if exited { None } else { a.badge };
+                    let badge = if exited {
+                        None
+                    } else {
+                        a.badge.or_else(|| self.turn_badge(pid))
+                    };
                     if badge != Some(AgentBadge::Done) {
                         self.seen.remove(&pid);
                     }
                 }
             }
         }
+
+        self.evict_unseen_bare();
 
         // Per-client messages, precomputed so the send loop can borrow
         // clients mutably. A dangling view yields an empty layout, never a
@@ -7756,32 +7761,6 @@ impl Core {
             .or_else(|| self.truth_by_name.get(&a.name))
     }
 
-    /// The insert half of the seen set: a one-shot side effect of
-    /// an actual focus action (`Command::FocusPane`; hover-focus settles to
-    /// a client-side `FocusPane`, so it rides this for free), never a
-    /// per-pass level check - AC2-EDGE requires that parking on a pane while
-    /// it is `Working` never marks a later `Done` seen, only a fresh focus
-    /// action does. `Command::AttachAgent`'s reconcile-focus arm now
-    /// calls this too: a second attach onto an already-mapped `Done` pane is a
-    /// focus, so it clears unseen like FocusPane; the spawn arm mints a
-    /// brand-new pane_id that can't already be `Done`, a no-op. A no-op
-    /// when `pid`'s current badge isn't `Done`.
-    fn mark_seen_if_done(&mut self, pid: u64) {
-        // Read `self.agents` directly rather than `self.agent_rows()`: the
-        // latter allocates + clones the full registry for a check that only
-        // needs this one pane's badge (gemini review).
-        if self.agents.iter().any(|a| {
-            a.mux
-                .as_ref()
-                .is_some_and(|(sess, pane)| sess == &self.session_name && *pane == pid)
-                && !a.exited
-                && self.panes.contains_key(&pid)
-                && a.badge == Some(AgentBadge::Done)
-        }) {
-            self.seen.insert(pid);
-        }
-    }
-
     /// Fan one pane's fresh frame out - but only into the dirty slots of
     /// clients whose VIEW contains the pane (AC2-FR). Unviewed panes cost
     /// zero wire traffic; their grids were already fed upstream.
@@ -8006,16 +7985,7 @@ impl Core {
                 .and_then(|row| row.effective_identity())
                 .or_else(|| viewer_row.and_then(|row| row.effective_identity()))
                 .unwrap_or("<unknown>");
-            // Identity is the id the pane's row answers to - its own fno_id or
-            // its harness session id, either spelling - never the name: a
-            // rename (or a succession successor renamed after spawn) leaves the
-            // pane label stale while the ids still name the same live session.
-            // The answers_to check is the whole gate.
-            let addressed = occupants
-                .first()
-                .or_else(|| viewer_row.as_ref())
-                .is_some_and(|row| row.answers_to(expected));
-            if (occupants.len() != 1 && viewer_row.is_none()) || !addressed {
+            if !crate::agents_view::pane_answers(&occupants, viewer_row, expected) {
                 let registry = occupants
                     .iter()
                     .map(|a| a.name.as_str())

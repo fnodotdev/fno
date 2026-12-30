@@ -304,7 +304,18 @@ impl super::Core {
             )
             .await
             {
-                Ok(argv) => Ok((argv, false)),
+                Ok((argv, peak)) => {
+                    if let Some(until) = peak {
+                        let notice = super::agent_actions::peak_notice(&until);
+                        let _ = core_tx
+                            .send(super::CoreMsg::DispatchResult {
+                                id: client_id,
+                                notice,
+                            })
+                            .await;
+                    }
+                    Ok((argv, false))
+                }
                 // fail-open ONLY on Unavailable - the fallback IS
                 // today's declared-form render, never a second divergent
                 // builder, and the degradation is named to the operator. A

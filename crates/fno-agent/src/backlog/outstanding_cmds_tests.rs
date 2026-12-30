@@ -176,11 +176,17 @@ fn provenance_refusals_map_to_their_posture_kinds_and_texts() {
 
 #[test]
 fn a_delivery_without_an_asker_names_the_lead_escalation_lane() {
-    let line = deliver_answer("q-d1", "ship?", "", None, "d-abc1", "yes", None);
+    let line = deliver_answer("q-d1", "ship?", "", None, "d-abc1", "yes", None, true);
     assert_eq!(
         line,
         "outstanding: q-d1 answered; no asker on record (lead escalation), nobody to wake. Decision d-abc1; recover it via: fno inbox decisions"
     );
+}
+
+#[test]
+fn a_send_with_no_landing_proof_is_not_reported_as_unreached() {
+    assert!(send_is_unconfirmed(14) && send_is_unconfirmed(124));
+    assert!(!send_is_unconfirmed(0) && !send_is_unconfirmed(1) && !send_is_unconfirmed(127));
 }
 
 #[test]

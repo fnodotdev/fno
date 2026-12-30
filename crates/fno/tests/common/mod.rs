@@ -428,7 +428,7 @@ impl ClientHarness {
         cmd.env("SHELL", "/bin/sh");
         cmd.env("TERM", "xterm-256color");
         // The harness pty answers no terminal query, so the image-protocol
-        // probe would stall attach and eat the first keys typed.
+        // probe would stall every attach for its full bound.
         cmd.env("FNO_MUX_IMAGE_PROTOCOL", "halfblocks");
         // A bare, predictable prompt so screen assertions are stable.
         cmd.env("PS1", "$ ");

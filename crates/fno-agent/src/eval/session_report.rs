@@ -284,17 +284,29 @@ pub(crate) fn handle_session_report(
     let mut pane_rebind: Option<(Option<crate::state::MuxRef>, crate::state::MuxRef)> = None;
     // A daemon-hosted harness reports from the per-machine daemon, so the
     // client-side ancestry proof can never fire for it. When no claim rode
-    // the report and the harness is opencode, the pane-side proof names the
-    // pane instead: keeper panes whose subtree runs the opencode TUI at the
+    // the report and the harness is opencode, or a hand-started codex, the
+    // pane-side proof names the
+    // pane instead: keeper panes whose subtree runs that harness's TUI at the
     // report's working directory. It shells out and must not hold the
     // registry lock, so it runs here, before the locked write. Every
     // failure is fail-soft: the row still registers through the arms below.
+    // A spawned codex thread has no pane of its own, so only a report with
+    // no launch evidence may take one.
+    let hand_codex =
+        harness.as_harness() == Harness::Codex && agent_self.is_none() && launch_record.is_none();
     let pane_side = match (
-        harness.as_harness() == Harness::Opencode,
+        hand_codex || harness.as_harness() == Harness::Opencode,
         pane_claim.as_ref(),
         report_cwd.as_deref(),
     ) {
-        (true, None, Some(cwd)) => pane_side_lookup(cwd),
+        (true, None, Some(cwd)) => {
+            let entries = state::load_registry(&home.registry_json())
+                .unwrap_or_default()
+                .entries;
+            let claimed = crate::pane_claim::claimed_panes(&entries, &session_id);
+            crate::pane_claim::remembered(&session_id)
+                .or_else(|| pane_side_lookup(&harness, cwd, &claimed, false))
+        }
         _ => None,
     };
     let effective_claim = pane_claim.clone().or(pane_side);
@@ -967,17 +979,32 @@ pub(crate) fn handle_session_report(
     }
 }
 
-/// The pane-side lookup the opencode arm calls: reads keeper pane truth
+/// The fields the pane-side lookup reads from `fno mux pane keeper list --json`.
+#[derive(serde::Deserialize)]
+struct KeeperRow {
+    session: Option<String>,
+    child_pid: Option<u64>,
+    socket: Option<String>,
+    stale: Option<Value>,
+}
+
+/// The pane-side lookup for a daemon-hosted harness: reads keeper pane truth
 /// (`fno mux pane ls --json`, `fno mux pane keeper list --json`, joined on
 /// child_pid; the keeper row supplies the mux session the pane row lacks)
 /// and census process truth, then hands both to the pure
 /// `pane_claim::from_pane_side`. Fail-soft by contract: a missing fno
 /// binary, a downed mux, or unparseable output returns None, and the row
 /// still registers through the report arms unbound.
-fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
+pub(crate) fn pane_side_lookup(
+    harness: &str,
+    report_cwd: &str,
+    claimed: &[(String, u64)],
+    by_submit: bool,
+) -> Option<crate::pane_claim::PaneClaim> {
     let fno = crate::loopcheck::loopcheck_fno_bin();
     let panes_out = std::process::Command::new(&fno)
         .args(["mux", "pane", "ls", "--json"])
+        .env(crate::join_marker::NO_JOIN_ENV, "1")
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !panes_out.status.success() {
@@ -985,22 +1012,20 @@ fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
     }
     let keepers_out = std::process::Command::new(&fno)
         .args(["mux", "pane", "keeper", "list", "--json"])
+        .env(crate::join_marker::NO_JOIN_ENV, "1")
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !keepers_out.status.success() {
         return None;
     }
     let panes: Vec<Value> = serde_json::from_slice(&panes_out.stdout).ok()?;
-    let keepers: Vec<Value> = serde_json::from_slice(&keepers_out.stdout).ok()?;
+    let keepers: Vec<KeeperRow> = serde_json::from_slice(&keepers_out.stdout).ok()?;
     let mut pane_rows: Vec<crate::pane_claim::PaneRow> = Vec::new();
     for keeper in &keepers {
-        let Some(session) = keeper.get("session").and_then(Value::as_str) else {
+        let (Some(session), Some(child)) = (keeper.session.as_deref(), keeper.child_pid) else {
             continue;
         };
-        let Some(child) = keeper.get("child_pid").and_then(Value::as_u64) else {
-            continue;
-        };
-        if keeper.get("stale").is_some() {
+        if keeper.stale.is_some() {
             continue;
         }
         let Some(pane_row) = panes
@@ -1023,10 +1048,24 @@ fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
+            // The mux stamps this file at each Enter into the pane.
+            submit_age: keeper
+                .socket
+                .as_deref()
+                .filter(|_| by_submit)
+                .map(|sock| std::path::Path::new(sock).with_extension("submit"))
+                .and_then(|stamp| {
+                    std::fs::metadata(stamp)
+                        .ok()?
+                        .modified()
+                        .ok()?
+                        .elapsed()
+                        .ok()
+                }),
         });
     }
     let table = crate::census::process_table();
-    crate::pane_claim::from_pane_side(&pane_rows, &table.0, report_cwd)
+    crate::pane_claim::from_pane_side(&pane_rows, &table.0, report_cwd, harness, claimed)
 }
 
 /// The promoted-row fields a manifest arm needs, copied out before the

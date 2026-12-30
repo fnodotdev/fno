@@ -476,7 +476,8 @@ pub fn resolve_board_scope(config_get: impl Fn(&str) -> Option<String>) -> (Boar
             BoardScope::Projects(HashSet::new()),
             format!(
                 "mux.board_scope={setting:?} is not one of repo|all|workspace:<name>, \
-                 so nothing scopes the board and it shows EVERY project"
+                 so nothing scopes the board and it shows EVERY project; correct it with: \
+                 fno config unset mux.board_scope (add --local for a project file)"
             ),
         );
     }

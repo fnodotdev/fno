@@ -647,6 +647,9 @@ pub fn apply(
                 "--from-name".to_string(),
                 NUDGE_SENDER.to_string(),
             ];
+            // At the row's peak hours the daemon's resume waits: a pause, never
+            // an attempt. Mail to a live session still sends.
+            let waits = crate::spawn::peak::session_held(home, &row.session_id, now).is_some();
             // The resume's exit code and stderr, when the resume actually
             // ran: the Mail rung only falls back to it, the Resume rung is
             // one.
@@ -692,7 +695,15 @@ pub fn apply(
                                 resume_argv.insert(4, "--message-already-queued".to_string());
                             }
                         }
-                        let (resume_code, _, rstderr) = runner(&resume_argv, "");
+                        let (resume_code, _, rstderr) = if waits {
+                            (
+                                crate::resume_gate::RESUME_PAUSED_EXIT,
+                                String::new(),
+                                String::new(),
+                            )
+                        } else {
+                            runner(&resume_argv, "")
+                        };
                         resumed_exit = Some(resume_code);
                         resume_stderr = rstderr;
                         landed = resume_code == 0;
@@ -701,7 +712,15 @@ pub fn apply(
                 }
                 (code, stdout, landed, fallback)
             } else {
-                let (code, stdout, rstderr) = runner(&resume_argv, "");
+                let (code, stdout, rstderr) = if waits {
+                    (
+                        crate::resume_gate::RESUME_PAUSED_EXIT,
+                        String::new(),
+                        String::new(),
+                    )
+                } else {
+                    runner(&resume_argv, "")
+                };
                 resumed_exit = Some(code);
                 resume_stderr = rstderr;
                 (code, stdout, code == 0, false)
@@ -1779,6 +1798,38 @@ mod tests {
             .filter(|v| v.get("type").and_then(Value::as_str) == Some(kind))
             .last()
             .unwrap()
+    }
+
+    #[test]
+    fn a_resume_at_peak_waits_and_spends_no_attempt() {
+        // Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+        const PEAK: i64 = 1_798_444_800;
+        let r = dead_row();
+        let root = tempfile::tempdir().unwrap();
+        let home = AgentsHome::at(root.path().to_path_buf());
+        std::fs::write(
+            home.registry_json(),
+            format!(
+                r#"{{"schema_version":{},"entries":[{{"name":"w","harness":"claude","provider":"zai","cwd":"/tmp","status":"live","created_at":"2026-01-01T00:00:00Z","harness_session_id":"{}"}}]}}"#,
+                crate::state::REGISTRY_SCHEMA_VERSION,
+                r.session_id
+            ),
+        )
+        .unwrap();
+        let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+        let mut calls = 0;
+        let mut runner = |_argv: &[String], _cwd: &str| -> (i32, String, String) {
+            calls += 1;
+            (0, String::new(), String::new())
+        };
+        let fresh = LadderState::default();
+        apply(&home, &emitter, &r, &fresh, false, 900, PEAK, &mut runner);
+        assert_eq!(load_state(&home, &r.session_id).attempts, 0);
+        // The first pass after the window wakes it.
+        let after = PEAK + 2 * 3_600;
+        apply(&home, &emitter, &r, &fresh, false, 900, after, &mut runner);
+        assert_eq!(load_state(&home, &r.session_id).attempts, 1);
+        assert_eq!(calls, 1);
     }
 
     #[test]

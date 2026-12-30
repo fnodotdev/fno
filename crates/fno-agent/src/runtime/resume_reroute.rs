@@ -369,8 +369,9 @@ fn pass_gates(
             Refusal::Said(code)
         },
     )?;
-    gate(resume_gate::gate_and_reserve(
-        home, ask.name, session_id, "claude",
+    let vendor = crate::spawn_route::route_vendor(ask.route, Path::new(cwd)).unwrap_or_default();
+    gate(resume_gate::gate_and_reserve_on(
+        home, ask.name, session_id, "claude", &vendor,
     ))?;
     Ok(message)
 }

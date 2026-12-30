@@ -560,10 +560,12 @@ pub(crate) fn precheck_pane_stop(e: &RegistryEntry) -> PanePrecheck {
     precheck_pane_stop_with(e, &production_seams())
 }
 
-/// One `lsof -F p` read of one rollout path.
+/// One `lsof -F p` read of one rollout path. `-w` drops the mount warnings a
+/// Linux user always gets (a real error on the path still prints); `-nP` skips
+/// name lookups that outlast the restore budget.
 fn lsof_holders(path: &std::path::Path) -> LsofRead {
     let Ok(output) = std::process::Command::new("lsof")
-        .args(["-F", "p", "--"])
+        .args(["-w", "-nP", "-F", "p", "--"])
         .arg(path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -571,18 +573,23 @@ fn lsof_holders(path: &std::path::Path) -> LsofRead {
     else {
         return LsofRead::Failed("lsof failed to start".into());
     };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() == Some(1) && output.stdout.is_empty() && stderr.trim().is_empty() {
+    lsof_read(output.status.code(), &output.stdout, &output.stderr)
+}
+
+/// The exit-to-answer mapping of [`lsof_holders`].
+fn lsof_read(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> LsofRead {
+    if code != Some(0) {
+        let stderr = String::from_utf8_lossy(stderr);
+        if code == Some(1) && stdout.is_empty() && stderr.trim().is_empty() {
             return LsofRead::Empty;
         }
         return LsofRead::Failed(format!(
             "lsof exited {}: {}",
-            output.status.code().unwrap_or(-1),
+            code.unwrap_or(-1),
             stderr.trim()
         ));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(stdout);
     let pids: Vec<u32> = stdout
         .lines()
         .filter_map(|line| line.strip_prefix('p'))
@@ -639,33 +646,48 @@ fn holder_from_lsof(reads: &[(std::path::PathBuf, LsofRead)]) -> SessionHolder {
     SessionHolder::NotHeld(format!("no live process holds codex rollout {file}"))
 }
 
+/// Who holds the rollout file of codex session `sid` open. A codex server
+/// keeps it open for as long as it has the thread loaded.
+pub(crate) fn codex_rollout_holder(sid: &str) -> SessionHolder {
+    let mut index = crate::gc_inventory::HarnessStoreIndex::default();
+    let paths = match index.matches_id("codex", sid) {
+        Some(paths) if !paths.is_empty() => paths,
+        _ => {
+            return SessionHolder::Unmeasured(format!("no codex rollout located for session {sid}"))
+        }
+    };
+    let reads: Vec<(std::path::PathBuf, LsofRead)> = paths
+        .iter()
+        .map(|path| (path.clone(), lsof_holders(path)))
+        .collect();
+    holder_from_lsof(&reads)
+}
+
+/// True when `lsof` lists open files of `pid`. A process with no listing at
+/// all would otherwise read as holding nothing. Neither asks nor signals it.
+/// No `-w` here: without it Linux lsof also lists the rows it cannot read, so
+/// another user's server still reads as listed. A normal other user cannot
+/// write this session's rollout, so that server is no second writer.
+pub(crate) fn open_files_readable(pid: u32) -> bool {
+    std::process::Command::new("lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "n"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output_bounded(LOCAL_SECS)
+        .is_ok_and(|o| o.status.success() && names_a_path(&o.stdout))
+}
+
+/// True when `lsof -F n` output holds a path row, an unreadable one included.
+fn names_a_path(stdout: &[u8]) -> bool {
+    stdout.split(|b| *b == b'\n').any(|l| l.starts_with(b"n/"))
+}
+
 /// Whether a live process still holds the row's harness session, answered
 /// by the row's own harness. Reached only for pane rows whose pid
 /// already reads gone or recycled, so the hot path spawns nothing new.
 fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
     match e.harness_name() {
-        "codex" => {
-            let sid = e.harness_session_id.as_deref().unwrap_or("");
-            let mut index = crate::gc_inventory::HarnessStoreIndex::default();
-            let paths = match index.matches(e) {
-                None => {
-                    return SessionHolder::Unmeasured(format!(
-                        "no codex rollout located for session {sid}"
-                    ))
-                }
-                Some(p) if p.is_empty() => {
-                    return SessionHolder::Unmeasured(format!(
-                        "no codex rollout located for session {sid}"
-                    ))
-                }
-                Some(p) => p,
-            };
-            let reads: Vec<(std::path::PathBuf, LsofRead)> = paths
-                .iter()
-                .map(|path| (path.clone(), lsof_holders(path)))
-                .collect();
-            holder_from_lsof(&reads)
-        }
+        "codex" => codex_rollout_holder(e.harness_session_id.as_deref().unwrap_or("")),
         "claude" => {
             // Claude's own per-process records answer for interactive
             // sessions the bg-only roster cannot see; the roster read
@@ -865,13 +887,34 @@ fn pane_list_checked(session: Option<&str>) -> Result<Vec<PaneSighting>, MuxCall
 }
 
 fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallError> {
+    Ok(listed_panes(session)?
+        .into_iter()
+        .map(|pane| PaneSighting {
+            session: session.to_string(),
+            pane_id: pane.pane_id,
+            child_pid: pane.child_pid,
+        })
+        .collect())
+}
+
+/// One `pane ls` row, as far as a stop reads it.
+#[derive(serde::Deserialize)]
+pub(crate) struct ListedPane {
+    pub pane_id: u64,
+    #[serde(default)]
+    pub child_pid: Option<u32>,
+    #[serde(default)]
+    pub fno_id: Option<String>,
+}
+
+pub(crate) fn listed_panes(session: &str) -> Result<Vec<ListedPane>, MuxCallError> {
     if let Some(panes) = crate::runtime::mux_client::pane_ls(Some(session)) {
         return Ok(panes
             .into_iter()
-            .map(|pane| PaneSighting {
-                session: session.to_string(),
+            .map(|pane| ListedPane {
                 pane_id: pane.pane_id,
                 child_pid: pane.child_pid,
+                fno_id: pane.fno_id,
             })
             .collect());
     }
@@ -882,24 +925,8 @@ fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallErro
         }
         return Err(format!("pane listing for {session} failed: {}", run.stderr).into());
     }
-    let panes: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout)
-        .map_err(|err| format!("pane listing for {session} is unreadable: {err}"))?;
-    panes
-        .into_iter()
-        .map(|pane| {
-            Ok(PaneSighting {
-                session: session.to_string(),
-                pane_id: pane
-                    .get("pane_id")
-                    .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| format!("pane listing for {session} names no pane id"))?,
-                child_pid: pane
-                    .get("child_pid")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|pid| u32::try_from(pid).ok()),
-            })
-        })
-        .collect()
+    serde_json::from_slice(&run.stdout)
+        .map_err(|err| format!("pane listing for {session} is unreadable: {err}").into())
 }
 
 /// Session names for the all-sessions listing: the `*.sock` stems of the mux

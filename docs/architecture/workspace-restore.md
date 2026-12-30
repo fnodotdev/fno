@@ -87,7 +87,9 @@ A revival re-seats a row that already held a seat, so it never asks the spawn ga
 
 ## After a crash, a pane row whose process is gone
 
-A pane row can still read `live` after every process was killed. Restore reads the recorded pid with its start time, and a gone or reused process outranks that word. Before a resume, `fno-agent` checks that nothing still runs the session. It reads the process table, claude's session records and codex's loaded threads. Any question it cannot answer refuses. Known gap: a row written inside a container, by a harness that puts no session id on its command line, reads dead from the host.
+A pane row can still read `live` after every process was killed. Restore reads the recorded pid with its start time, and a gone or reused process outranks that word. A row the sweep has since marked `exited` is checked the same way, so a second restore cannot skip it. Only a stop command's own stop is trusted without the check. Before a resume, `fno-agent` checks that nothing still runs the session. It reads the process table, claude's session records, codex's loaded threads and who holds the thread's rollout file open. Any question it cannot answer refuses. Some codex servers cannot be asked, for example the one of a desktop app. If nothing holds that file and `lsof` can read such a server, restore leaves it out. It never asks or signals that server. Known gap: a row written inside a container, by a harness that puts no session id on its command line, reads dead from the host.
+
+A restored worker takes the held or refused shell that startup restore left for it, so no spare tab stays behind. A shell that anyone typed or sent a line into keeps its tab, and the worker opens beside it. A shell re-adopted from an older server also keeps its tab while it runs any child process.
 
 ## After a reboot, without a tap
 

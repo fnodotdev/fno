@@ -189,16 +189,43 @@ fn segments(cmd: &str) -> Vec<Vec<String>> {
     out
 }
 
-/// Harnesses whose binary name equals their id, past claude and codex.
-const PROMPT_HARNESSES: &[&str] = &[
-    "agy",
-    "opencode",
-    "pi",
-    "gemini",
-    "cursor-agent",
-    "grok",
-    "zcode",
-    "muse",
+/// Harnesses whose binary name equals their id, past claude and codex, each
+/// with the subcommand words that start no session: a login, a listing, a
+/// server host. A word that starts a session or runs a command stays off.
+#[rustfmt::skip]
+const PROMPT_HARNESSES: &[(&str, &[&str])] = &[
+    ("agy", &[
+        "acp", "agent", "agents", "changelog", "conversations", "help", "install", "login",
+        "logout", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "server",
+        "update", "usage",
+    ]),
+    ("opencode", &[
+        "acp", "api", "auth", "debug", "mcp", "models", "pair", "plugin", "reload", "serve",
+        "service", "session", "stats", "uninstall", "update", "upgrade",
+    ]),
+    ("pi", &["auth", "config", "install", "list", "mcp", "remove", "uninstall", "update"]),
+    ("gemini", &[
+        "extension", "extensions", "gemma", "hook", "hooks", "mcp", "models", "skill", "skills",
+    ]),
+    ("cursor-agent", &[
+        "about", "create-chat", "help", "install-shell-integration", "login", "logout", "ls",
+        "mcp", "models", "status", "uninstall-shell-integration", "update", "upgrade",
+        "whoami",
+    ]),
+    ("grok", &[
+        "completions", "disk-usage", "doctor", "du", "export", "help", "import", "inspect",
+        "leader", "login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup",
+        "share", "trace", "update", "usage", "v", "version", "worktree",
+    ]),
+    ("zcode", &[
+        "agent-server", "app-server", "commands", "doctor", "help", "hooks", "login", "logout",
+        "plugin", "plugins", "skills", "storage-migrate", "version",
+    ]),
+    // `resume` is a rejoin, not a launch.
+    ("muse", &[
+        "auth", "config", "export", "init", "login", "logout", "mcp", "model-profile", "plugins",
+        "resume", "sandbox", "schema", "serve", "session-message", "skills", "trace", "voice",
+    ]),
 ];
 
 /// Flags that take a value, so the value is not read as the prompt.
@@ -245,6 +272,12 @@ const VALUE_FLAGS: &[&str] = &[
     "--dir",
     "--attach",
     "--remote",
+    "--server",
+    "--log-level",
+    "--leader-socket",
+    "--debug-file",
+    "--api-key",
+    "--locale",
 ];
 
 fn flag_value(args: &[String], names: &[&str]) -> Option<String> {
@@ -464,7 +497,8 @@ pub fn parse_command(cmd: &str, cwd: &str) -> Vec<Launch> {
 }
 
 /// One codex subcommand word that is not a launch: a daemon, a login, a
-/// listing. `exec` and `resume` have their own arms above the table.
+/// listing. `exec` and `resume` have their own match arms; `review` and
+/// `fork` start a session, so they stay off this table.
 const CODEX_SUBCOMMANDS: &[&str] = &[
     "app-server",
     "daemon",
@@ -480,6 +514,19 @@ const CODEX_SUBCOMMANDS: &[&str] = &[
     "doctor",
     "sandbox",
     "features",
+    "agents",
+    "plugin",
+    "remote-control",
+    "app",
+    "update",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
+    "exec-server",
+    "help",
 ];
 
 /// The launches one simple-command segment starts. `here` carries the cd
@@ -557,8 +604,13 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
             // emits `--dangerously-bypass-hook-trust --cd /w resume <id>`),
             // so the subcommand is the first positional, past flags and
             // flag values.
-            const CODEX_VALUE_FLAGS: &[&str] =
-                &["-C", "--cd", "-c", "--config", "-m", "--model", "--profile"];
+            #[rustfmt::skip]
+            const CODEX_VALUE_FLAGS: &[&str] = &[
+                "-C", "--cd", "-c", "--config", "-m", "--model", "-p", "--profile",
+                "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image",
+                "--enable", "--disable", "--remote", "--remote-auth-token-env",
+                "--env", "--local-provider", "--add-dir",
+            ];
             let mut sub_pos = None;
             let mut i = 0;
             while i < args.len() {
@@ -575,7 +627,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
             match sub {
                 // `codex exec [flags] <prompt>` - the one-shot; a resume is
                 // not a launch.
-                Some("exec") => {
+                Some("exec" | "e") => {
                     let after = sub_pos.map_or(1, |p| p + 1);
                     if args.get(after).map(String::as_str) == Some("resume") {
                         return;
@@ -653,14 +705,23 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 cwd,
             })
         }
-        other if PROMPT_HARNESSES.contains(&other) => {
+        other => {
+            let Some((_, management)) = PROMPT_HARNESSES.iter().find(|(h, _)| *h == other) else {
+                return;
+            };
             let (args, sub) = match args.first().map(String::as_str) {
                 Some("run") | Some("exec") => (&args[1..], true),
                 _ => (args, false),
             };
-            let print = has_any(args, &["-p", "--print", "--prompt"]);
+            #[rustfmt::skip]
+            const SESSION_FLAGS: &[&str] = &[
+                "-p", "--print", "--prompt", "-i", "--prompt-interactive", "--single", "--target",
+            ];
+            // `flag_value` reads the `--prompt=x` spelling, which zcode uses.
+            let print = has_any(args, SESSION_FLAGS) || flag_value(args, SESSION_FLAGS).is_some();
             let pos = positionals(args);
-            if !sub && !print && pos.is_empty() {
+            let idle = pos.first().is_none_or(|w| management.contains(&w.as_str()));
+            if !sub && !print && idle {
                 return;
             }
             let seed = flag_value(args, &["-p", "--print", "--prompt"])
@@ -677,7 +738,6 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 cwd: here.clone(),
             })
         }
-        _ => None,
     };
     out.extend(launch);
 }
@@ -690,19 +750,11 @@ pub(crate) fn names_fno_spawn(cmd: &str) -> bool {
 }
 
 pub fn may_launch(cmd: &str) -> bool {
-    [
-        "claude",
-        "codex",
-        "agy",
-        "opencode",
-        "gemini",
-        "cursor-agent",
-        "grok",
-        "zcode",
-        "spawn",
-    ]
-    .iter()
-    .any(|w| cmd.contains(w))
+    ["claude", "codex", "spawn"]
+        .into_iter()
+        .chain(PROMPT_HARNESSES.iter().map(|(h, _)| *h))
+        .filter(|w| *w != "pi")
+        .any(|w| cmd.contains(w))
         || cmd.split_whitespace().any(|w| w == "pi")
 }
 

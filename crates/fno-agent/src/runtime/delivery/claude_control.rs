@@ -185,6 +185,30 @@ fn attach_worker(daemon_dir: &Path, session: &str) -> Result<UnixControlTranspor
     Ok(transport)
 }
 
+/// Reads the session's panes again before the submit and any other control
+/// bytes: a screen can change after the text.
+struct SubmitGate<'a, T> {
+    inner: T,
+    session: &'a str,
+}
+
+impl<T: crate::claude_attach::ControlTransport> crate::claude_attach::ControlTransport
+    for SubmitGate<'_, T>
+{
+    fn send_line(&mut self, line: &str) -> io::Result<()> {
+        use crate::mail_cli::pane_prepare::{session_panes_all, takes_submit};
+        if line.chars().all(char::is_control)
+            && !session_panes_all(self.session, |p| takes_submit("", p, "claude"))
+        {
+            return Err(io::Error::other("screen does not take text"));
+        }
+        self.inner.send_line(line)
+    }
+    fn recv_line(&mut self) -> io::Result<Option<String>> {
+        self.inner.recv_line()
+    }
+}
+
 /// The control.sock lane with the state it reached. `Err` is a refusal
 /// before any byte was typed. `steer` types the answer as a TRUE
 /// single line, which a mid-turn claude absorbs within seconds; the default
@@ -201,6 +225,9 @@ pub fn deliver_via_control_sock_state(
     steer: bool,
 ) -> Result<DeliveryState, &'static str> {
     let (sock, short, transcript) = resolve_target_in(session, daemon_dir, projects_base)?;
+    if !crate::mail_cli::pane_prepare::session_panes_take_text(session) {
+        return Err("prompt-unread");
+    }
     let auth = read_control_key_in(daemon_dir);
 
     let mut transport = UnixControlTransport::connect(&sock).map_err(|_| "io-error")?;
@@ -212,6 +239,10 @@ pub fn deliver_via_control_sock_state(
     {
         return Err("attach-failed");
     }
+    let mut transport = SubmitGate {
+        inner: transport,
+        session,
+    };
     let typed_text = if steer {
         steer_line(text)
     } else {
@@ -248,6 +279,7 @@ pub fn deliver_via_control_sock_state(
         &typed_text,
         &composer_clear_keys_for("claude", session),
         Duration::from_millis(enter_delay_ms),
+        || person_typed_since(&AgentsHome::from_env().events_jsonl(), session, typed_since),
     )
     .map_err(|e| match e {
         DriveError::UnsafeText => "unsafe-text",

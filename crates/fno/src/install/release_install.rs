@@ -337,9 +337,10 @@ fn adopt_unpacked(
     crate::doctor_update::retire_installed_rev_marker();
     // Auxiliary: a failed refresh costs its FAILED line, never the move -
     // stranding the uv tool over it would undo the swap's progress.
+    let caller = refresh_caller(crate::doctor_update::no_restart());
     let mut refresh_cmd = crate::process_admission::std_command(bin.join("fno-agent"));
     refresh_cmd
-        .args(["pr-watch", "refresh", "--caller", "update", "--fno-binary"])
+        .args(["pr-watch", "refresh", "--caller", caller, "--fno-binary"])
         .arg(bin.join(FRONT_DOOR));
     let refresh = crate::process_admission::output_bounded(&mut refresh_cmd, TOOL_SECS);
     if let Ok(o) = &refresh {
@@ -359,6 +360,16 @@ fn adopt_unpacked(
         }
     }
     Ok(tool_root)
+}
+
+/// `pr-watch refresh` restarts a drifted daemon for the `update` caller only,
+/// so `--no-restart` passes another word.
+fn refresh_caller(no_restart: bool) -> &'static str {
+    if no_restart {
+        "update-no-restart"
+    } else {
+        "update"
+    }
 }
 
 /// The first release whose front door forwards nothing to the Python CLI.
@@ -577,8 +588,9 @@ pub(crate) fn adopt_release(unpacked: &Path) -> i32 {
             ),
         }
     }
+    let restart = crate::doctor_update::adopt_closing_note(&bin.join("fno-agent"));
     println!(
-        "fno update: done; {} runs {running}.",
+        "fno update: done; {} runs {running}.{restart}",
         bin.join(FRONT_DOOR).display()
     );
     0
@@ -723,9 +735,20 @@ pub(crate) fn update(channel: &InstallChannel, dry_run: bool, force: bool) -> i3
         println!("fno update: {line}");
     }
     sync_plugin(&want);
+    // The new binary does it, so the pin names the release just installed.
+    crate::doctor_update::move_codex_release_pin(&bin.join("fno-agent"));
     refresh_plugin_tree(&bin);
-    println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
+    println!("{}", closing_lines(&bin.join(FRONT_DOOR), &want));
     0
+}
+
+/// What `fno update` prints last. The daemon restart keeps agents running, so
+/// it is the ask; the mux restart ends sessions, so it is optional.
+fn closing_lines(front_door: &Path, want: &str) -> String {
+    format!(
+        "fno update: optional: `fno restart --mux` also restarts the mux server. This ends live mux sessions.\nfno update: done; {} runs {want}. Run `fno restart` to run the new daemon. Your agents keep running.",
+        front_door.display()
+    )
 }
 
 fn floor_cache_path() -> PathBuf {
@@ -1032,6 +1055,14 @@ mod tests {
             ]
         );
         assert!(receipt_links("not toml [").is_empty());
+        // The update's last line asks for the restart that keeps agents.
+        let closing = closing_lines(Path::new("/b/fno"), "0.0.26");
+        let last = closing.lines().last().unwrap();
+        assert!(last.contains("Run `fno restart` to"), "{last}");
+        assert!(last.contains("agents keep running"), "{last}");
+        assert!(!last.contains("--mux"), "{last}");
+        assert_eq!(refresh_caller(false), "update");
+        assert_ne!(refresh_caller(true), "update");
     }
 
     /// A tiny two-commit git repo with one tag: the ordering-probe harness.

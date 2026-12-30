@@ -48,3 +48,24 @@ An hourly pass reads the trailing 7 days of every `~/.fno/spaces/*/events.db`. A
 - A warning producer whose one content_hash reached 3 distinct sessions inside 24 h folds as `banner_repeated:<producer id>`. A producer that printed nothing never counts.
 
 The fold ledger is `~/.fno/state/notice-route/fold.json`. The node still carries the tag a human can grep. A merge resets the count window to `completed_at` (the reopen rule reads it), and recurrence reopens.
+
+## Urgency
+
+A daemon notice to a lead is `act` or `inform`. An `act` notice goes live at once. An `inform` notice is stored as a `routine` bus row and starts no turn. The lead's next prompt shows it as one line per sender. When the stored write fails or the recipient holds no role, it goes live.
+
+| Notice | Urgency |
+|---|---|
+| Lead-settle: green PR that GitHub reads clean | act |
+| Lead-settle: green PR with blockers | inform |
+| Lead-settle: merged and node closed | inform |
+| `promise_unmet` that names PRs still unmerged | inform |
+| `promise_unknown` | inform |
+| `orphan_bound` | inform |
+| Repeated failure filed as a node | inform |
+| Every other reconcile warning and repeat-failure notice | act |
+
+A new kind that nobody classified is `act`, because a stored notice waits and a decision must not.
+
+## Parks after a hand-off
+
+A park records the session of the lead it waits under. When that lead handed its team on, the park passes to the live holder of the same scope. When the scope was split again, it passes to the deepest live team that holds the park's node. The successor's two beats count from the hand-off, then it gets one mail and no question row. A park whose node no live team holds becomes a blocker as before. A park holds while a live lead has mailed the worker since it parked. A worker that waits on a line only the user can type parks with `on="user"`, and no lead is asked about it.

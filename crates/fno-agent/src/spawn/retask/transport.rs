@@ -105,6 +105,8 @@ pub(crate) struct LiveSeams {
     /// runs in (Some for the pr-status call, which resolves in the source
     /// node's project space).
     pub(crate) run: RunSeam,
+    /// The screen read before typed text: session, pane, harness.
+    pub(crate) composer_open: fn(&str, u64, &str) -> bool,
 }
 
 /// The seam's type, named so the struct field stays readable.
@@ -136,6 +138,7 @@ impl LiveSeams {
             restamped: worker.harness_session_id.clone(),
             renamed: None,
             worker,
+            composer_open: crate::mail_cli::pane_prepare::shows_composer,
             run: Box::new(|argv, secs, cwd| {
                 let mut cmd = Command::new(fno_bin());
                 cmd.args(argv);
@@ -219,6 +222,16 @@ impl RetaskSeams for LiveSeams {
     }
 
     fn send(&mut self, text: &str, submit: bool) -> Result<bool, TransportFailure> {
+        // Typed text needs an open composer. A bare Enter or an arrow drives
+        // what this transaction opened itself.
+        if text.chars().next().is_some_and(|first| !first.is_control())
+            && !self
+                .pane
+                .parse()
+                .is_ok_and(|pane| (self.composer_open)(&self.session, pane, &self.worker.harness))
+        {
+            return Ok(false);
+        }
         let mut argv = vec![
             "mux".into(),
             "pane".into(),

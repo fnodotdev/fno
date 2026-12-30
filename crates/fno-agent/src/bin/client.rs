@@ -140,7 +140,7 @@ pub fn main() {
     // Raise this process's own open-file soft limit once, here, before the
     // daemon or any one-shot command spawns a thread or a child: every
     // later fork of this process inherits the raised value for free
-    // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs).
     // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
     // call: the real daemon runs in process there, through
     // `fno agent internal runtime daemon`, and never reaches this bin.
@@ -955,6 +955,23 @@ fn run_client_spawn(
         return Some(code);
     }
     // A relay checked for the host it picked. Every other lane is born here.
+    // A Codex worker born here on an unapproved plugin copy, with no bypass,
+    // runs with no fno hooks. A relayed or cloud worker reads another copy.
+    if substrate != "cloud" && params.pointer("/provider").and_then(Value::as_str) == Some("codex")
+    {
+        let harness_args: Vec<String> = params
+            .pointer("/harness_args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if let Some(refusal) = fno_agent::codex_hook_trust::spawn_refusal(&harness_args) {
+            eprintln!("fno agent spawn: {refusal}");
+            return Some(2);
+        }
+    }
     if substrate == "bg" {
         if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
         {

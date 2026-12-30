@@ -262,13 +262,24 @@ pub(crate) struct TypingState {
 }
 
 pub(crate) fn typing_state(journal: &Path, session_id: &str, now_ms: i64) -> TypingState {
+    typing_state_within(journal, session_id, now_ms, DRAFT_MAX_MS)
+}
+
+/// [`typing_state`] over a caller's own look-back, for a send that must not
+/// land over a draft older than [`DRAFT_MAX_MS`].
+pub(crate) fn typing_state_within(
+    journal: &Path,
+    session_id: &str,
+    now_ms: i64,
+    window_ms: i64,
+) -> TypingState {
     let quiet = TypingState {
         recent: false,
         draft: false,
         newest_typing_ms: None,
     };
     let query = crate::event_store::EventQuery {
-        since_ms: Some(now_ms - DRAFT_MAX_MS - 1_000),
+        since_ms: Some(now_ms - window_ms - 1_000),
         ..crate::event_store::EventQuery::of_types(&["operator_typing", "operator_submit"])
     };
     let Ok(text) = crate::event_store::journal_text_checked(journal, &query) else {
@@ -307,7 +318,7 @@ pub(crate) fn typing_state(journal: &Path, session_id: &str, now_ms: i64) -> Typ
         };
         // The store's filter keys on the row envelope; the join key here is
         // typed_ms/submit_ms. Bound the draft window on the field itself.
-        if ms < now_ms - DRAFT_MAX_MS {
+        if ms < now_ms - window_ms {
             continue;
         }
         if kind == "operator_typing" {

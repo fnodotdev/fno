@@ -66,7 +66,7 @@ The guard covers two role *names*. It does not cover the two things a reader rea
 
 ## Config
 
-`config.model_routing` in `~/.fno/config.toml` (global) or `.fno/config.toml` (project-local override):
+Set `config.model_routing` in your own `~/.fno/config.toml`. A project file does not change it.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
@@ -201,6 +201,8 @@ A bounded codex worker gets a working posture on every lane. Every bounded works
 
 When every lane skipped, `on_exhausted` declares the terminal. `refuse` (the default) stops the spawn rather than billing an unintended lane. `degrade` lets the profile scalars and `agents.defaults` answer. The lanes play no part, and the receipt names the degrade. `queue` exits 78 with a typed capacity refusal that a dispatcher reads as capacity, not config. The refusal carries `reason: slot_exhausted` and one entry per lane. An out-of-enum value refuses by name. It never silently coerces to a terminal nobody named. Two escapes narrow any refusal, and neither weakens the skip. A command line can name its own lane with `--harness`, `-P` or `--route`. `FNO_SPAWN_GATE=0`, the admission bypass, never blocks a spawn. Both degrade instead of refusing, whatever `on_exhausted` says. A declared [model floor](#the-model-floor) is the exception. It refuses a command-line lane that bands below the floor. A lane string naming no declared row refuses at the spawn seam with the declared row names.
 
+`on_exhausted` takes `queue`, `degrade` or `refuse`. `on_low` takes `allow`, `prefer_healthy` or `skip`. `on_unknown` takes `allow` or `skip`. `fno config set` stores a quoted word as the plain word and refuses any other value. `fno config doctor` and the spawn refusal print the command that corrects a stored value.
+
 A lane is opaque about behavior and transparent about economics. fno ranks on what it declares: harness, optional band, cost, account. Everything else is passthrough to the harness's own bundle. That covers permission mode, sandbox, system prompt, skills, MCP and subagent roles. codex forwards them with `--profile`, claude with `--settings`. fno cannot win the flag-enumeration race against harnesses that grow launch flags every release, so it forwards and does not remodel. Substrate and `permission_mode` ride an inline lane as declared passthrough, and `pane_group` places the pane. Three personas the shape survives. A research-only installation fills one slot and leaves the rest empty. Empty means the harness default, never route nowhere. A single-frontier installation points every slot at one lane. A mixed installation orders cheap lanes first and lets the walk find the one that is up. `fno config accounts route inventory` prints each command's slot with live lane capacity. An armed router and an absent one are no longer the same silence.
 
 The Claude model picker offers both `claude-opus-5-5` and `claude-opus-5-6`. To pin Opus 5.6 for one spawn, use `--route anthropic/claude-opus-5-6`. If Claude Code reports `unrecognized_model`, run `claude update` and retry.
@@ -276,6 +278,34 @@ The `fingerprint` is a short hash of the routing-relevant non-secret config inpu
 The walk's answer carries `refusal_terminal {class, text}` beside the verbatim chain. A `config` fault's text is bare; a `strict` refusal's carries the policy annotation naming `config routing.enforce_inventory`. Consumers read the field; the chain strings stay verbatim for the seam, advance and doctor matchers.
 
 Config is a leaf: the schema validates types only, and the spawn seam and the resolver validate meaning. No value validation lives in the config blocks.
+
+## Provider peak hours
+
+A provider record can name its costly quota hours. The shipped z.ai record names Monday to Friday, 14:00 to 18:00 Singapore time.
+
+```toml
+[[model_routing.providers.zai.peak]]
+tz = "Asia/Singapore"
+days = ["mon", "tue", "wed", "thu", "fri"]
+hours = "14-18"
+```
+
+Your list replaces the built-in windows. `peak = []` removes them. `hours` is local time, with the start held and the end free. A window that wraps midnight belongs to the day it starts. `billed_by` lists harness tags that spend the same quota, and the z.ai record lists `zcode`.
+
+If another configured lane can take the work, a held provider is skipped or refused. With no other lane, the start runs and prints one warning.
+
+| Start | Inside a window |
+|---|---|
+| Lane walk and grid | skips the held lane and prints when it frees |
+| A person naming the provider (terminal or mux click) | starts, one warning |
+| Any other caller naming it | refused while another lane is free |
+| A node model or route pin | starts, one warning |
+| A role route | the primary model while another lane is free |
+| `session resume`, `session recover`, `watchdog --apply`, a re-route | runs, one warning |
+| Watchdog restart, PR nudge, quiet recovery, worker wake | wait for the window to end, and spend no attempt |
+| Daemon boot revival and mux restore | run, one warning or notice |
+
+Holidays are not modeled. A running worker is never touched.
 
 ## Two keys, two axes
 

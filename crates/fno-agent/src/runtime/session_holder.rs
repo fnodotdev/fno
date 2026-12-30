@@ -17,6 +17,10 @@ pub(crate) struct Probe<'a> {
     pub codex_host_pid: &'a dyn Fn() -> Option<u32>,
     /// Every thread that host has loaded; `Err` for no answer or a cut list.
     pub codex_loaded: &'a dyn Fn() -> Result<Vec<String>, &'static str>,
+    /// Who holds the thread's rollout file open.
+    pub codex_holder: &'a dyn Fn(&str) -> SessionHolder,
+    /// Whether that read can see into this process.
+    pub files_readable: &'a dyn Fn(u32) -> bool,
 }
 
 /// Why `session_id` may still be running, or `None` when nothing holds it.
@@ -79,12 +83,23 @@ fn codex_refusal<'t>(
         .filter(|row| !row.command.contains("pid-update-loop"))
         .map(|row| row.pid)
         .collect();
-    if hosts.is_empty() {
-        return None;
+    let rollout = (probe.codex_holder)(session_id);
+    if let SessionHolder::Held { why, .. } = &rollout {
+        return Some(why.clone());
     }
     let known = (probe.codex_host_pid)();
-    if let Some(pid) = hosts.iter().find(|pid| Some(**pid) != known) {
-        return Some(format!("codex app-server pid {pid} cannot be asked"));
+    // A server we cannot ask is left out only on proof that it does not hold
+    // the thread: nothing has the rollout open, and the read sees that server.
+    for &pid in hosts.iter().filter(|pid| Some(**pid) != known) {
+        let why = match &rollout {
+            SessionHolder::Unmeasured(why) => why.as_str(),
+            _ if !(probe.files_readable)(pid) => "its open files cannot be read",
+            _ => continue,
+        };
+        return Some(format!("codex app-server pid {pid} cannot be asked: {why}"));
+    }
+    if !hosts.iter().any(|pid| Some(*pid) == known) {
+        return None;
     }
     match (probe.codex_loaded)() {
         Err(reason) => Some(format!("the codex app-server did not answer ({reason})")),
@@ -149,6 +164,8 @@ pub(crate) fn live_refusal(harness: &str, session_id: &str) -> Option<String> {
                     .map(|(pid, _)| pid)
             },
             codex_loaded: &crate::codex_inject::loaded_thread_ids_blocking,
+            codex_holder: &crate::pane_stop::codex_rollout_holder,
+            files_readable: &crate::pane_stop::open_files_readable,
         },
     )
 }
@@ -160,7 +177,24 @@ pub(crate) fn pane_process_gone(entry: &crate::state::RegistryEntry) -> bool {
         entry.status,
         crate::AgentStatus::Exited | crate::AgentStatus::PermanentDead
     );
-    let Some(pid) = entry.pid.filter(|_| running_word && entry.mux.is_some()) else {
+    running_word && pane_pid_gone(entry)
+}
+
+/// True when a resume of this row must ask [`live_refusal`] first. The status
+/// word does not settle it: the sweep marks a crashed row `exited` and clears
+/// its pid. Only a stop command's own proven stop does.
+pub(crate) fn resume_needs_holder_check(entry: &crate::state::RegistryEntry) -> bool {
+    let swept = entry.pid.is_none()
+        && entry.mux.is_some()
+        && matches!(
+            entry.status,
+            crate::AgentStatus::Exited | crate::AgentStatus::PermanentDead
+        );
+    !entry.is_stopped_on_purpose() && (swept || pane_pid_gone(entry))
+}
+
+fn pane_pid_gone(entry: &crate::state::RegistryEntry) -> bool {
+    let Some(pid) = entry.pid.filter(|_| entry.mux.is_some()) else {
         return false;
     };
     // The claim probe also counts a zombie as gone, as the mux does.
@@ -177,7 +211,7 @@ pub(crate) fn pane_process_gone(entry: &crate::state::RegistryEntry) -> bool {
         )
 }
 
-/// The resume refusal for a session whose pane row a crash left behind.
+/// The resume refusal for a session whose pane row lost its process.
 /// `None` for every other row, which keeps the answers it had.
 pub(crate) fn crashed_row_refusal(
     home: &crate::paths::AgentsHome,
@@ -187,10 +221,9 @@ pub(crate) fn crashed_row_refusal(
         Ok(registry) => registry,
         Err(e) => return Some(format!("the agent registry cannot be read: {e}")),
     };
-    let entry = registry
-        .entries
-        .iter()
-        .find(|e| e.harness_session_id.as_deref() == Some(session_id) && pane_process_gone(e))?;
+    let entry = registry.entries.iter().find(|e| {
+        e.harness_session_id.as_deref() == Some(session_id) && resume_needs_holder_check(e)
+    })?;
     live_refusal(entry.harness_name(), session_id)
         .map(|why| format!("{} may still be running: {why}", entry.name))
 }

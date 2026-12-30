@@ -83,6 +83,7 @@ pub(crate) mod opencode_pane_grant;
 pub mod pack_profile;
 pub mod pane_origin;
 pub mod pane_spawn;
+pub mod peak;
 pub mod pi;
 pub mod pi_ask;
 pub mod plugin_install;

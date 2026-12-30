@@ -201,7 +201,8 @@ fn transfer_birth_claim(row: &RegistryEntry, born_at: i64) -> Result<(), String>
     // A launch that names the node itself (--node or the seed) keeps the
     // transfer, and take_parent_claim is untouched: there the child asks for
     // the node itself.
-    if row.node_basis.as_deref() == Some("parent") {
+    // A child that only mentions the node is not its worker either.
+    if row.node_basis.as_deref() == Some("parent") || crate::node_bind::only_mentions_node(row) {
         return Ok(());
     }
     let (Some(node), Some(parent)) = (&row.node, &row.spawned_by_session) else {

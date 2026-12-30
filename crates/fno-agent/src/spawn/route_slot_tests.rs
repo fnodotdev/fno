@@ -489,6 +489,7 @@ fn lane_config_rows() {
         .last()
         .unwrap()
         .starts_with("slot=config agents.profiles.target.on_low"));
+    assert!(chain.last().unwrap().contains("fno config unset"));
 
     let out = resolve_slot_payload(&payload(json!({
         "lanes_raw": [{"provider": "claude", "model": "m-2"}],

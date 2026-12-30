@@ -43,6 +43,16 @@ pub fn is_joined(root: &Path, harness: &str, session_id: &str) -> bool {
     marker_path(root, harness, session_id).is_some_and(|p| p.exists())
 }
 
+/// [`is_joined`] for a caller that holds a session id and no harness.
+pub(crate) fn is_joined_any(root: &Path, session_id: &str) -> bool {
+    std::fs::read_dir(root.join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|harness| harness.file_name().into_string().ok())
+        .any(|harness| is_joined(root, &harness, session_id))
+}
+
 pub(crate) fn write_marker(
     root: &Path,
     harness: &str,

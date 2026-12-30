@@ -866,3 +866,153 @@ fn a_second_hourly_scan_files_no_duplicate() {
     );
     assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
 }
+
+#[test]
+fn a_small_tail_past_the_successors_first_week_is_told_once() {
+    let now = 1_700_000_000_i64;
+    let day = NOTICE_OPEN_SECS;
+    let key = fold_key("agent_send_failed", "unknown-name");
+    let done_ts = |age: i64| {
+        chrono::DateTime::from_timestamp(now - age, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let tail = |done_age: i64, dated: bool| {
+        let head = if dated {
+            serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(done_age)})
+        } else {
+            serde_json::json!({"id": "x-new", "status": "done"})
+        };
+        let rows = [
+            serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+            head,
+        ];
+        let mut state = FoldState::default();
+        state.keys.insert(
+            key.clone(),
+            KeyState {
+                node: Some("x-old".to_string()),
+                created_at: Some(now - 9 * day),
+                ..Default::default()
+            },
+        );
+        refresh_from_rows(&mut state, &rows, now);
+        let seen: Vec<FoldRow> = (0..5)
+            .map(|i| FoldRow {
+                ts: now - 100 - i,
+                etype: "agent_send_failed".to_string(),
+                error: "unknown-name".to_string(),
+                node: None,
+            })
+            .collect();
+        (fold_pass(&seen, &mut state, now), state, seen)
+    };
+
+    // Inside the first week the small tail stays closed; past it the floor
+    // lifts and the live successor reopens, so the tail is told once.
+    assert!(tail(2 * day, true).0.is_empty());
+    let (late, mut state, seen) = tail(8 * day, true);
+    assert!(
+        matches!(late.as_slice(), [FoldAction::Reopen { node, .. }] if node == "x-new"),
+        "{late:?}"
+    );
+
+    // The reopen clears the date, so the tail is not told a second time.
+    refresh_from_rows(
+        &mut state,
+        &[serde_json::json!({"id": "x-new", "status": "triage"})],
+        now,
+    );
+    assert!(state.keys.get(&key).unwrap().completed_at.is_none());
+    assert!(fold_pass(&seen, &mut state, now).is_empty());
+
+    // A done head with no date is dated once and keeps that date.
+    let (_, mut undated, _) = tail(0, false);
+    let first = undated.keys.get(&key).unwrap().completed_at;
+    refresh_from_rows(
+        &mut undated,
+        &[serde_json::json!({"id": "x-new", "status": "done"})],
+        now + 8 * day,
+    );
+    assert_eq!(undated.keys.get(&key).unwrap().completed_at, first);
+
+    // A retarget drops the old node's done date: the successor's own date
+    // decides when the floor lifts.
+    let (_, mut stale, _) = tail(2 * day, true);
+    stale.keys.get_mut(&key).unwrap().node = Some("x-old".to_string());
+    stale.keys.get_mut(&key).unwrap().completed_at = Some(now - 20 * day);
+    let rows = [
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(2 * day)}),
+    ];
+    refresh_from_rows(&mut stale, &rows, now);
+    assert_eq!(
+        stale.keys.get(&key).unwrap().completed_at,
+        Some(now - 2 * day)
+    );
+}
+
+/// A wait-only promise warning is stored for the next prompt, a warning that
+/// needs a move goes live, and neither repeats on the next pass.
+#[test]
+fn wait_only_promise_warning_is_stored() {
+    let root = crate::paths::DeclaredRoot::declare("notice_wait_only");
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &root.path().to_string_lossy());
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    crate::registry_store::seed_raw(
+        &root.path().join("agents/registry.json"),
+        serde_json::json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{
+                "name": "lead-a", "status": "live", "role_scope": "fno", "role_level": 1,
+                "cwd": "/repo", "harness": "claude", "harness_session_id": "sess-lead",
+                "log_path": "/tmp/lead-a.log", "created_at": "2026-09-25T12:00:00Z",
+            }],
+        })
+        .to_string(),
+    );
+    let raw = serde_json::json!({
+        "promise_unmet": [
+            {"node_id": "n-1", "reason": "Refused: n-1 is split across 2 PRs; still unmerged: #548."},
+            {"node_id": "n-2", "reason": "Refused: n-2 close_probe failed."}
+        ]
+    });
+    let groups = || {
+        let mut out = BTreeMap::new();
+        out.insert(
+            "g".to_string(),
+            OwnerGroup {
+                owner: crate::owner_ladder::Owner {
+                    rung: crate::owner_ladder::Rung::NodeLead,
+                    scope: Some("fno".to_string()),
+                    holder: None,
+                    session: Some("sess-lead".to_string()),
+                },
+                warnings: read_reconcile(&raw.to_string()),
+            },
+        );
+        out
+    };
+    let live = std::cell::RefCell::new(Vec::<String>::new());
+    let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
+        live.borrow_mut().push(argv.join(" "));
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    let now = 1_796_000_000_i64;
+    let mut detail = Vec::new();
+    route_groups(groups(), now, &mut detail, &read_sent(), &mut runner);
+    assert_eq!(live.borrow().len(), 1);
+    assert!(live
+        .borrow()
+        .iter()
+        .all(|call| call.contains("close_probe")));
+    let bus = std::fs::read_to_string(crate::mail_paths::bus_log_path(root.path())).unwrap();
+    assert_eq!(bus.lines().count(), 1);
+    assert!(bus.contains("still unmerged") && bus.contains("\"routine\":true"));
+    assert!(!bus.contains("close_probe"));
+
+    route_groups(groups(), now + 20, &mut detail, &read_sent(), &mut runner);
+    assert_eq!(live.borrow().len(), 1);
+    let again = std::fs::read_to_string(crate::mail_paths::bus_log_path(root.path())).unwrap();
+    assert_eq!(again.lines().count(), 1);
+}

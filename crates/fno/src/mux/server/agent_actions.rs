@@ -23,6 +23,11 @@ pub(super) fn mux_command(bin: impl AsRef<std::ffi::OsStr>) -> tokio::process::C
 
 use crate::process_admission::spawn_failure;
 
+/// The one line a start at a provider's peak hours posts; the start runs.
+pub(super) fn peak_notice(until: &str) -> String {
+    format!("provider is at peak hours until {until}; resuming anyway")
+}
+
 /// Why `run_resume_argv` failed. The split is load-bearing: the mux
 /// gesture fail-opens to the declared-form render ONLY on `Unavailable`; a
 /// `Refused` line names the door that restores the route and spawns nothing.
@@ -47,7 +52,7 @@ pub(super) async fn run_resume_argv(
     session_id: &str,
     grant_cwd: &str,
     pin_cd: bool,
-) -> Result<Vec<String>, ResumeArgvError> {
+) -> Result<(Vec<String>, Option<String>), ResumeArgvError> {
     const ARGV_TIMEOUT: Duration = Duration::from_secs(20);
     let refused = |o: &std::process::Output| {
         ResumeArgvError::Refused(first_line_or(
@@ -102,7 +107,7 @@ pub(super) async fn run_resume_argv(
                     "resume argv for {harness}: empty argv"
                 )));
             }
-            Ok(argv)
+            Ok((argv, crate::spawn_journal::peak_until(&v)))
         }
         Ok(Ok(o)) if o.status.code() == Some(REENTRY_REFUSED_EXIT) => Err(refused(&o)),
         Ok(Ok(o)) => Err(ResumeArgvError::Unavailable(first_line_or(
@@ -653,6 +658,9 @@ impl super::Core {
         request: ReentrySpawnRequest,
     ) -> Option<ReentryVerdict> {
         if let Some(verdict) = self.reentry_verdict.take() {
+            if let Some(until) = &verdict.peak_until {
+                self.notice(client_id, peak_notice(until));
+            }
             return Some(verdict);
         }
         self.resolve_reentry(client_id, row_name, "revive", request);

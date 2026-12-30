@@ -415,7 +415,7 @@ fn read_node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
 }
 
 /// Explicit visual holds and PR questions asking the user to judge a look.
-fn asks_visual_approval(subject: Option<&str>, title: &str) -> bool {
+pub(crate) fn asks_visual_approval(subject: Option<&str>, title: &str) -> bool {
     if subject.is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("visual approval")) {
         return true;
     }
@@ -910,6 +910,35 @@ with --question-file and --node together."
     // recommendation with its reason. One action with no choice is a pin
     // and passes.
     let is_pin = !has_options && req.ask.as_deref().is_some_and(|a| !a.trim().is_empty());
+    // A merge is the team's: a question that asks for one goes to a lead.
+    let offered: Vec<&str> = parsed
+        .options
+        .iter()
+        .map(|o| o.text.as_str())
+        .chain(req.options.iter().map(String::as_str))
+        .collect();
+    let probe = json!({
+        "question": title_of(&req.question, &parsed.title),
+        "subject": req.subject,
+        "class": asked_class,
+        "why_user": parsed.why_user.trim(),
+        "why": req.why,
+        "context": {"blocked_because": parsed.blocked_because},
+        "options": offered,
+    });
+    let merge_pr = crate::merge_ask::merge_ask(&probe);
+    let routed = merge_pr.filter(|_| !crate::merge_ask::names_a_refusal(&probe));
+    let route = routed.map_or(crate::question_ladder::MergeRoute::User, |pr| {
+        crate::question_ladder::merge_route(
+            home,
+            &req.cwd.as_deref().map(PathBuf::from).unwrap_or_default(),
+            node,
+            req.session_id.as_deref(),
+            parsed.why_user.trim(),
+            pr,
+        )
+    });
+    let merge_is_the_teams = route != crate::question_ladder::MergeRoute::User;
     // Every row the board shows carries who asked, its node, why it blocks
     // and what was not thought through (attention::problems); a pin is a
     // question with one action, never a notice with the fields left out.
@@ -1070,7 +1099,11 @@ user). Any other class records a ruling no gate reads.",
                 }))
             || review_refused_ask;
         let reversible = parsed.reversible.trim().eq_ignore_ascii_case("yes");
-        if !user_only && (rules.asker_decides(class) || reversible) && !retraction_ask {
+        if !user_only
+            && !merge_is_the_teams
+            && (rules.asker_decides(class) || reversible)
+            && !retraction_ask
+        {
             let decide = match node {
                 Some(n) => format!("fno inbox decide {n} \"<ruling>\""),
                 None => "fno inbox decide <node> \"<ruling>\"".to_string(),
@@ -1243,8 +1276,22 @@ already waits ({}). Answer it or clear it; the asker amends it with a \
             .as_deref()
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let facts = crate::question_sweep::read_closed_rung_facts(&cwd, home);
-        if let Some(reason) = crate::needs::ask_subject_resolved(&ask_data, &facts) {
+        let mut facts = crate::question_sweep::read_closed_rung_facts(&cwd, home);
+        let merged = merge_pr.and_then(|pr| {
+            let row = json!({"cwd": req.cwd});
+            if let Some(repo) = crate::merge_ask::repo_of(&cwd) {
+                facts
+                    .repos
+                    .insert(crate::needs::row_cwd(&row).to_string(), repo);
+            }
+            let mut nodes: Vec<String> = node.map(str::to_string).into_iter().collect();
+            nodes.extend(req.blocks.iter().cloned());
+            crate::merge_ask::settled(pr, &row, &nodes, &facts)
+                .then(|| format!("pr-merged: PR {pr} merged"))
+        });
+        if let Some(reason) =
+            merged.or_else(|| crate::needs::ask_subject_resolved(&ask_data, &facts))
+        {
             answer.lines.push(format!(
                 "outstanding: refused: the subject already resolved ({reason}). Act on the \
 outcome; do not ask {who}. Read the record: fno inbox outstanding list."
@@ -1253,6 +1300,18 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
             answer.exit_code = 2;
             return answer;
         }
+    }
+
+    if route == crate::question_ladder::MergeRoute::Own {
+        let pr = merge_pr.unwrap_or_default();
+        answer.lines.push(format!(
+            "outstanding: refused: the merge of PR {pr} is yours to run, not the user's. When \
+CI is green and the review is recorded, run: fno do pr merge {pr}. If a permission check refused \
+you, ask with why_user: outside-reach and name the refusal."
+        ));
+        answer.refusal = Some("merge_is_yours".to_string());
+        answer.exit_code = 2;
+        return answer;
     }
 
     let stored_question: String = if from_file {
@@ -1371,7 +1430,15 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
     // A rung row that lacks the card fields would read not-ready once its
     // lease ran out and never reach the board, so it skips the ladder. A
     // machine blocker never reaches the board, so it needs none of them.
-    if let Some(rung) = &req.rung {
+    let lead_rung = match &route {
+        crate::question_ladder::MergeRoute::Lead(rung) => Some(rung),
+        _ => None,
+    };
+    if let Some(rung) = lead_rung {
+        data.insert("rung".into(), rung.clone());
+        data.insert(crate::merge_ask::STAMP.into(), json!(true));
+        answer.rung = Some(rung.clone());
+    } else if let Some(rung) = &req.rung {
         let missing: Vec<&str> = [
             ("class", &parsed.class),
             ("deadline", &parsed.deadline),
@@ -1393,7 +1460,11 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
             ));
         }
     }
-    if !parsed.class.trim().is_empty() {
+    if lead_rung.is_some() {
+        // A rung holder may rule `gate-override`; a user class would send the
+        // row past it.
+        data.insert("class".into(), json!("gate-override"));
+    } else if !parsed.class.trim().is_empty() {
         data.insert("class".into(), json!(parsed.class.trim()));
     }
     if let Some(origin) = origin_of(req, home) {
@@ -1446,7 +1517,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         data.insert("subject".into(), json!(subject));
     }
     let why_user = parsed.why_user.trim();
-    if !why_user.is_empty() {
+    if !why_user.is_empty() && lead_rung.is_none() {
         // The sweep reads this to spare a user-only question from its node's
         // closing.
         data.insert("why_user".into(), json!(why_user));
@@ -1498,6 +1569,19 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
     if let Some(harness) = req.harness.as_deref().filter(|h| !h.is_empty()) {
         context.insert("harness".into(), json!(harness));
     }
+    if lead_rung.is_some() {
+        // A row on a rung needs what the rung checked and what silence means;
+        // silence never merges.
+        let deadline = (chrono::Utc::now() + chrono::Duration::days(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        for (key, value) in [
+            ("tried", "the ask door sent this merge question to a lead"),
+            ("on_silence", "wait"),
+            ("deadline", deadline.as_str()),
+        ] {
+            context.entry(key).or_insert_with(|| json!(value));
+        }
+    }
     if !context.is_empty() {
         data.insert("context".into(), Value::Object(context));
     }
@@ -1524,7 +1608,9 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
                             data.insert("context".into(), value.clone());
                         }
                     }
-                } else {
+                } else if key != crate::merge_ask::STAMP
+                    && (key != "why_user" || lead_rung.is_none())
+                {
                     data.entry(key).or_insert(value);
                 }
             }
@@ -1548,7 +1634,7 @@ outcome; do not ask {who}. Read the record: fno inbox outstanding list."
         .map(str::to_string);
     let (recipient_session, recipient_kind) = match &holder {
         Some(h) => (Some(h.clone()), Some("lead")),
-        None if leads_only => (None, Some("lead")),
+        None if leads_only || lead_rung.is_some() => (None, Some("lead")),
         None => (None, Some("user")),
     };
     // On amend with no fresh answers_ask pointer, the original route parent
@@ -1648,7 +1734,20 @@ would mint a second id for the same question."
         answer.exit_code = 1;
         return answer;
     }
-    if amend.is_some() {
+    if let Some(rung) = lead_rung {
+        let done = if amend.is_some() {
+            "amended"
+        } else {
+            "recorded"
+        };
+        let holder = rung["holder_name"]
+            .as_str()
+            .unwrap_or("the next lead that is live");
+        answer.lines.push(format!(
+            "outstanding: {done} {shown}. A merge is the team's, so it sits with {holder}, \
+not the user's board. To withdraw it yourself: fno inbox outstanding clear {shown}"
+        ));
+    } else if amend.is_some() {
         answer.lines.push(format!(
             "outstanding: amended {shown} in place: the open question on this subject \
 and node took the new context; the id stays. The user answers it on the question \

@@ -291,6 +291,20 @@ fn a_parent_basis_birth_leaves_the_node_claim_with_its_holder() {
         format!("target-session:{parent}"),
         "a parent-basis birth never moves the claim"
     );
+    // Nor does a child whose first message only mentioned the node.
+    state::update_registry(&home.registry_json(), |r| {
+        for e in r.entries.iter_mut().filter(|e| e.name == "side-session") {
+            e.node_basis = Some("first-turn".into());
+        }
+    })
+    .unwrap();
+    birth("side-session", side_child, &row.cwd);
+    let (_, side_claim) = claims::status(&format!("node:{side_node}"), None);
+    assert_eq!(
+        side_claim.unwrap().holder,
+        format!("target-session:{parent}"),
+        "a mention-bound birth never moves the claim"
+    );
     // The admit arm: the row names the node itself, so the transfer runs.
     let named_child = "41b33a93-acd9-5f75-c959-5c93d79f28c4";
     let named_node = "x-explicit-node";
@@ -500,6 +514,7 @@ fn consult_worker_line_answers_an_allowed_lane_and_none_off_it() {
             "[agents.consult]\nlanes = [\"zai-flash\"]\n\n[[routing.models]]\nname = \"zai-flash\"\nharness = \"claude\"\nmodel = \"glm-5.3-flash[1m]\"\n",
         )
         .unwrap();
+    crate::agents_config::read_as_machine_file(&root.join(".fno/config.toml"));
     let mut row = RegistryEntry::default();
     row.harness = Some("claude".into());
     row.model = Some("glm-5.3-flash[1m]".into());

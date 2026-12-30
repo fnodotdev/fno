@@ -743,6 +743,23 @@ impl Manifest {
         })
     }
 
+    /// True when any blocked rule matches, whatever outranks it: a working
+    /// title can sit above a screen that takes keys.
+    pub(crate) fn any_blocked(&self, screen: &ScreenView) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.state == "blocked" && r.matched_region_text(screen).is_some())
+    }
+
+    /// True when typed text would land in a composer: an idle rule matches and
+    /// no blocked rule does. Matching nothing is not a yes.
+    pub(crate) fn composer_open(&self, screen: &ScreenView) -> bool {
+        !self.any_blocked(screen)
+            && self.rules.iter().any(|r| {
+                r.state == "idle" && !r.skip_state_update && r.matched_region_text(screen).is_some()
+            })
+    }
+
     /// Like [`evaluate`](Self::evaluate) but also returns the winning rule's
     /// [`AnswerablePrompt`] when it carries an `[answer]` grammar and the region
     /// yields a clean menu (`None` otherwise - blocked-but-not-answerable). The

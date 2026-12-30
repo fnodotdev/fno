@@ -13,6 +13,7 @@ use crate::pid::Pid;
 #[allow(unused_imports)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::shell_init::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
+use fno_agent::spawn::subprocess_ask::kernel_nofile_cap;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -895,10 +896,27 @@ impl PtyShell {
         }
     }
 
+    /// The wire spelling of who holds this pane's master.
+    pub fn pane_host(&self) -> crate::proto::PaneHost {
+        match self.keeper_socket_path() {
+            Some(sock) => crate::proto::PaneHost::Keeper {
+                sock: sock.to_string_lossy().into_owned(),
+            },
+            None => crate::proto::PaneHost::Inline,
+        }
+    }
+
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), PtyError> {
         match self {
             PtyShell::Local(local) => local.write_input(bytes),
-            PtyShell::Keeper(keeper) => keeper.send_frame(keeper_frame_input(bytes)),
+            PtyShell::Keeper(keeper) => {
+                // The turn hook reads this stamp's age to tell apart two agent
+                // TUIs that share a folder. A failed write only loses that.
+                if bytes.contains(&b'\r') {
+                    std::fs::write(keeper.sock_path.with_extension("submit"), b"\r").ok();
+                }
+                keeper.send_frame(keeper_frame_input(bytes))
+            }
         }
     }
 
@@ -1088,6 +1106,10 @@ pub fn keeper_sockets(session: &str) -> Vec<(u64, PathBuf)> {
             continue;
         };
         let Some(stem) = name.strip_suffix(".sock") else {
+            // A keeper unlinks its socket at exit and leaves the submit stamp.
+            if name.ends_with(".submit") && !entry.path().with_extension("sock").exists() {
+                std::fs::remove_file(entry.path()).ok();
+            }
             continue;
         };
         if let Some(key) = pane_key_of(stem, session) {
@@ -1873,33 +1895,6 @@ fn target_fd_limit(
     (target > soft).then_some(target)
 }
 
-/// macOS reports an infinite hard limit even though the kernel enforces a
-/// finite per-process maximum. Read that installable ceiling directly.
-#[cfg(target_vendor = "apple")]
-fn fd_cap() -> Option<libc::rlim_t> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_MAXFILESPERPROC];
-    let mut cap: libc::c_int = 0;
-    let mut cap_len = std::mem::size_of_val(&cap);
-    // SAFETY: `mib` names one integer sysctl and the output buffer is a live
-    // `c_int` whose exact size is supplied through `cap_len`.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
-            &mut cap as *mut _ as *mut libc::c_void,
-            &mut cap_len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0 && cap > 0).then_some(cap as libc::rlim_t)
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn fd_cap() -> Option<libc::rlim_t> {
-    None
-}
-
 fn fd_limits() -> Result<(libc::rlim_t, libc::rlim_t), std::io::Error> {
     let mut limits = std::mem::MaybeUninit::<libc::rlimit>::uninit();
     // SAFETY: `getrlimit` initializes the supplied `rlimit` on success.
@@ -1931,7 +1926,7 @@ fn count_open_fds(limit: libc::rlim_t) -> usize {
 /// value in place of the kernel's answer.
 pub fn raise_fd_limit() -> Result<Option<(libc::rlim_t, libc::rlim_t)>, std::io::Error> {
     let (before, hard) = fd_limits()?;
-    let Some(target) = target_fd_limit(before, hard, fd_cap()) else {
+    let Some(target) = target_fd_limit(before, hard, kernel_nofile_cap()) else {
         return Ok(None);
     };
     let limits = libc::rlimit {
@@ -2216,14 +2211,6 @@ impl Drop for ShellRc {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
-}
-
-/// Probe one keeper socket with a short timeout and return its Identify
-/// reply (keeper pid, child pid, argv, cwd). `None` = nothing lives behind
-/// the socket, or it never answered inside the bound. Shared by
-/// `pane keeper list` and the kill policy's kept/unkept measurement.
-pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
-    keeper_identify_over(std::os::unix::net::UnixStream::connect(sock).ok()?)
 }
 
 /// What one keeper socket answered. `Gone`: nothing listens behind it, so no

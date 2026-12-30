@@ -30,6 +30,7 @@ pub(super) fn legs() -> Vec<super::Leg> {
         super::Leg::new("merge-capture", 4, merge_capture),
         super::Leg::new("diff-budget-commit", 4, crate::hook::diff_budget::run),
         super::Leg::new("refusal-streak-record", 4, crate::hook::refusal_streak::run),
+        super::Leg::new("spawn-watch-close", 4, spawn_watch_close),
     ]
 }
 
@@ -49,6 +50,91 @@ fn session_state(_args: &[String]) -> i32 {
     } else {
         0
     }
+}
+
+/// The payload fields the close leg reads, typed once at the boundary.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SpawnClosePayload {
+    session_id: Option<String>,
+    tool_name: Option<String>,
+    tool_input: Option<SpawnCloseInput>,
+    tool_response: Option<Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SpawnCloseInput {
+    command: Option<String>,
+}
+
+/// The spawn-watch close: at a foreground spawn call's end, each pending
+/// record of this session whose stored command equals this call's closes
+/// its watch unless the world proves a launch, so a refusal that never
+/// reached the gate stops mailing stalled. Bash calls only, and spawn
+/// lines only: any other call pays the gate's string search and no
+/// directory read. A backgrounded call answers at backgrounding, so its
+/// task exit fires no hook and its record stays; an interrupted call or a
+/// timeout wrapper's exit 124 may have launched its worker, so its watch
+/// stays for the 4-minute judge.
+fn spawn_watch_close(_args: &[String]) -> i32 {
+    let hook: Value = serde_json::from_str(crate::hook::read_stdin().trim()).unwrap_or(Value::Null);
+    let payload: SpawnClosePayload = fields(Some(&hook));
+    if payload.tool_name.as_deref() != Some("Bash") {
+        return 0;
+    }
+    let Some(command) = payload
+        .tool_input
+        .as_ref()
+        .and_then(|input| input.command.as_deref())
+    else {
+        return 0;
+    };
+    // The writer's own spawn-line predicate, so the plural spelling a
+    // record can carry is gated the same way the record was born.
+    if !crate::launch_record::names_fno_spawn(command) {
+        return 0;
+    }
+    let response = payload.tool_response.as_ref();
+    if js_truthy(response.and_then(|r| r.pointer("/backgroundTaskId")))
+        || js_truthy(response.and_then(|r| r.pointer("/interrupted")))
+        || timeout_exit(response)
+    {
+        return 0;
+    }
+    let (ambient_session, _, _) = crate::claims::ambient_parent_edge();
+    let Some(session) = payload
+        .session_id
+        .filter(|s| !s.is_empty())
+        .or(ambient_session)
+    else {
+        return 0;
+    };
+    let home = crate::paths::AgentsHome::from_env();
+    crate::spawn_watch::settle_ended_call(&home, &session, command);
+    0
+}
+
+/// A failed call's tool_response is the error text as a string whose first
+/// line reads `Exit code N`. An N of 124 or more is a timeout wrapper's
+/// kill, not a refusal: the payload names no refusal, so the watch stays
+/// and the deadline judge decides.
+fn timeout_exit(response: Option<&Value>) -> bool {
+    let Some(text) = response.and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(code) = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("Exit code "))
+        .and_then(|rest| {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<i64>().ok()
+        })
+    else {
+        return false;
+    };
+    code >= 124
 }
 
 fn now_ms() -> u64 {

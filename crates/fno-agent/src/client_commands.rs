@@ -2527,6 +2527,12 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         return 0;
     }
 
+    crate::spawn::peak::warn_resume(crate::spawn::peak::session_held(
+        home,
+        &plan.session_id,
+        crate::spawn::peak::now_epoch(),
+    ));
+
     // The recovery is proceeding: the same re-seat a resume runs, so a
     // recovered lead comes back holding its vacated seat. Best effort.
     crate::boot_revival::reseat_resumed_row(home, &name);
@@ -2645,6 +2651,9 @@ fn parse_adopt_args(rest: &[String]) -> Result<String, i32> {
 }
 
 pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
+    if let Some(code) = crate::adopt_row::dispatch(rest, home) {
+        return code;
+    }
     let session_id = match parse_adopt_args(rest) {
         Ok(v) => v,
         Err(code) => {
@@ -2660,6 +2669,16 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
 
     match crate::adopt_identity::synthesize_and_adopt(&session_id, home) {
         Ok((row, fno_id, source)) => {
+            // A store hit can answer with a row it never wrote. Success is
+            // only what a read-back shows.
+            if source != AdoptSource::Registry
+                && !crate::adopt_row::answered_row_is_stored(home, &row)
+            {
+                eprintln!(
+                    "fno agent registry adopt: no registry row was written for session {session_id}; nothing was adopted"
+                );
+                return 13;
+            }
             let name = row.get("name").and_then(Value::as_str).unwrap_or("");
             let short = row.get("short_id").and_then(Value::as_str).unwrap_or("");
             // Name on stdout so it composes; provenance + ids on stderr.

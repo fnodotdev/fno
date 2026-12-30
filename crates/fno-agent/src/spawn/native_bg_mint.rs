@@ -368,6 +368,7 @@ pub(crate) fn mint_missing_native_bg(
             };
             if e.node.is_none() {
                 e.node = Some(node.clone());
+                e.node_basis = Some("first-turn".into());
                 filled.push(json!({"name": e.name.clone(), "node": node}));
             }
         }
@@ -416,8 +417,13 @@ pub(crate) fn mint_missing_native_bg(
             if e.short_id.is_empty() {
                 e.short_id = crate::identity::canonical_handle(&session);
             }
-            if e.node.is_none() {
+            // The launch's own node outranks one read off the first prompt.
+            let mentioned = e.node_basis.as_deref() == Some("first-turn")
+                && record.launch.node.is_some()
+                && record.node_basis.is_none();
+            if e.node.is_none() || mentioned {
                 e.node = record.launch.node.clone();
+                e.node_basis = record.node_basis.clone();
             }
             parent_filled.push(json!({
                 "name": e.name.clone(),
@@ -647,7 +653,13 @@ fn prepare_row(
         Some(r) => ("spawn", crate::native_adopt::launcher_lineage(r)),
         None => ("adopted", Lineage::unproven(LINEAGE_REASON)),
     };
-    let node = record.and_then(|r| r.launch.node.clone()).or(node);
+    let (node, node_basis) = match record.and_then(|r| Some((r.launch.node.clone()?, r))) {
+        Some((launched, r)) => (Some(launched), r.node_basis.clone()),
+        None => {
+            let basis = node.as_ref().map(|_| "first-turn".to_string());
+            (node, basis)
+        }
+    };
     RegistryEntry {
         name: worker_row_name(session, record, node.as_deref(), &cwd, row.name.as_deref())
             .unwrap_or_else(|| {
@@ -662,7 +674,7 @@ fn prepare_row(
             None => SUBSTRATE.into(),
         }),
         node,
-        node_basis: record.and_then(|r| r.node_basis.clone()),
+        node_basis,
         created_at: crate::daemon::now_rfc3339_like(),
         // The listing pid can be a pre-warmed spare in claude's bg daemon,
         // not this session; the row stays pidless and routes by short id.
