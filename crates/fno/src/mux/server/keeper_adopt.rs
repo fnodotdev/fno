@@ -316,7 +316,8 @@ impl Core {
 
     /// Bind one stored worker member to its re-adopted pane, once. The join
     /// is the member's own identity read back out of the pane's argv: the
-    /// registered worker name (FNO_AGENT_SELF) or the resumed session id.
+    /// resumed session id, else the registered worker name (FNO_AGENT_SELF).
+    /// The name decides only when one side carries no session id.
     /// Returns the pane and registers the `worker_pane` mapping restore's
     /// reconcile-first resume relies on, so a later resume FOCUSES the
     /// adopted pane instead of spawning a second writer.
@@ -326,16 +327,24 @@ impl Core {
     ) -> Option<u64> {
         let worker = m.worker.as_deref();
         let session_id = m.harness_session_id.as_deref();
-        let hit = self.keeper_adopted.iter_mut().find(|a| {
-            if a.placed {
-                return false;
-            }
-            let by_name = worker.is_some() && agent_self_from_argv(&a.argv).as_deref() == worker;
-            let by_session =
-                session_id.is_some() && resume_target_from_argv(&a.argv).as_deref() == session_id;
-            by_name || by_session
+        let open = || {
+            self.keeper_adopted
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !a.placed)
+        };
+        let by_session = open().find(|(_, a)| {
+            session_id.is_some() && resume_target_from_argv(&a.argv).as_deref() == session_id
         });
-        let a = hit?;
+        let by_name = || {
+            open().find(|(_, a)| {
+                worker.is_some()
+                    && agent_self_from_argv(&a.argv).as_deref() == worker
+                    && (session_id.is_none() || resume_target_from_argv(&a.argv).is_none())
+            })
+        };
+        let index = by_session.or_else(by_name)?.0;
+        let a = self.keeper_adopted.get_mut(index)?;
         a.placed = true;
         Some(a.pane)
     }

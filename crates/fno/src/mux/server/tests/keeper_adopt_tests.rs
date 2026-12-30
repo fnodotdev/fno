@@ -154,6 +154,45 @@ fn keeper_readopt_adopts_the_surviving_child_and_binds_it_to_its_member() {
 }
 
 #[test]
+fn a_member_joins_an_adopted_keeper_by_session_id_before_name() {
+    let mut core = empty_core();
+    let keeper = |pane, session: Option<&str>| {
+        let mut argv = vec!["env", "FNO_AGENT_SELF=w", "claude"];
+        argv.extend(session.into_iter().flat_map(|id| ["--resume", id]));
+        super::super::keeper_adopt::AdoptedKeeper {
+            pane,
+            child_pid: None,
+            argv: argv.into_iter().map(String::from).collect(),
+            cwd: "/tmp".into(),
+            placed: false,
+        }
+    };
+    let member = |session: Option<&str>| crate::squad_store::StoredMember {
+        attach_id: String::new(),
+        tombstone: false,
+        tombstone_reason: None,
+        detached: false,
+        tab_name: None,
+        cwd: None,
+        worker: Some("w".into()),
+        harness: Some("claude".into()),
+        harness_session_id: session.map(String::from),
+        pane_id: None,
+    };
+    core.keeper_adopted = vec![
+        keeper(1, Some("sess-other")),
+        keeper(2, None),
+        keeper(3, Some("sess-1")),
+    ];
+
+    let ours = member(Some("sess-1"));
+    assert_eq!(core.take_adopted_for_member(&ours), Some(3));
+    assert_eq!(core.take_adopted_for_member(&ours), Some(2));
+    assert_eq!(core.take_adopted_for_member(&ours), None);
+    assert_eq!(core.take_adopted_for_member(&member(None)), Some(1));
+}
+
+#[test]
 fn keeper_readopt_adopts_at_a_fresh_unreconciled_id_when_the_birth_id_is_taken() {
     let Some(bin) = keeper_test_bin() else {
         eprintln!(
