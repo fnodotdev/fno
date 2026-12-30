@@ -64,6 +64,7 @@ pub(crate) fn pane_keeper_list(json: bool, stale_after: Option<std::time::Durati
                 let identified = keeper_identify_over(stream);
                 match identified {
                     None => {
+                        row["silent"] = serde_json::json!(true);
                         row["stale"] = serde_json::json!("no identify answer inside the timeout");
                     }
                     Some(reply) => {

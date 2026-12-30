@@ -379,6 +379,17 @@ fn pane_label_rows() {
     let (mut core2, _, q1, _, _) = seen_test_core();
     core2.name_attached_pane(q1, "no-such-worker", None);
     assert_eq!(core2.panes.get(&q1).unwrap().name, None);
+    // A lookup that missed is filled by the next registry rows.
+    core2.attached.insert("deadbee3".into(), q1);
+    let rows = vec![bg_row("late", "/tmp", Some("deadbee3"))];
+    core2.apply_agent_rows(
+        rows,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        true,
+    );
+    assert_eq!(core2.panes.get(&q1).unwrap().name.as_deref(), Some("late"));
 }
 
 // -- Rerun idle guard (x-38c4) ---------------------------------------------
