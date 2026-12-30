@@ -570,6 +570,6 @@ fn a_portal_pane_sends_to_the_thread_it_shows() {
     let leg = run_client(root, BASE_ARGS, b"ship it\n", Some(&fno_bin));
 
     assert_eq!(leg.exit, 0, "{}", leg.stderr);
-    assert!(leg.stdout.contains("<fno_mail"), "{}", leg.stdout);
+    assert!(leg.stdout.contains("· fmail-"), "{}", leg.stdout);
     assert!(leg.stdout.contains("ship it"), "{}", leg.stdout);
 }
