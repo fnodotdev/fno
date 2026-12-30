@@ -12,7 +12,7 @@ use fno_proto::{
     ServerMsg, PROTO_VERSION,
 };
 
-const DEFAULT_SESSION: &str = "main";
+pub(crate) const DEFAULT_SESSION: &str = "main";
 const SERVER_ENV: &str = "FNO_SERVER";
 const LEGACY_SERVER_ENV: &str = "FNO_SESSION";
 const MUX_DIR_ENV: &str = "FNO_MUX_DIR";

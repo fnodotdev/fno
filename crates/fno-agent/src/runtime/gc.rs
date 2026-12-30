@@ -113,9 +113,12 @@ pub struct GcRow {
     /// row; `Some` carries the park's `on`. `None` when no live park
     /// names the row's session.
     pub person_park: Option<String>,
-    /// A mux portal shows this row's session, so a person can read it and
-    /// type to it ([`crate::gc_inventory::PortalSeats`]).
+    /// An open mux tab or portal shows this row's session, so a person can
+    /// read it and type to it ([`crate::gc_inventory::PortalSeats`]).
     pub on_screen: bool,
+    /// The row's stored hook or screen report says a permission prompt (or
+    /// another in-terminal prompt) is open. The transcript does not hold it.
+    pub open_prompt: bool,
 }
 
 /// The statuses that complete a PLANNING assignment: the plan was written
@@ -256,9 +259,11 @@ pub enum KeepReason {
     /// over (the question closed, the park ended), so the wake that ends
     /// the wait finds its row.
     PersonPark { on: String },
-    /// A portal shows the row: retiring it would leave a half on screen
-    /// that no peer can reach by name.
+    /// A tab or portal shows the row: retiring it would close it in front
+    /// of the person.
     OnScreen,
+    /// A prompt is open in the row's terminal, waiting for an answer.
+    OpenPrompt,
 }
 
 impl KeepReason {
@@ -276,7 +281,8 @@ impl KeepReason {
                 "open pr unread: the branch PR read answered nothing"
             }
             KeepReason::PersonPark { .. } => "person park",
-            KeepReason::OnScreen => "on screen: a portal shows this agent",
+            KeepReason::OnScreen => "on screen: a tab or portal shows this agent",
+            KeepReason::OpenPrompt => "open prompt: the agent waits for an answer",
         }
     }
 }
@@ -343,6 +349,11 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
         .is_some_and(|age| age >= EXIT_ROW_REAP_SECS)
     {
         return (GcAction::Retire, None);
+    }
+    // An open prompt has no cap and no window: only an answer ends it, and a
+    // slept machine ages every clock while the prompt stays on screen.
+    if row.open_prompt {
+        return (GcAction::Keep, Some(KeepReason::OpenPrompt));
     }
     // A shown row outlives its idle window: a turn-end `done` report is no
     // sign the person is through with it. Finished node work and a paused
@@ -2907,6 +2918,7 @@ mod tests {
             exited_age_s: None,
             person_park: None,
             on_screen: false,
+            open_prompt: false,
         }
     }
 
@@ -3580,6 +3592,7 @@ mod tests {
         );
         let closed = GcRow {
             on_screen: false,
+            open_prompt: false,
             ..shown.clone()
         };
         assert_eq!(gc_decide(&closed, 900).0, GcAction::Retire);
@@ -3592,9 +3605,20 @@ mod tests {
         assert_eq!(gc_decide(&finished, 900).0, GcAction::Retire);
         let exited = GcRow {
             exited_age_s: Some(EXIT_ROW_REAP_SECS),
-            ..shown
+            ..shown.clone()
         };
         assert_eq!(gc_decide(&exited, 900).0, GcAction::Retire);
+        // An open prompt keeps the row with no tab, at any age, even on done work.
+        let asking = GcRow {
+            on_screen: false,
+            open_prompt: true,
+            transcript_age_s: Some(WAITING_ON_USER_CAP_SECS * 2),
+            ..finished
+        };
+        assert_eq!(
+            gc_decide(&asking, 900),
+            (GcAction::Keep, Some(KeepReason::OpenPrompt))
+        );
     }
 
     /// The measured failure (2026-12-27): a spawn row whose newest stop was

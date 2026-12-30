@@ -86,4 +86,38 @@ fn portal_seats_read_from_the_squad_store_name_the_shown_row() {
     let seats = PortalSeats::read(&home);
     assert!(seats.shows(&shown));
     assert!(!seats.shows(&other));
+    // An open tab shows the row whose pane it holds, on that server only.
+    std::fs::write(
+        root.path().join("mux/squads.json"),
+        r#"{"squads":[{"tab_trees":[{"tree":{"slot":"p1"},"slots":[{"name":"p1","binding":"shell","pane_id":14}]}]}]}"#,
+    )
+    .unwrap();
+    let seats = PortalSeats::read(&home);
+    let mut tabbed = entry("tabbed", "claude", "sid-tab");
+    tabbed.mux = Some(crate::state::MuxRef {
+        session: "main".into(),
+        pane_id: 14,
+    });
+    assert!(seats.shows(&tabbed));
+    tabbed.mux = Some(crate::state::MuxRef {
+        session: "work".into(),
+        pane_id: 14,
+    });
+    assert!(!seats.shows(&tabbed));
+    // A hook or screen report of an open prompt, however old; a chat question is not one.
+    assert!(!open_prompt(&tabbed));
+    let blocked = |reason: &str| {
+        Some(crate::state::InsideLegReport {
+            state: crate::state::InsideLegState::Blocked,
+            seq: 1,
+            reason: Some(reason.to_string()),
+            received_at: "2020-01-01T00:00:00Z".to_string(),
+            ttl_ms: Some(1),
+            posture: None,
+        })
+    };
+    tabbed.inside_leg = blocked("permission: Bash");
+    assert!(open_prompt(&tabbed));
+    tabbed.inside_leg = blocked("waiting on the user: which one?");
+    assert!(!open_prompt(&tabbed));
 }
