@@ -162,8 +162,10 @@ struct ScreenVerdict {
     rule_id: Option<String>,
 }
 
-/// Does `screen` show an approval prompt of `harness`? The readiness
-/// manifest names the prompt. The selected-option marker is required too:
+/// Does `screen` show a prompt of `harness` that reads keys instead of the
+/// composer: an approval, or a question menu with its free-text choice
+/// (mail stays held there by the Blocked row, not by a draft row, which the
+/// menu's Enter would never end)? The readiness manifest names the prompt. The selected-option marker is required too:
 /// it keeps prompt words quoted in a transcript from reading as a prompt,
 /// and spares every other keystroke the manifest load. Any doubt reads
 /// false, so the key counts as a draft.
@@ -178,7 +180,12 @@ fn shows_permission_prompt(harness: &str, screen: &str) -> bool {
             .ok()
             .and_then(|v| serde_json::from_value::<ScreenVerdict>(v).ok())
             .and_then(|v| v.rule_id)
-            .is_some_and(|rule| rule == "permission_prompt" || rule == "approval_prompt")
+            .is_some_and(|rule| {
+                matches!(
+                    rule.as_str(),
+                    "permission_prompt" | "approval_prompt" | "live_blocked_form"
+                )
+            })
 }
 
 /// The `operator_submit` journal row: where and when a human pressed Enter.
@@ -1076,6 +1083,17 @@ mod tests {
         show(&mut core, "Do you want to proceed?\r\n\u{276f} \r\n");
         core.input_tail_at(pane, b"x", t0 + Duration::from_secs(1));
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
+        // A question menu takes the pick and the free-text keys alike.
+        show(
+            &mut core,
+            "Which database?\r\n  1. Postgres\r\n\u{276f} 3. Type something else\r\n\
+             enter to select \u{b7} esc to cancel\r\n",
+        );
+        for key in [&b"1"[..], b"h", b"\r"] {
+            core.input_tail_at(pane, key, t0 + Duration::from_secs(10));
+        }
+        assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
+        assert!(journal_rows(&dir, "operator_submit").is_empty());
         std::env::remove_var("FNO_AGENT_HOME");
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
