@@ -278,6 +278,17 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         v.state, "idle",
         "prose over an empty composer is not a prompt"
     );
+    // Menus read as such whatever their footer's verb; a permission box
+    // with the same "esc to cancel" keeps its own id.
+    for (screen, id) in [
+        ("\u{276f} 1. Postgres\n  2. SQLite\n  enter to select \u{b7} esc to cancel", "live_blocked_form"),
+        ("  2. SQLite\n\u{276f} 3. half a thought\n  enter to submit \u{b7} esc to cancel", "live_blocked_form"),
+        ("Exit plan mode?\n\u{276f} 1. Yes\n  2. No\n  enter to confirm \u{b7} esc to cancel", "live_blocked_form"),
+        ("Do you want to proceed?\n\u{276f} 1. Yes\n  2. No\n  tab to amend \u{b7} esc to cancel", "permission_prompt"),
+    ] {
+        let v = m.evaluate(&view(screen)).expect("a rule matches");
+        assert_eq!(v.rule_id, id, "{screen}");
+    }
 }
 
 // AC2-ERR: an adaptation that leaves a unknown source key in the TOML

@@ -1087,7 +1087,7 @@ mod tests {
         show(
             &mut core,
             "Which database?\r\n  1. Postgres\r\n\u{276f} 3. Type something else\r\n\
-             enter to select \u{b7} esc to cancel\r\n",
+             enter to submit \u{b7} esc to cancel\r\n",
         );
         for key in [&b"1"[..], b"h", b"\r"] {
             core.input_tail_at(pane, key, t0 + Duration::from_secs(10));
