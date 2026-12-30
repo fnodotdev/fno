@@ -1,4 +1,4 @@
-//! `fno config plugins install <url>`: a pack from a git URL, behind one
+//! `fno config plugin install <url>`: a pack from a git URL, behind one
 //! consent boundary. No step before consent lets repo content run.
 //!
 //! 1. Stage: a shallow clone with hooks pointed at /dev/null and no
@@ -24,7 +24,6 @@ use crate::gate::effect_gate::{self, EffectRequest};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const EFFECT_CLASS: &str = "local.plugin-install";
 
@@ -161,8 +160,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), InstallErr
 }
 
 fn git(args: &[&str]) -> Result<String, InstallError> {
-    let mut cmd = Command::new("git");
-    cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    let mut cmd = fno_proto::git::tool_in("git", args, ".");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
     let output = crate::bounded_cmd::output_with_timeout_result(cmd, GIT_SECONDS)
         .map_err(|e| InstallError::Fetch(format!("git: {e}")))?;
     if !output.status.success() {
@@ -466,7 +465,7 @@ pub fn run(json: bool, root: &Path, url: &str) -> i32 {
                 println!("installed {} at {}", card.manifest.id, card.commit);
                 if card.manifest.mods.iter().any(|m| m.runs_code()) {
                     println!(
-                        "  mods that run code start off: fno config plugins enable {}/<mod>",
+                        "  mods that run code start off: fno config plugin enable {}/<mod>",
                         card.manifest.id
                     );
                 }

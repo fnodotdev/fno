@@ -2,10 +2,10 @@
 //!
 //! A plain SIGTERM does not hold. Every client command calls `ensure_daemon`,
 //! which lazy-starts a daemon when none answers, so a stopped daemon is back in
-//! seconds. `fno agent restart --hold "<reason>"` writes this marker first,
+//! seconds. `fno restart --hold "<reason>"` writes this marker first,
 //! then stops the daemon. While the marker exists, `ensure_daemon` refuses to
 //! fork and the daemon refuses to bind, so neither a client nor a launchd
-//! relaunch revives it. `fno agent restart --release` removes the marker and
+//! relaunch revives it. `fno restart --release` removes the marker and
 //! starts a daemon.
 //!
 //! The marker is fail-closed: a file that exists but does not parse still
@@ -30,7 +30,7 @@ impl DaemonHold {
     pub fn refusal(&self) -> String {
         format!(
             "the daemon is held: {} (since unix {}, by pid {}). \
-             `fno agent restart --release` lifts the hold and starts it",
+             `fno restart --release` lifts the hold and starts it",
             self.reason, self.held_at_unix, self.held_by_pid
         )
     }

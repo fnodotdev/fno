@@ -176,11 +176,17 @@ fn provenance_refusals_map_to_their_posture_kinds_and_texts() {
 
 #[test]
 fn a_delivery_without_an_asker_names_the_lead_escalation_lane() {
-    let line = deliver_answer("q-d1", "ship?", "", None, "d-abc1", "yes");
+    let line = deliver_answer("q-d1", "ship?", "", None, "d-abc1", "yes", None, true);
     assert_eq!(
         line,
-        "outstanding: q-d1 answered; no asker on record (lead escalation), nobody to wake. Decision d-abc1; recover it via: fno backlog decisions"
+        "outstanding: q-d1 answered; no asker on record (lead escalation), nobody to wake. Decision d-abc1; recover it via: fno inbox decisions"
     );
+}
+
+#[test]
+fn a_send_with_no_landing_proof_is_not_reported_as_unreached() {
+    assert!(send_is_unconfirmed(14) && send_is_unconfirmed(124));
+    assert!(!send_is_unconfirmed(0) && !send_is_unconfirmed(1) && !send_is_unconfirmed(127));
 }
 
 #[test]
@@ -236,4 +242,28 @@ fn push_payload_caps_at_200_chars() {
 fn push_line_carries_one_tab_between_qid_and_body() {
     let line = crate::question_ladder::push_line("q-7g8h", "Question q-7g8h: s");
     assert!(line.starts_with("claude-push: q-7g8h\t"));
+}
+
+#[test]
+fn the_withdrawal_flags_state_one_ground_and_never_ride_with_an_answer() {
+    use crate::question_clear::WithdrawGround;
+    let id = || Some("D3926".to_string());
+    let text = || Some("runs start again".to_string());
+    assert!(matches!(withdraw_ground(None, false, None, true), Ok(None)));
+    assert!(matches!(
+        withdraw_ground(id(), false, None, false),
+        Ok(Some(WithdrawGround::DuplicateOf(twin))) if twin == "D3926"
+    ));
+    assert!(matches!(
+        withdraw_ground(None, true, text(), false),
+        Ok(Some(WithdrawGround::Expired(_)))
+    ));
+    for (twin, expired, evidence, answers) in [
+        (None, true, None, false),
+        (id(), true, text(), false),
+        (None, false, text(), false),
+        (id(), false, None, true),
+    ] {
+        assert!(withdraw_ground(twin, expired, evidence, answers).is_err());
+    }
 }

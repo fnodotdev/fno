@@ -59,7 +59,7 @@ fn stores_dir() -> PathBuf {
 /// Every opencode store on this machine: `$OPENCODE_DB` when set and
 /// non-empty, else every file matching `opencode*.db` in the data dir,
 /// sorted. The glob covers the per-channel names without spawning opencode.
-pub(crate) fn opencode_stores() -> Vec<PathBuf> {
+pub fn opencode_stores() -> Vec<PathBuf> {
     if let Some(db) = std::env::var_os("OPENCODE_DB").filter(|v| !v.is_empty()) {
         return vec![PathBuf::from(db)];
     }
@@ -80,7 +80,7 @@ pub(crate) fn opencode_stores() -> Vec<PathBuf> {
     out
 }
 
-pub(crate) fn open_read_only(path: &Path) -> Result<rusqlite::Connection, String> {
+pub fn open_read_only(path: &Path) -> Result<rusqlite::Connection, String> {
     // The plain open first so its error stays the reported failure; the
     // immutable retry covers the clean-exit mint (header stays WAL, the
     // -wal/-shm sidecars gone) this opencode.db family is left in.

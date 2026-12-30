@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::process_admission::{output_with_timeout, std_command};
+use crate::process_admission::output_with_timeout;
 
 /// The marketplace the integrations install from. The catalog on main pins
 /// the fno entry to the release tag with its sha, so the bare add serves
@@ -128,16 +128,19 @@ type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
 /// call dies as that harness's FAILED line instead of holding the run.
 const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
 
-fn real_run(argv: &[&str]) -> Result<String, String> {
-    let mut cmd = std_command(argv[0]);
-    if let Some(rest) = argv.get(1..) {
-        cmd.args(rest);
-    }
-    let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+/// The codex door runs several codex commands in a row, first in a throwaway
+/// CODEX_HOME and then in the real one, each allowed 120s, so its one outer
+/// call needs more than a single command's cap.
+const CODEX_TIMEOUT_SECS: u64 = 600;
+
+fn run_capped(argv: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let program = argv.first().copied().unwrap_or_default();
+    let mut cmd = fno_proto::git::tool_in(program, argv.get(1..).unwrap_or_default(), ".");
+    let bounded =
+        output_with_timeout(&mut cmd, timeout_secs).map_err(|e| format!("{program}: {e}"))?;
     if bounded.timed_out {
         return Err(format!(
-            "timed out after {SUBPROCESS_TIMEOUT_SECS}s: {}",
+            "timed out after {timeout_secs}s: {}",
             argv.join(" ")
         ));
     }
@@ -230,19 +233,49 @@ pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
             };
         }
     }
-    // Preferred path: marketplace add + plugin install. An old `claude`
-    // lacks the `plugin` subcommand entirely; route to skills-dir.
-    if run(&["claude", "plugin", "--help"]).is_ok()
-        && run(&["claude", "plugin", "marketplace", "add", MARKETPLACE]).is_ok()
-        && run(&["claude", "plugin", "install", "fno@fno"]).is_ok()
-    {
-        return Outcome::Installed(String::new());
+    // Preferred path: marketplace add + plugin install, each retried once on
+    // a transient failure. An old `claude` lacks the `plugin` subcommand
+    // entirely; route straight to skills-dir, with nothing to retry or report.
+    if run(&["claude", "plugin", "--help"]).is_ok() {
+        let add = &["claude", "plugin", "marketplace", "add", MARKETPLACE];
+        let install = &["claude", "plugin", "install", "fno@fno"];
+        let preferred_failure = retry_once(add, run).or_else(|| retry_once(install, run));
+        return match preferred_failure {
+            None => Outcome::Installed(String::new()),
+            Some(e) => skills_dir_fallback(&dest, run, Some(e)),
+        };
     }
+    skills_dir_fallback(&dest, run, None)
+}
+
+/// Run `argv`, retrying once on failure. `None` on success; the second
+/// attempt's error on failure, already carrying the command and its exit
+/// detail, from `run`'s own error shape.
+fn retry_once(argv: &[&str], run: Run) -> Option<String> {
+    run(argv).err().and_then(|_| run(argv).err())
+}
+
+/// The command a person runs once their network or the marketplace is
+/// healthy again, to move off the skills-dir fallback onto the updating path.
+const CLAUDE_INSTALL_FIX: &str =
+    "claude plugin marketplace add fnodotdev/fno && claude plugin install fno@fno";
+
+/// The resilience leg: an old `claude` with no `plugin` subcommand, or a
+/// marketplace add / plugin install that still failed after its retry.
+/// `preferred_failure`, when given, names what failed, so the clone's
+/// "Installed" note stays honest about the degraded path instead of
+/// reading as a clean install.
+fn skills_dir_fallback(dest: &Path, run: Run, preferred_failure: Option<String>) -> Outcome {
     // A prior clone that failed leaves a non-empty dest without a valid
     // plugin.json; git clone refuses to write into it. Clear it so a re-run
     // recovers.
     if dest.exists() {
-        let _ = std::fs::remove_dir_all(&dest);
+        if let Err(e) = std::fs::remove_dir_all(dest) {
+            return Outcome::Failed(format!(
+                "could not clear the stale skills-dir clone at {}: {e}",
+                dest.display()
+            ));
+        }
     }
     match run(&[
         "git",
@@ -252,7 +285,12 @@ pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
         REPO_URL,
         &dest.display().to_string(),
     ]) {
-        Ok(_) => Outcome::Installed("skills-dir; no `claude plugin update`".into()),
+        Ok(_) => Outcome::Installed(match preferred_failure {
+            Some(fail) => format!(
+                "skills-dir; no `claude plugin update`; {fail}; finish it yourself: `{CLAUDE_INSTALL_FIX}`"
+            ),
+            None => "skills-dir; no `claude plugin update`".into(),
+        }),
         Err(e) => Outcome::Failed(e),
     }
 }
@@ -381,9 +419,26 @@ pub fn parse_codex_receipt(out: &str) -> Outcome {
     }
 }
 
+const CODEX_FINISH: &str = "fno config plugin install codex --release";
+
+const CODEX_HOOKS_APPROVED: &str = "F[no] also approved its own hooks in Codex, so Codex does not ask you to review them. Your own hooks are untouched. The approvals are the `trusted_hash` lines in Codex's config.toml.";
+
+/// The line that tells the person setup approved fno's own Codex hooks. None
+/// when the plugin did not install, or when the note says the approval failed.
+pub fn codex_hooks_line(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::Installed(note) | Outcome::Already(note)
+            if !note.contains("codex hook trust FAILED") =>
+        {
+            Some(format!("  Codex CLI: {CODEX_HOOKS_APPROVED}"))
+        }
+        _ => None,
+    }
+}
+
 /// A fresh install and any dev-channel install stay; anything else converges
 /// onto release, through a candidate proven in a throwaway CODEX_HOME.
-fn codex_wire(agents: &Path, run: Run) -> Outcome {
+pub fn codex_wire(agents: &Path, run: Run) -> Outcome {
     match run(&[
         agents_str(agents),
         "plugin-install",
@@ -392,6 +447,9 @@ fn codex_wire(agents: &Path, run: Run) -> Outcome {
         "codex",
     ]) {
         Ok(out) => parse_codex_receipt(&out),
+        Err(e) if e.starts_with("timed out after") => Outcome::Failed(format!(
+            "timed out after {CODEX_TIMEOUT_SECS}s; finish it with `{CODEX_FINISH}`"
+        )),
         Err(e) => Outcome::Failed(e),
     }
 }
@@ -504,16 +562,30 @@ pub fn materialize_pi_asset_at(asset: &Path, embedded: &str) -> Option<PathBuf> 
 }
 
 /// The install-asset copy's path: `$FNO_HOME/install/assets/pi/footnote.ts`,
-/// anchored on the same FNO_HOME-then-`~/.fno` root as the plugin-root
-/// pointer (`cli_hooks::persisted_plugin_root`).
+/// anchored on the same FNO_HOME-then-`~/.fno` root the plugin-root readers
+/// resolve (`cli_hooks::plugin_script`).
 fn pi_asset_path() -> PathBuf {
     let root = crate::cli_hooks::env_path("FNO_HOME").unwrap_or_else(|| home_dir().join(".fno"));
     root.join("install/assets/pi/footnote.ts")
 }
 
+/// The two fields of the pi door's `--status` receipt this wire decides on.
+#[derive(serde::Deserialize)]
+struct PiStatus {
+    installed: bool,
+    #[serde(default)]
+    skills: String,
+}
+
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same
-/// file from its own agent dir).
-fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome {
+/// file from its own agent dir). `tree` is the Claude leg's plugin copy.
+pub fn pi_wire(
+    harness: &str,
+    agents: &Path,
+    src: Option<&str>,
+    tree: Option<&Path>,
+    run: Run,
+) -> Outcome {
     let Some(src) = src else {
         return Outcome::Failed(format!(
             "no plugin tree carries {PI_EXTENSION_REL}; cannot locate the pi extension source"
@@ -528,20 +600,35 @@ fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome
         src,
         "--json",
     ]) {
-        if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
-            if v.get("installed").and_then(Value::as_bool) == Some(true) {
-                return Outcome::Already(String::new());
+        if let Ok(s) = serde_json::from_str::<PiStatus>(out.trim()) {
+            // An install whose skills do not resolve runs again once a tree
+            // can supply them, and says so until then.
+            let unresolved = s.skills.starts_with("unresolved");
+            if s.installed && !(unresolved && tree.is_some()) {
+                return Outcome::Already(if unresolved {
+                    format!("skills: {}", s.skills)
+                } else {
+                    String::new()
+                });
             }
         }
     }
-    match run(&[
+    // The door persists the hinted tree as the plugin-root pointer when none
+    // is set, so a later pi session finds its skills too.
+    let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
+    let mut argv: Vec<&str> = Vec::new();
+    if let Some(h) = hint.as_deref() {
+        argv.extend(["env", h]);
+    }
+    argv.extend([
         agents_str(agents),
         "plugin-install",
         harness,
         "--extension-src",
         src,
         "--json",
-    ]) {
+    ]);
+    match run(&argv) {
         Ok(out) => match serde_json::from_str::<Value>(out.trim()) {
             Ok(v) => {
                 let note = v
@@ -557,7 +644,7 @@ fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome
             }
             Err(_) => Outcome::Failed("unreadable install receipt".into()),
         },
-        Err(e) => Outcome::Failed(format!("{e}; run `fno doctor update --rust`")),
+        Err(e) => Outcome::Failed(format!("{e}; run `fno update --rust`")),
     }
 }
 
@@ -586,11 +673,16 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
     let [adapter, role, guard] = paths;
     if adapter.is_empty() {
         return Outcome::Manual(
-            "adapter ships in the plugin (not this CLI-only install); wire \
-             hooks/footnote-agy-target-stop-hook.sh into ~/.gemini/config/hooks.json by hand"
+            "not supported on this machine yet: the plugin files are not here; rerun \
+             `fno config setup auto-wire` with network access"
                 .into(),
         );
     }
+    let release = fno_agent::plugin_tree::release_dir(&fno_agent::plugin_tree::fno_home());
+    let root = Path::new(&adapter).parent().and_then(Path::parent);
+    let tree = root
+        .filter(|r| r.starts_with(&release))
+        .map(Path::to_path_buf);
     let hooks_file = home.join(".gemini").join("config").join("hooks.json");
     let hooks = hooks_file.display().to_string();
     // Probe first: a stale fno-agent binary IGNORES unknown flags and would
@@ -611,8 +703,7 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
     .unwrap_or(false);
     if !probe_ok {
         return Outcome::Failed(
-            "the fno-agent binary does not answer --hooks-status; run `fno doctor update --rust`"
-                .into(),
+            "the fno-agent binary does not answer --hooks-status; run `fno update --rust`".into(),
         );
     }
     let mut argv = vec![
@@ -641,9 +732,61 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
                 .ok()
                 .and_then(|v| v.get("note").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| "Stop hook installed".into());
-            Outcome::Installed(note)
+            agy_import(tree.as_deref(), note, run)
         }
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Give agy the plugin from the release tree, which brings the skills, and
+/// say what ran. It gets the three entries `scripts/install/agy-plugin.sh`
+/// stages, never the tree: agy copies what it is handed with links followed,
+/// and a bundled hooks file registers the stop gate a second time. A checkout
+/// is never handed over at all.
+pub fn agy_import(tree: Option<&Path>, hooks_note: String, run: Run) -> Outcome {
+    let Some(tree) = tree else {
+        return Outcome::Installed(hooks_note);
+    };
+    let real = std::fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
+    let staging = std::env::temp_dir().join(format!("fno-agy-plugin-{}", std::process::id()));
+    let payload = staging.join("footnote");
+    let from = |name: &str| real.join(name).display().to_string();
+    let to = payload.display().to_string();
+    let imported = std::fs::create_dir_all(&payload)
+        .map_err(|e| format!("{to}: {e}"))
+        .and_then(|()| {
+            run(&[
+                "cp",
+                "-R",
+                &from("plugin.json"),
+                &from("skills"),
+                &from("agents"),
+                &to,
+            ])
+        })
+        .and_then(|_| run(&["agy", "plugin", "install", &to]));
+    std::fs::remove_dir_all(&staging).ok();
+    match imported {
+        Ok(_) => Outcome::Installed(format!("plugin imported; {hooks_note}")),
+        Err(e) => Outcome::Failed(format!("plugin import failed: {e}; {hooks_note}")),
+    }
+}
+
+/// This release's own plugin files, fetched once when a tool that ships no
+/// copy of them is here. None leaves the Claude leg's copy to the legs.
+fn shared_tree(found: &[&Harness]) -> Option<PathBuf> {
+    if !found
+        .iter()
+        .any(|h| matches!(h.name, "opencode" | "pi" | "omp" | "agy"))
+    {
+        return None;
+    }
+    match fno_agent::plugin_tree::ensure(env!("CARGO_PKG_VERSION")) {
+        Ok(root) => root,
+        Err(e) => {
+            println!("  plugin files: not downloaded ({e})");
+            None
+        }
     }
 }
 
@@ -735,6 +878,10 @@ pub fn run() -> i32 {
     let home_missing = home.as_os_str().is_empty();
     let no_home =
         || Outcome::Failed("HOME is not set; cannot resolve the harness config dir".into());
+    let real_run = |argv: &[&str]| run_capped(argv, SUBPROCESS_TIMEOUT_SECS);
+    let codex_run = |argv: &[&str]| run_capped(argv, CODEX_TIMEOUT_SECS);
+    let release = shared_tree(&found);
+    let leg_tree = || release.clone().or_else(|| claude_tree(&home));
     for h in found {
         println!("  {}: wiring...", h.label);
         let outcome = match h.name {
@@ -742,40 +889,40 @@ pub fn run() -> i32 {
             "claude" => claude_wire(&home, want, &real_run),
             "gemini" => gemini_wire(claude_tree(&home).as_deref(), &real_run),
             "codex" if !agents_ok => {
-                Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
+                Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
             }
-            "codex" => codex_wire(&agents, &real_run),
+            "codex" => codex_wire(&agents, &codex_run),
             "opencode" => {
                 if agents_ok {
-                    opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
+                    opencode_wire(&agents, leg_tree().as_deref(), &real_run)
                 } else {
-                    Outcome::Failed(
-                        "the fno-agent binary is missing; run `fno doctor update`".into(),
-                    )
+                    Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 }
             }
             "pi" | "omp" => {
                 if !agents_ok {
-                    Outcome::Failed(
-                        "the fno-agent binary is missing; run `fno doctor update`".into(),
-                    )
+                    Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 } else {
                     let src = pi_extension_src();
-                    pi_wire(h.name, &agents, src.as_deref(), &real_run)
+                    pi_wire(
+                        h.name,
+                        &agents,
+                        src.as_deref(),
+                        leg_tree().as_deref(),
+                        &real_run,
+                    )
                 }
             }
             "footnote" if home_missing => no_home(),
             "footnote" if !agents_ok => {
-                Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
+                Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
             }
             "footnote" => footnote_wire(&agents, &real_run),
             _ => {
                 if home_missing {
                     no_home()
                 } else if !agents_ok {
-                    Outcome::Failed(
-                        "the fno-agent binary is missing; run `fno doctor update`".into(),
-                    )
+                    Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 } else {
                     agy_wire(&agents, agy_paths(), &home, &real_run)
                 }
@@ -785,6 +932,11 @@ pub fn run() -> i32 {
             failures.push(format!("== {} ==\n{detail}\n", h.label));
         }
         println!("{}", outcome_line(h.label, &outcome));
+        if h.name == "codex" {
+            if let Some(line) = codex_hooks_line(&outcome) {
+                println!("{line}");
+            }
+        }
     }
     if !failures.is_empty() {
         let log = failure_log();

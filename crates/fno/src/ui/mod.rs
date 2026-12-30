@@ -11,6 +11,8 @@ pub(crate) mod band_remap;
 #[cfg(feature = "app")]
 pub mod chrome;
 #[cfg(feature = "app")]
+pub(crate) mod claude_feed;
+#[cfg(feature = "app")]
 pub mod client;
 #[cfg(feature = "app")]
 pub mod clipboard;
@@ -32,6 +34,8 @@ pub mod dispatch_launch;
 pub mod feed_overlay;
 #[cfg(feature = "app")]
 pub mod fno_link;
+#[cfg(feature = "app")]
+pub(crate) mod harness_plugins;
 #[cfg(feature = "app")]
 pub mod keybindings_file;
 #[cfg(feature = "app")]
@@ -74,6 +78,8 @@ pub mod provider_picker;
 pub mod ratatui_blit;
 #[cfg(feature = "app")]
 pub mod registry_label;
+#[cfg(feature = "app")]
+pub mod requests_model;
 #[cfg(feature = "app")]
 pub mod sideline_color;
 #[cfg(feature = "app")]

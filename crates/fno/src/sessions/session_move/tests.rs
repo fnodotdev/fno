@@ -22,7 +22,7 @@ fn facts(dirty: bool) -> Facts {
         worktree: "/work/tree".into(),
         branch: "feature/x".into(),
         head: "abc1234".into(),
-        dirty,
+        dirty: Some(dirty),
         transcript: Some(Transcript {
             path: "/store/projects/p/sid-1.jsonl".into(),
             store: "claude".into(),
@@ -32,13 +32,30 @@ fn facts(dirty: bool) -> Facts {
         common_dir: "/repo/.git".into(),
         sidecar: Some("/store/projects/p/sid-1".into()),
         origin_record: None,
+        record: Some(guard::Record {
+            row_json: r#"{"name":"w1","node":"x-1"}"#.into(),
+            manifest_cwd: None,
+            route_settings: None,
+            account: None,
+        }),
     }
 }
+
+/// What the fake target answers about the worktree path.
+const HELD: &str = "/real/tree\n/real/.git\n/real/tree\n/real/.git/worktrees/tree\n/real/.git\nfeature/x\nabc1234\n";
+const PRINTED: &str = r#"{"row":{"name":"w1","harness_session_id":"sid-1"},"manifest_cwd":null}"#;
 
 /// Records every call; answers the list and git reads the move makes.
 struct Fake {
     rows_json: String,
     calls: RefCell<Vec<String>>,
+    nested: Option<Vec<PathBuf>>,
+    held: String,
+    status: String,
+    tracked: String,
+    itemized: String,
+    links: String,
+    inside: String,
 }
 
 impl Fake {
@@ -46,6 +63,13 @@ impl Fake {
         Fake {
             rows_json: rows_json.into(),
             calls: RefCell::new(Vec::new()),
+            nested: Some(Vec::new()),
+            held: "absent\n".into(),
+            status: String::new(),
+            tracked: String::new(),
+            itemized: String::new(),
+            links: String::new(),
+            inside: String::new(),
         }
     }
     fn ssh_calls(&self) -> usize {
@@ -62,18 +86,39 @@ impl Shell for Fake {
         self.calls
             .borrow_mut()
             .push(format!("{program} {}", args.join(" ")));
+        let has = |word: &str| args.iter().any(|a| a == word);
+        let remote = args.last().cloned().unwrap_or_default();
+        let mut code = 0;
         let stdout = match program {
-            "fno" if args.first().map(String::as_str) == Some("agents") => self.rows_json.clone(),
-            "git" if args.iter().any(|a| a == "--show-toplevel") => "/work/tree\n".into(),
+            "fno" if has("--print-row") => PRINTED.into(),
+            "fno" if args.first().map(String::as_str) == Some("agent") => self.rows_json.clone(),
+            "git" if has("--show-toplevel") => "/work/tree\n".into(),
+            "git" if has("--absolute-git-dir") => "/repo/.git/worktrees/tree\n".into(),
+            "git" if has("--git-common-dir") => "/repo/.git\n".into(),
+            "git" if has("cat-file") => {
+                code = 1;
+                String::new()
+            }
+            "ssh" if remote.contains("--git-common-dir") => self.held.clone(),
+            "ssh" if remote.contains("readlink") => self.links.clone(),
+            "ssh" if remote.contains("-print0") => self.inside.clone(),
+            "ssh" if remote.contains("ls-files") => self.tracked.clone(),
+            "ssh" if remote.contains("status --porcelain") => self.status.clone(),
+            "ssh" if remote.contains(" log -n ") => "deadbeef0123\tunpushed fix\n".into(),
+            "rsync" if has("--dry-run") => self.itemized.clone(),
             "git" if args.iter().any(|a| a == "--abbrev-ref") => "feature/x\n".into(),
             "git" if args.iter().any(|a| a == "--porcelain") => " M file\n".into(),
             _ => String::new(),
         };
         Ok(Output {
-            code: 0,
+            code,
             stdout,
             stderr: String::new(),
         })
+    }
+
+    fn nested_repos(&self, _dir: &Path) -> Option<Vec<PathBuf>> {
+        self.nested.clone()
     }
 }
 
@@ -221,13 +266,27 @@ fn dry_run_prints_the_steps_and_runs_no_ssh() {
     assert_eq!(shell.ssh_calls(), 0);
     let plan = build_plan(
         &row("w1", "claude", None),
-        gather_facts(&shell, &row("w1", "claude", None), &locate_ok),
+        gather_facts(&shell, &row("w1", "claude", None), &locate_ok).unwrap(),
         "imac",
         "laptop",
     )
     .unwrap();
     let text = render_dry_run(&plan);
     assert!(text.contains("nothing is moved") && text.contains("4. worktree sync"));
+}
+
+fn a_tree_that_git_did_not_read_refuses_before_any_ssh() {
+    let mut shell = Fake::new(ROWS);
+    shell.nested = None;
+    let worker = row("w1", "claude", None);
+    let facts = gather_facts(&shell, &worker, &locate_ok).unwrap();
+    assert_eq!(
+        build_plan(&worker, facts, "imac", "laptop").unwrap_err(),
+        Refusal::UnreadTree("/work/tree".into())
+    );
+    let opts = parse_args(&args(&["w1", "--to", "imac"])).unwrap();
+    assert_eq!(move_one(&opts, &shell, "laptop", &locate_ok), 2);
+    assert_eq!(shell.ssh_calls(), 0);
 }
 
 fn a_refused_preflight_stops_nothing() {
@@ -283,7 +342,9 @@ fn the_code_step_pushes_to_the_target_common_dir_then_adds_the_worktree() {
 }
 
 fn a_dirty_tree_syncs_with_rsync_and_leaves_its_pointer_and_target_alone() {
-    let cmd = code::sync_cmd(&plan(true, None));
+    let mut shell = Fake::new(ROWS);
+    shell.held = HELD.into();
+    let cmd = code::sync_cmd(&plan(true, None), &shell).unwrap();
     assert_eq!(cmd.program, "rsync");
     assert!(cmd.args.windows(2).any(|w| w == ["--exclude", "/.git"]));
     assert!(cmd.args.windows(2).any(|w| w == ["--exclude", "/target/"]));
@@ -307,10 +368,10 @@ fn the_transcript_copy_carries_the_sidecar_and_makes_the_parent() {
 fn the_cutover_registers_resumes_and_retires_by_name() {
     let p = plan(false, None);
     let rows = cutover::target_row_cmds(&p);
-    let rename = rows.get(1).unwrap().args.last().unwrap().clone();
+    let adopt = rows.last().unwrap().args.last().unwrap().clone();
     assert!(
-        rename.contains("rename cc-sid-1") && rename.contains("'w1'"),
-        "{rename}"
+        rows.len() == 1 && adopt.contains("registry adopt") && adopt.contains("--row"),
+        "{adopt}"
     );
     let claims = cutover::claims_cmds(&p);
     let take = claims.first().unwrap().args.last().unwrap().clone();
@@ -323,7 +384,7 @@ fn the_cutover_registers_resumes_and_retires_by_name() {
     );
     assert_eq!(
         cutover::retire_cmd(&p).args,
-        ["agents", "session", "rm", "w1", "--force"]
+        ["agent", "session", "rm", "w1", "--force"]
     );
 }
 
@@ -378,6 +439,158 @@ fn a_failed_all_names_the_workers_after_the_failure() {
     assert!(all::left_after(&workers, 2).is_empty());
 }
 
+fn target_refusal(shell: &Fake, dirty: bool) -> Option<Refusal> {
+    guard::check_target(shell, &plan(dirty, None)).err()
+}
+
+fn a_target_that_is_a_main_checkout_or_holds_other_work_refuses() {
+    let mut shell = Fake::new(ROWS);
+    assert_eq!(target_refusal(&shell, true), None);
+    shell.held =
+        "/real/tree\n/real/.git\n/real/tree\n/real/.git\n/real/.git\nfeature/x\nabc1234\n".into();
+    assert!(matches!(
+        target_refusal(&shell, true),
+        Some(Refusal::Guard(guard::Blocked::TargetMain { .. }))
+    ));
+    assert!(code::sync_cmd(&plan(true, None), &shell).is_err());
+    shell.held = HELD.replace("/real/.git\nfeature", "/other/.git\nfeature");
+    assert!(matches!(
+        target_refusal(&shell, true),
+        Some(Refusal::Guard(guard::Blocked::TargetForeign { .. }))
+    ));
+    shell.held = HELD.replace("abc1234", "fff0000");
+    let stale = target_refusal(&shell, false).unwrap().to_string();
+    assert!(stale.contains("deadbeef0 unpushed fix"), "{stale}");
+
+    shell.held = HELD.into();
+    shell.status = " M a\0?? b\0".into();
+    shell.tracked = "H a\0H c\0".into();
+    // A second run after a half sync: rsync finds the dirty files identical.
+    assert_eq!(target_refusal(&shell, true), None);
+    shell.itemized = "*deleting b\n>fc...... a\n<f.st...... c\n>f+++++++ new\n".into();
+    let lost = |shell: &Fake, dirty| match target_refusal(shell, dirty) {
+        Some(Refusal::Guard(guard::Blocked::TargetDirty { files, .. })) => files,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(lost(&shell, true), ["a", "b"]);
+    assert_eq!(lost(&shell, false), ["a", "b"]);
+
+    // A file replaced by a link reads as new, and a changed link reads as
+    // nothing at all; both lose what only the target holds.
+    shell.itemized = "cL+++++++ b -> x\n".into();
+    shell.links = "./stray\telsewhere\n".into();
+    assert_eq!(lost(&shell, true), ["b", "stray"]);
+
+    // A nested repository is listed whole, so a link over its file is seen.
+    shell.status = "!! nested/\0".into();
+    shell.inside = "./nested/f\0".into();
+    shell.links.clear();
+    shell.itemized = "cL+++++++ nested/f -> x\n".into();
+    assert_eq!(lost(&shell, true), ["nested/f"]);
+    let asked = shell.calls.borrow();
+    assert!(asked
+        .iter()
+        .any(|c| c.contains("-print0") && c.contains("./nested")));
+    drop(asked);
+
+    // A skip-worktree file reads clean to git status, so it is never clean here.
+    shell.status.clear();
+    shell.links.clear();
+    shell.tracked = "S c\0".into();
+    shell.itemized = "<f.st...... c\n".into();
+    assert_eq!(lost(&shell, true), ["c"]);
+    shell.itemized = String::new();
+    shell.links = "./stray\telsewhere\n".into();
+
+    // Work written after the preflight stops the sync itself.
+    let calls = shell.calls.borrow().len();
+    let err = code::run(&plan(true, None), Step::WorktreeSync, &shell).unwrap_err();
+    assert!(err.to_string().contains("stray"), "{err}");
+    let ran = shell.calls.borrow();
+    assert!(ran
+        .iter()
+        .skip(calls)
+        .all(|c| !c.starts_with("rsync") || c.contains("--dry-run")));
+}
+
+fn a_link_the_source_holds_the_same_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("same", dir.path().join("l")).unwrap();
+    let clean = std::collections::HashSet::new();
+    assert!(guard::lost_links("./l\tsame\n", &clean, dir.path()).is_empty());
+    assert_eq!(guard::lost_links("./l\tchg\n", &clean, dir.path()), ["l"]);
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let mut command = fno_proto::git::git_at(dir);
+    command
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args);
+    let out = crate::process_admission::std_output(&mut command).unwrap();
+    assert!(out.status.success(), "git {args:?}");
+}
+
+fn a_main_checkout_row_moves_only_a_worktree_git_can_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (main, tree) = (root.join("main"), root.join("wt"));
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let target = tree.display().to_string();
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "feature/x-1-thing", &target],
+    );
+    let mut worker = row("w1", "claude", None);
+    worker.cwd = Some(main.display().to_string());
+    let find = |worker: &Row, manifest: Option<&str>, transcript: Option<&Path>| {
+        guard::find_worktree(&RealShell, worker, "sid-1", manifest, transcript)
+    };
+    assert_eq!(find(&worker, None, None), Ok(tree.clone()));
+    worker.node = Some("x-9".into());
+    assert!(matches!(
+        find(&worker, Some(&main.display().to_string()), None),
+        Err(guard::Blocked::NoWorktree { .. })
+    ));
+    assert_eq!(find(&worker, Some(&target), None), Ok(tree.clone()));
+    let transcript = root.join("sid-1.jsonl");
+    let turns = format!(
+        "{{\"cwd\":\"{target}\"}}\n{{\"cwd\":\"{}\"}}\n",
+        main.display()
+    );
+    std::fs::write(&transcript, turns).unwrap();
+    assert_eq!(find(&worker, None, Some(&transcript)), Ok(tree.clone()));
+
+    // A symlinked prefix resolves to the same tree on the far side.
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let script = guard::held_script(
+        &link.join("wt").display().to_string(),
+        &link.join("main/.git").display().to_string(),
+    );
+    let out = RealShell.run("sh", &args(&["-c", &script])).unwrap();
+    assert!(matches!(
+        guard::parse_held(&out.stdout),
+        Some(guard::Held::Tree { want_top, want_common, top, common_dir, git_dir, .. })
+            if top == want_top && common_dir == want_common && git_dir != common_dir
+    ));
+
+    let mut on_main = plan(true, None);
+    on_main.worktree = main.clone();
+    assert_eq!(
+        code::sync_cmd(&on_main, &RealShell).unwrap_err(),
+        guard::Blocked::NotAWorktree(main)
+    );
+}
+
+#[test]
+fn nothing_on_either_machine_is_synced_over() {
+    a_target_that_is_a_main_checkout_or_holds_other_work_refuses();
+    a_main_checkout_row_moves_only_a_worktree_git_can_name();
+    a_link_the_source_holds_the_same_is_not_lost();
+}
+
 #[test]
 fn the_command_line_parses_or_refuses() {
     parse_args_reads_name_host_and_flags();
@@ -397,6 +610,7 @@ fn every_refusal_happens_before_a_step_runs() {
     hosts_that_name_this_machine_or_no_machine_refuse();
     a_codex_row_exits_2_naming_codex_and_runs_no_ssh();
     an_unknown_name_refuses_before_any_ssh();
+    a_tree_that_git_did_not_read_refuses_before_any_ssh();
     a_refused_preflight_stops_nothing();
     the_daemon_probe_tells_gui_born_from_ssh_and_job_born();
     a_path_with_a_space_or_a_quote_is_not_plain();

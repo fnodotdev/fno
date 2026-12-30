@@ -80,10 +80,16 @@ fn starve_rows() {
     let line = &rows[0].line;
     assert!(line.contains("cause=runner_off"), "{line}");
     assert!(line.contains("pr_watch.enabled=false"), "{line}");
-    assert!(
-        line.contains("repair: fno config set pr_watch.enabled true"),
-        "{line}"
-    );
+    // Off macOS there is no scheduler for the switch to start, so the row
+    // names no repair at all rather than a command that runs nothing.
+    if cfg!(target_os = "macos") {
+        assert!(
+            line.contains("repair: fno config set pr_watch.enabled true"),
+            "{line}"
+        );
+    } else {
+        assert!(!line.contains("repair:"), "{line}");
+    }
     assert!(!line.contains("heal="), "{line}");
 
     let dir = temp_dir();
@@ -359,8 +365,8 @@ fn starve_rows() {
 #[test]
 fn journal_rows() {
     let dir = temp_dir();
-    let project = dir.join("events.jsonl");
-    let journal = Journal::new_raw(project.clone(), dir.join("global.jsonl"));
+    let (project, global) = (dir.join("events.jsonl"), dir.join("global.jsonl"));
+    let journal = Journal::new_raw(project.clone(), global.clone());
     emit_tick(
         &journal,
         "active_backlog",
@@ -371,7 +377,11 @@ fn journal_rows() {
         300,
     );
 
-    let text = crate::events::committed_journal_text(&project);
+    assert!(
+        !crate::event_store::store_path(&project).exists(),
+        "no arms readout reads a project journal"
+    );
+    let text = crate::events::committed_journal_text(&global);
     let lines: Vec<Value> = text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -809,7 +819,7 @@ fn explain_rows() {
     assert_eq!(ab.cause.as_deref(), Some("stale_daemon"));
     assert!(ab.stale);
     assert!(ab.line.contains("STALE"), "line: {}", ab.line);
-    assert!(ab.line.contains("fno agent restart"), "line: {}", ab.line);
+    assert!(ab.line.contains("fno restart"), "line: {}", ab.line);
 
     let mut rows = read_arms(&[journal], now);
     explain(
@@ -933,7 +943,7 @@ fn explain_rows() {
     let reap = rows.iter().find(|r| r.arm == "reap").unwrap();
     assert_eq!(reap.producer_evidence, ProducerEvidence::Observed);
     assert_eq!(reap.cause.as_deref(), Some("daemon_down"));
-    assert!(reap.line.contains("STALE"), "line: {}", reap.line);
+    assert!(reap.line.contains("UNKNOWN"), "line: {}", reap.line);
     // A launchd arm names its overdue tick tier, not the daemon:
     // pr_watch_merge is itself stale, so the stamps are tier-wide overdue.
     let kw = rows.iter().find(|r| r.arm == "lead_wake").unwrap();
@@ -1555,7 +1565,7 @@ fn arm_row<'a>(rows: &'a [ArmStatus], name: &str) -> &'a ArmStatus {
 /// The store reduction must fold to the exact verdicts the raw-text fold
 /// produces: same newest, same newest-ok, same tie winner, same starved
 /// mark, same retry set. This is the contract that lets `fno agent
-/// status` answer from the store index instead of parsing seven days of
+/// session status` answer from the store index instead of parsing seven days of
 /// tick rows.
 #[test]
 fn store_reduced_fold_matches_raw_journal_fold() {
@@ -1672,5 +1682,40 @@ fn served_fold_with_foreign_journals_is_refused() {
     assert!(
         arms_from_served(&served, &other, now).is_none(),
         "a fold for another home's journals is refused"
+    );
+}
+
+/// A prune that empties a store hands its rowids out again, so the fold
+/// seeds again instead of reading past its old boundary. Between prunes the
+/// tail read folds fold rows alone.
+#[test]
+fn a_refresh_equals_a_fresh_seed_across_a_prune_and_a_mixed_tail() {
+    let home = crate::paths::AgentsHome::at(temp_dir().join("agents"));
+    let journal_list = journals(&home);
+    let journal = journal_list.first().expect("the home has a journal");
+    let store = crate::event_store::store_path(journal);
+    let tick = |ago: u64, arm: &str| store_tick(&stamp_ago(ago), arm, 1, json!(null), json!(null));
+    append_envelopes(journal, &[tick(30 * 86_400, "old")]);
+    let now = parse_rfc3339_unix(&stamp_ago(0)).unwrap();
+    let (mut state, mut last) = seed_arm_fold(&journal_list, now).expect("a store seeds");
+
+    crate::event_store::import_all(journal).unwrap();
+    let top = crate::event_store::store_max_seq(&store).unwrap();
+    assert_eq!(top, 0, "the pass pruned the only row");
+    append_envelopes(journal, &[tick(90, "reused")]);
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    assert!(state.newest.contains_key("reused") && state.max_ts.contains_key("reused"));
+
+    let noise = json!({"ts": stamp_ago(50), "type": "lead_checkin", "source": "loop",
+                       "data": {"scope": "x-aaaa", "change": "noise"}});
+    append_envelopes(journal, &[noise, tick(40, "tail")]);
+    let tail = crate::event_store::store_tail_rows(&store, top, ARM_ROW_TYPES).unwrap();
+    assert_eq!(tail.len(), 2, "a row of another type is never handed back");
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    let (fresh, _) = seed_arm_fold(&journal_list, now).unwrap();
+    assert!(state.newest.contains_key("tail"));
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        serde_json::to_value(&fresh).unwrap()
     );
 }

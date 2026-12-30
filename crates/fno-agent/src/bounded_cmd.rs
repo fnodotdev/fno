@@ -3,42 +3,135 @@
 
 use crate::pid::Pid;
 
+thread_local! {
+    static PUSH_DEADLINE: std::cell::RefCell<Option<(std::time::Instant, String)>> = const { std::cell::RefCell::new(None) };
+    static PUSH_SLOWEST: std::cell::RefCell<Option<(String, std::time::Duration)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What a step says when the push deadline left it no time to start.
+pub(crate) const NEVER_STARTED: &str = "never started: the push deadline was already gone";
+
+/// One timed step under a push deadline. Dropping it keeps the longest one, so
+/// a run that ran out of time can name what used it.
+pub(crate) struct PushStep {
+    label: String,
+    started: std::time::Instant,
+}
+
+/// Start timing `program args`, or `None` when no push deadline is running.
+pub(crate) fn push_step<'a>(
+    program: &std::ffi::OsStr,
+    args: impl IntoIterator<Item = &'a std::ffi::OsStr>,
+) -> Option<PushStep> {
+    if !push_deadline_active() {
+        return None;
+    }
+    let name = std::path::Path::new(program).file_name().unwrap_or(program);
+    let mut label = name.to_string_lossy().into_owned();
+    for arg in args {
+        label.push(' ');
+        label.push_str(&arg.to_string_lossy());
+    }
+    Some(PushStep {
+        label: label.chars().take(100).collect(),
+        started: std::time::Instant::now(),
+    })
+}
+
+impl Drop for PushStep {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        PUSH_SLOWEST.with(|slowest| {
+            let mut slowest = slowest.borrow_mut();
+            if slowest.as_ref().is_none_or(|(_, longest)| took > *longest) {
+                *slowest = Some((std::mem::take(&mut self.label), took));
+            }
+        });
+    }
+}
+
+/// The longest step since the deadline started, and how long it took.
+pub(crate) fn push_deadline_slowest() -> Option<(String, std::time::Duration)> {
+    PUSH_SLOWEST.with(|slowest| slowest.borrow().clone())
+}
+
+/// The active deadline has no time left to start another step.
+pub(crate) fn push_deadline_spent() -> bool {
+    push_deadline_active()
+        && push_deadline_remaining(std::time::Duration::MAX) <= std::time::Duration::from_millis(1)
+}
+
+pub(crate) fn push_deadline_start(duration: std::time::Duration) {
+    PUSH_SLOWEST.with(|slowest| *slowest.borrow_mut() = None);
+    PUSH_DEADLINE.with(|state| {
+        *state.borrow_mut() = Some((
+            std::time::Instant::now() + duration,
+            "initialization".into(),
+        ))
+    });
+}
+
+pub(crate) fn push_deadline_limit(limit: std::time::Duration, step: &str) -> std::time::Duration {
+    PUSH_DEADLINE.with(|state| {
+        let mut state = state.borrow_mut();
+        match state.as_mut() {
+            Some((deadline, current)) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if !remaining.is_zero() {
+                    *current = step.to_string();
+                }
+                limit.min(remaining)
+            }
+            None => limit,
+        }
+    })
+}
+
+/// The wall-clock time left until the active deadline, with no per-step
+/// ceiling applied, or `None` when no deadline is running (a caller outside
+/// `pr push`'s own CLI entry, e.g. `sandbox/ops.rs`'s direct `guarded_push`,
+/// never starts one). [`push_deadline_limit`] only ever shrinks a step's own
+/// bound toward this figure; a caller that means to let its own bound GROW
+/// with the whole command's `--timeout` reads the raw figure here instead.
+/// Named distinctly from the pre-existing [`push_deadline_remaining`], whose
+/// `Duration -> Duration` shape (a per-call ceiling, never `None`) answers a
+/// different question.
+pub(crate) fn push_deadline_step_remaining(step: &str) -> Option<std::time::Duration> {
+    push_deadline_active().then(|| push_deadline_limit(std::time::Duration::MAX, step))
+}
+
+pub(crate) fn push_deadline_finish() -> (bool, String) {
+    PUSH_DEADLINE.with(|state| match state.borrow_mut().take() {
+        Some((deadline, step)) => (std::time::Instant::now() >= deadline, step),
+        None => (false, "unknown".into()),
+    })
+}
+
+pub(crate) fn push_deadline_expired() -> bool {
+    PUSH_DEADLINE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|(deadline, _)| std::time::Instant::now() >= *deadline)
+    })
+}
+
+pub(crate) fn push_deadline_active() -> bool {
+    PUSH_DEADLINE.with(|state| state.borrow().is_some())
+}
+
+pub(crate) fn push_deadline_remaining(limit: std::time::Duration) -> std::time::Duration {
+    PUSH_DEADLINE.with(|state| {
+        state.borrow().as_ref().map_or(limit, |(deadline, _)| {
+            limit.min(deadline.saturating_duration_since(std::time::Instant::now()))
+        })
+    })
+}
+
 /// The budget for a read that crosses the network: fetch, push, ls-remote, gh.
 pub(crate) const NET_SECS: u64 = 120;
 /// The budget for a probe of local state.
 pub(crate) const LOCAL_SECS: u64 = 30;
-
-/// The most a child's pipe may contribute to memory. Past it the reader
-/// drains to EOF without keeping, so a runaway child can never grow this
-/// process; the overflow is named on stderr once and the truncated output
-/// fails the caller's parse loudly.
-const PIPE_KEEP_BYTES: usize = 64 * 1024 * 1024;
-
-fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
-    let mut kept: Vec<u8> = Vec::new();
-    let Some(mut pipe) = pipe else {
-        return kept;
-    };
-    let mut chunk = [0u8; 65536];
-    let mut named = false;
-    loop {
-        match pipe.read(&mut chunk) {
-            Ok(0) | Err(_) => return kept,
-            Ok(n) => {
-                if kept.len() < PIPE_KEEP_BYTES {
-                    let room = PIPE_KEEP_BYTES - kept.len();
-                    kept.extend_from_slice(&chunk[..n.min(room)]);
-                } else if !named {
-                    named = true;
-                    eprintln!(
-                        "bounded_cmd: {name} passed the {} byte keep cap; output truncated",
-                        PIPE_KEEP_BYTES
-                    );
-                }
-            }
-        }
-    }
-}
 
 /// One subprocess read under a wall-clock budget: `std` has no
 /// `Command::output` timeout, and a git stalled on a wedged filesystem must
@@ -47,13 +140,17 @@ fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
 /// receipt can never be contradicted by a removal finishing in the
 /// background. The group kill matters: a child that forked a grandchild
 /// would otherwise stay alive holding the piped stdout and park the read
-/// past its bound. Spawn and wait failures carry as `Err`, for callers that
-/// must tell "the binary is gone" apart from "it ran and was killed".
+/// past its bound. A pipe still held after the child exits, or a stream past
+/// `fno_proto::capture::KEEP_BYTES`, cuts the output: the read returns an
+/// `Err` that carries the exit status (`fno_proto::capture::status_of`), so a
+/// caller never parses partial stdout under a success status. Spawn and wait
+/// failures carry as `Err`, for callers that must tell "the binary is gone"
+/// apart from "it ran and was killed".
 pub(crate) fn output_with_timeout_result(
     mut cmd: std::process::Command,
     secs: u64,
 ) -> std::io::Result<std::process::Output> {
-    run_bounded(&mut cmd, secs)
+    run_bounded(&mut cmd, secs, std::time::Duration::MAX)
 }
 
 /// The method form for a builder chain: `Command::new(..).args(..)` yields a
@@ -62,30 +159,66 @@ pub(crate) fn output_with_timeout_result(
 /// else changes.
 pub(crate) trait OutputBounded {
     fn output_bounded(&mut self, secs: u64) -> std::io::Result<std::process::Output>;
+    /// Same bound for a child that reads `input` on its stdin.
+    fn output_bounded_from(
+        &mut self,
+        input: std::fs::File,
+        secs: u64,
+    ) -> std::io::Result<std::process::Output>;
     /// Same bound with no gh-budget consult. Only the quota-lock probe needs it.
     fn output_bounded_unadmitted(&mut self, secs: u64) -> std::io::Result<std::process::Output>;
+    /// Same bound, but the pipes get only `after_exit` once the child exits:
+    /// for a child that starts something meant to outlive it.
+    fn output_bounded_after(
+        &mut self,
+        secs: u64,
+        after_exit: std::time::Duration,
+    ) -> std::io::Result<std::process::Output>;
 }
 
 impl OutputBounded for std::process::Command {
     fn output_bounded(&mut self, secs: u64) -> std::io::Result<std::process::Output> {
-        run_bounded(self, secs)
+        run_bounded(self, secs, std::time::Duration::MAX)
+    }
+
+    fn output_bounded_from(
+        &mut self,
+        input: std::fs::File,
+        secs: u64,
+    ) -> std::io::Result<std::process::Output> {
+        run_unadmitted(self, input.into(), None, secs, std::time::Duration::MAX)
     }
 
     fn output_bounded_unadmitted(&mut self, secs: u64) -> std::io::Result<std::process::Output> {
-        run_unadmitted(self, secs)
+        run_unadmitted(
+            self,
+            std::process::Stdio::null(),
+            None,
+            secs,
+            std::time::Duration::MAX,
+        )
+    }
+
+    fn output_bounded_after(
+        &mut self,
+        secs: u64,
+        after_exit: std::time::Duration,
+    ) -> std::io::Result<std::process::Output> {
+        run_bounded(self, secs, after_exit)
     }
 }
 
 fn run_bounded(
     cmd: &mut std::process::Command,
     secs: u64,
+    after_exit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
     // The fleet budget admits before the spawn: a gh Command refused here
     // leaves no child, and the caller reads the ledger line as exit 75.
     if let Some(line) = crate::gh_budget::admit_command(cmd) {
         return Ok(crate::gh_budget::refused_output(line));
     }
-    run_unadmitted(cmd, secs)
+    run_unadmitted(cmd, std::process::Stdio::null(), None, secs, after_exit)
 }
 
 /// The bounded read with no admission consult: for the one probe that runs
@@ -93,53 +226,50 @@ fn run_bounded(
 /// diagnoses a held budget.
 fn run_unadmitted(
     cmd: &mut std::process::Command,
+    stdin: std::process::Stdio,
+    input: Option<Vec<u8>>,
     secs: u64,
+    after_exit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
     use std::os::unix::process::CommandExt;
-    let mut child = cmd
+    // The step a push deadline names: the subcommand, or the program when the
+    // first argument is a flag (`curl -K -`, `git -C <dir>`).
+    let step = cmd
+        .get_args()
+        .next()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|first| !first.starts_with('-'))
+        .unwrap_or_else(|| {
+            std::path::Path::new(cmd.get_program())
+                .file_name()
+                .unwrap_or(cmd.get_program())
+                .to_string_lossy()
+                .into_owned()
+        });
+    let limit = push_deadline_limit(std::time::Duration::from_secs(secs), &step);
+    if limit.is_zero() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            NEVER_STARTED,
+        ));
+    }
+    let _step = push_step(cmd.get_program(), cmd.get_args());
+    let limits = fno_proto::capture::Limits {
+        after_exit,
+        ..fno_proto::capture::Limits::until(std::time::Instant::now() + limit)
+    };
+    let child = cmd
         .process_group(0)
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let out = keep_capped(stdout, "stdout");
-        let err = keep_capped(stderr, "stderr");
-        (out, err)
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let mut pause = std::time::Duration::from_millis(1);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(pause);
-                pause = next_pause(pause);
-            }
-            Ok(None) => {
-                // The child is its own group leader (process_group(0)), so
-                // this reaches the grandchildren a forking child left behind.
-                Pid::kill_child_group(&child);
-                break child.wait()?;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let (stdout, stderr) = reader
-        .join()
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "output reader panicked"))?;
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
+    crate::runtime::arm_pass::note_launch();
+    // The child leads its own group (process_group(0)), so the deadline kill
+    // reaches the grandchildren a forking child left behind.
+    fno_proto::capture::capture(child, input, limits, Pid::kill_child_group)?.into_result()
 }
 
-/// The Option form: every failure - a missing binary, a wait error, a
-/// panicked reader - reads the same `None`, which the existing callers
-/// already treat as "no receipt".
 /// The load-scaled wall budget for one subprocess read: `floor_s` on an
 /// idle machine, doubling per 2 jobs per core of load, capped at `cap_s`.
 /// A fork-starved machine needs minutes of wall clock for the same
@@ -167,12 +297,9 @@ pub(crate) fn load_scaled_budget_for_s(
     }
 }
 
-/// The wait between exit polls: 1 ms doubling to 50 ms. A fixed 50 ms
-/// added up to 50 ms to every short child, and a hook front starts several.
-fn next_pause(pause: std::time::Duration) -> std::time::Duration {
-    (pause * 2).min(std::time::Duration::from_millis(50))
-}
-
+/// The Option form: every failure - a missing binary, a wait error, a
+/// panicked reader - reads the same `None`, which the existing callers
+/// already treat as "no receipt".
 pub(crate) fn output_with_timeout(
     cmd: std::process::Command,
     secs: u64,
@@ -192,52 +319,16 @@ pub(crate) fn output_with_timeout_stdin(
     secs: u64,
     input: &str,
 ) -> std::io::Result<std::process::Output> {
-    use std::io::Write as _;
-    use std::os::unix::process::CommandExt;
     // Same admission as output_with_timeout_result: one transport, one
     // consult, whichever stdin shape the caller needs.
     if let Some(line) = crate::gh_budget::admit_command(&cmd) {
         return Ok(crate::gh_budget::refused_output(line));
     }
-    let mut child = cmd
-        .process_group(0)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    if let Some(mut pin) = child.stdin.take() {
-        let _ = pin.write_all(input.as_bytes());
-        let _ = pin.flush();
-    }
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let out = keep_capped(stdout, "stdout");
-        let err = keep_capped(stderr, "stderr");
-        (out, err)
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let mut pause = std::time::Duration::from_millis(1);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(pause);
-                pause = next_pause(pause);
-            }
-            Ok(None) => {
-                Pid::kill_child_group(&child);
-                break child.wait()?;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let (stdout, stderr) = reader
-        .join()
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "output reader panicked"))?;
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
+    run_unadmitted(
+        &mut cmd,
+        std::process::Stdio::piped(),
+        Some(input.as_bytes().to_vec()),
+        secs,
+        std::time::Duration::MAX,
+    )
 }

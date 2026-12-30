@@ -508,7 +508,7 @@ fn idiom_targets(cmd: &str) -> Vec<String> {
 fn is_protected_state_path(t: &str) -> bool {
     static PROTECTED: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)$|/spaces/.*target-state\.md$",
+            r"\.fno/((db/)?graph\.json|target-state\.md|(db/)?graph\.db(-wal|-shm)?)$|/spaces/.*target-state\.md$",
         )
         .expect("fixed pattern")
     });
@@ -537,12 +537,12 @@ fn graph_edit_write(p: &Payload, cwd: &Path) -> Sec {
     if under_test_dir(fp) {
         return Sec::Allow;
     }
-    if fp.ends_with(".fno/graph.json") {
+    if fp.ends_with(".fno/graph.json") || fp.ends_with(".fno/db/graph.json") {
         return Sec::Block(GRAPH_REASON.to_string());
     }
     // The tail also names the -wal and -shm siblings; backups/ snapshots never
     // carry the `.fno/graph.db` substring and stay editable.
-    if fp.contains(".fno/graph.db") {
+    if fp.contains(".fno/graph.db") || fp.contains(".fno/db/graph.db") {
         return Sec::Block(DB_REASON.to_string());
     }
     // The manifest moved into the repo's space; both shapes are refused, and
@@ -586,8 +586,8 @@ fn graph_edit_write(p: &Payload, cwd: &Path) -> Sec {
 fn bash_targets_protected(cmd: &str) -> bool {
     bash_writes(
         cmd,
-        r"[^[:space:];|&<>]*\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)|[^[:space:];|&<>]*/spaces/[^[:space:];|&<>]*target-state\.md",
-        r"\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)|/spaces/[^;|&]*target-state\.md",
+        r"[^[:space:];|&<>]*\.fno/((db/)?graph\.json|target-state\.md|(db/)?graph\.db(-wal|-shm)?)|[^[:space:];|&<>]*/spaces/[^[:space:];|&<>]*target-state\.md",
+        r"\.fno/((db/)?graph\.json|target-state\.md|(db/)?graph\.db(-wal|-shm)?)|/spaces/[^;|&]*target-state\.md",
     )
 }
 
@@ -1584,8 +1584,10 @@ fn generated_section(p: &Payload, _cwd: &Path) -> Sec {
     // operator families, code interpreters arm the write-call idioms. The
     // memo clears per call, so no root outlives the payload it served.
     TOPLEVEL_MEMO.with(|memo| memo.borrow_mut().clear());
-    for (content, shell) in invoked_script_contents(&p.command, &p.cwd) {
-        content_targets_into(&content, shell, &mut targets);
+    if p.tool != "apply_patch" {
+        for (content, shell) in invoked_script_contents(&p.command, &p.cwd) {
+            content_targets_into(&content, shell, &mut targets);
+        }
     }
     targets.sort_unstable();
     targets.dedup();
@@ -1711,7 +1713,7 @@ fn generated_target(
 fn installed_copy_reason(abs_str: &str) -> Option<String> {
     let plugin_msg = |inner: String| {
         format!(
-            "{abs_str} is the installed plugin copy. `fno doctor update` restages it from the footnote source checkout and discards this edit. Edit {inner} in a feature worktree of the source checkout, then run `fno doctor update`."
+            "{abs_str} is the installed plugin copy. `fno update` restages it from the footnote source checkout and discards this edit. Edit {inner} in a feature worktree of the source checkout, then run `fno update`."
         )
     };
     for prefix in ["/plugin-stage/fno/", "/plugin-stage/fno-pack/"] {
@@ -1772,7 +1774,7 @@ fn manifest_row_reason(
             }
             if let Some(workflow) = ci_regen_workflow(regen) {
                 message.push_str(&format!(
-                    " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow rebuilds that head and commits this file to the PR branch."
+                    " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow fails and prints a command to apply a patch. Run it, then commit and push."
                 ));
             }
             if script_regen_runs_fno(root, regen) {
@@ -1786,15 +1788,14 @@ fn manifest_row_reason(
     None
 }
 
-/// The CI workflow that regenerates a compiled-binary row on the PR branch, so
-/// a worker barred from cargo still lands the page. docs-regen.yml owns the
-/// doc rows, wire-regen.yml the TypeScript bindings.
+/// The CI workflow that regenerates a compiled-binary row for a PR. docs-regen
+/// and wire-regen supply patches for their generated files.
 fn ci_regen_workflow(regen: &str) -> Option<&'static str> {
     const DOCS: [&str; 4] = [
         "HELP_ROUTING_BLESS",
         "harness-matrix --write",
         "loops table",
-        "fno config schema",
+        "fno doctor schema",
     ];
     if DOCS.iter().any(|needle| regen.contains(needle)) {
         Some("docs-regen")

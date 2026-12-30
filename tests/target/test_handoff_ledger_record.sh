@@ -14,6 +14,8 @@
 # committed and finalized against the archived parent manifest.
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -105,6 +107,7 @@ FNO_CLAIMS_ROOT="$HOME_DIR" "$SEED_BIN" claim acquire "node:${NODE_ID}" \
 cat > "${BIN_DIR}/fno" <<ABIEOF
 #!/usr/bin/env bash
 [ "\${1:-}" = agent ] && set -- agents "\${@:2}"
+[ "\${1:-}" = mail ] && set -- agents "\$@"
 # The nested agents spellings answer like the flat commands they forward to.
 case "\${1:-} \${2:-}" in
   "agents session"|"agents registry"|"agents internal"|"agents fleet"|"agents audit") set -- agents "\${@:3}" ;;
@@ -120,6 +123,7 @@ case "\$1 \$2" in
       printf '{"holder":"target-session:${SID}","state":"live"}\n'
     fi ;;
   "claim acquire"|"claim release"|"claim refresh") exit 0 ;;
+  "config get") echo True ;;
   "agents spawn")
     printf '{"name":"${CHILD_NAME}","short_id":"abc123","session_id":"${CHILD_SID}","harness":"claude","status":"live","bound":true,"readiness":"ready","model":"opus"}\n' ;;
   "agents truth")

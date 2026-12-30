@@ -17,6 +17,100 @@ pub struct SpawnResult {
     pub worker_name: String,
     pub timed_out: bool,
     pub lane_note: String,
+    /// Set when the spawn gate refused the seat's provider quota.
+    pub refusal: Option<SeatRefusal>,
+}
+
+/// A spawn-gate refusal that names an exhausted quota window
+/// (`provider_meter_low` or `provider_quota_lock`, exit 78). The gate is
+/// right, so the runner launches nothing more on the seat until `resets_at`.
+#[derive(Debug, PartialEq)]
+pub struct SeatRefusal {
+    pub reason: String,
+    pub resets_at: Option<f64>,
+}
+
+/// How long a refusal that names no reset time holds its seat.
+const UNKNOWN_RESET_HOLD_SECS: f64 = 900.0;
+
+/// The gate's quota refusal from a failed spawn's output, None for any other
+/// failure. The gate prints its verdict line on stderr, so the runner reads
+/// it through the gate's own parser.
+fn seat_refusal(code: i32, stderr: &str, stdout: &str) -> Option<SeatRefusal> {
+    if code != crate::spawn::spawn_gate::EXIT_PROVIDER_CAP {
+        return None;
+    }
+    let verdict = [stderr, stdout]
+        .into_iter()
+        .find_map(crate::spawn::spawn_gate::parse_verdict_line)?;
+    matches!(
+        verdict.reason.as_str(),
+        "provider_meter_low" | "provider_quota_lock"
+    )
+    .then(|| SeatRefusal {
+        resets_at: verdict.figure_f64("resets_at"),
+        reason: verdict.reason,
+    })
+}
+
+/// The seat a refusal holds: harness, route and account, so a refused zai
+/// lane does not stop a claude lane that bills elsewhere.
+fn seat_key(lane: Option<&LaneRow>, harness: Option<&str>) -> String {
+    let h = harness.unwrap_or("default");
+    match lane {
+        Some(l) => format!("{h}/{}/{}", l.route, l.account),
+        None => h.to_string(),
+    }
+}
+
+fn epoch_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Seat holds persist beside the eval history so a following run honours
+/// them. Reads and writes serialise on one lock.
+fn holds_path() -> std::path::PathBuf {
+    super::history_path().with_file_name("evals-seat-holds.json")
+}
+
+static HOLDS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn load_holds(path: &std::path::Path) -> std::collections::BTreeMap<String, f64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// The reset time while the seat is held, else None.
+fn seat_held_until(path: &std::path::Path, seat: &str, now: f64) -> Option<f64> {
+    let _guard = HOLDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_holds(path)
+        .get(seat)
+        .copied()
+        .filter(|until| *until > now)
+}
+
+/// Hold the seat until its reset, dropping expired holds. Best effort: a
+/// failed write still leaves the in-run attempt stopped.
+fn hold_seat(path: &std::path::Path, seat: &str, refusal: &SeatRefusal, now: f64) -> f64 {
+    let until = refusal
+        .resets_at
+        .filter(|t| *t > now)
+        .unwrap_or(now + UNKNOWN_RESET_HOLD_SECS);
+    let _guard = HOLDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut holds = load_holds(path);
+    holds.retain(|_, t| *t > now);
+    holds.insert(seat.to_string(), until);
+    if let Ok(text) = serde_json::to_string(&holds) {
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("evals: seat hold not saved to {}: {e}", path.display());
+        }
+    }
+    until
 }
 
 /// One attempt's outcome and its history-row evidence.
@@ -81,6 +175,43 @@ pub(crate) fn run_slot_path() -> std::path::PathBuf {
         .map(|p| p.join("evals-gate"))
         .unwrap_or_else(|| history.clone())
         .join("run.lock")
+}
+
+/// The two lines a run prints about the slot. The gate reads them back from
+/// the run's log with [`slot_wait`].
+pub(crate) const SLOT_QUEUED: &str = "machine evals slot held by pid";
+const SLOT_TAKEN: &str = "machine evals slot acquired";
+
+pub(crate) fn slot_taken_line(at: i64) -> String {
+    format!("{SLOT_TAKEN} at {at}")
+}
+
+/// How a run stands with the machine slot.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SlotWait {
+    /// The slot was free, so the run had it from its launch.
+    Never,
+    Queued,
+    /// Queued first, then had the slot from this epoch second.
+    Taken(i64),
+}
+
+/// Read a run's own log. A take line with no time is an older runner's, and
+/// then the launch stands in for the take.
+pub(crate) fn slot_wait(log: &std::path::Path) -> SlotWait {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let mut wait = SlotWait::Never;
+    for line in text.lines() {
+        if line.starts_with(SLOT_QUEUED) {
+            wait = SlotWait::Queued;
+        } else if let Some(at) = line.strip_prefix(SLOT_TAKEN) {
+            wait = at
+                .trim_start_matches(" at ")
+                .parse()
+                .map_or(SlotWait::Never, SlotWait::Taken);
+        }
+    }
+    wait
 }
 
 fn slot_holder_pid(path: &std::path::Path) -> Option<u32> {
@@ -153,10 +284,10 @@ impl RunSlot {
         let holder = slot_holder_pid(path)
             .map(|p| p.to_string())
             .unwrap_or_else(|| "unknown".into());
-        eprintln!("machine evals slot held by pid {holder}; queuing");
+        eprintln!("{SLOT_QUEUED} {holder}; queuing");
         loop {
             if let Some(slot) = RunSlot::try_acquire(path) {
-                eprintln!("machine evals slot acquired");
+                eprintln!("{}", slot_taken_line(chrono::Utc::now().timestamp()));
                 return slot;
             }
             // Held, or the lockfile swapped: wait on a blocking lock of the
@@ -198,9 +329,8 @@ fn same_inode(file: &std::fs::File, path: &std::path::Path) -> bool {
 /// The run's checkout ref resolved to a sha; a missing ref grades as a
 /// failure, never a crash.
 fn git_rev(repo_root: &std::path::Path, ref_name: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(repo_root)
         .args(["rev-parse", ref_name])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if out.status.success() {
@@ -258,11 +388,10 @@ fn make_disposable_worktree(
         .unwrap_or(0);
     let name = format!("{tag}-{pid}-{millis}");
     let path = base.join(name);
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(repo_root)
         .args(["worktree", "add", "--detach"])
         .arg(&path)
         .arg(ref_name)
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -300,12 +429,8 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let _git_step = git_step_lock();
     // A run started from a git hook inherits these, and they would turn this
     // `git add` and commit on the real repo.
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_only_at(dir)
         .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .current_dir(dir)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -376,10 +501,9 @@ pub(super) fn extract_ref(
 ) -> Result<(), String> {
     let _git_step = git_step_lock();
     use std::process::{Command, Stdio};
-    let mut archive = Command::new("git")
+    let mut archive = fno_proto::git::git_in(repo_root)
         .args(["archive", "--format=tar", ref_name])
         .args(paths)
-        .current_dir(repo_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -452,17 +576,82 @@ pub(crate) fn make_sealed_tree(
     tag: &str,
     base: &std::path::Path,
 ) -> Result<(std::path::PathBuf, String), String> {
+    let key = format!(
+        "{}|{ref_name}|{overlay_ref:?}|{rules_ref:?}",
+        repo_root.display()
+    );
+    let template = sealed_template(repo_root, ref_name, overlay_ref, rules_ref, base, &key)
+        .map_err(|e| e.to_string())?;
+    let path = new_sealed_path(base, tag);
+    if let Err(e) = clone_tree(&template.0, &path) {
+        let _ = std::fs::remove_dir_all(&path);
+        return Err(e.to_string());
+    }
+    Ok((path, template.1))
+}
+
+fn new_sealed_path(base: &std::path::Path, tag: &str) -> std::path::PathBuf {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = base.join(format!("{tag}-{}-{millis}", std::process::id()));
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    let built = fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &path);
-    if built.is_err() {
-        let _ = std::fs::remove_dir_all(&path);
+    base.join(format!("{tag}-{}-{millis}", std::process::id()))
+}
+
+/// The pristine tree each trial clones: built once per run for a key, never
+/// handed to a worker. Every trial used to re-extract the whole repo and
+/// `git add` it again, which is where the golden gate's disk writes went.
+static SEALED_TEMPLATES: std::sync::Mutex<Vec<(String, std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn sealed_template(
+    repo_root: &std::path::Path,
+    ref_name: &str,
+    overlay_ref: Option<&str>,
+    rules_ref: Option<&str>,
+    base: &std::path::Path,
+    key: &str,
+) -> std::io::Result<(std::path::PathBuf, String)> {
+    let mut templates = SEALED_TEMPLATES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, dir, head)) = templates
+        .iter()
+        .find(|(k, dir, _)| k == key && dir.starts_with(base) && dir.is_dir())
+    {
+        return Ok((dir.clone(), head.clone()));
     }
-    built.map(|head| (path, head))
+    let dir = new_sealed_path(base, "template");
+    std::fs::create_dir_all(&dir)?;
+    match fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &dir) {
+        Ok(head) => {
+            templates.retain(|(k, _, _)| k != key);
+            templates.push((key.to_string(), dir.clone(), head.clone()));
+            Ok((dir, head))
+        }
+        Err(e) => {
+            drop(std::fs::remove_dir_all(&dir));
+            Err(std::io::Error::other(e))
+        }
+    }
+}
+
+/// Copy `from` to the new directory `to`. APFS and reflink filesystems clone
+/// the blocks, so a trial's tree costs no data writes.
+fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let mut cp = std::process::Command::new("cp");
+    if cfg!(target_os = "macos") {
+        cp.arg("-cR");
+    } else {
+        cp.args(["-R", "--reflink=auto"]);
+    }
+    cp.arg(from).arg(to);
+    let out = cp.output_bounded(LOCAL_SECS)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
 }
 
 fn fill_sealed_tree(
@@ -494,6 +683,10 @@ fn fill_sealed_tree(
         ("core.excludesFile", "/dev/null"),
         ("core.attributesFile", "/dev/null"),
         ("commit.gpgsign", "false"),
+        // Git repacks a big first commit in the background and drops the loose
+        // object dirs while `clone_tree` still copies them.
+        ("gc.auto", "0"),
+        ("maintenance.auto", "false"),
     ] {
         git_in(dir, &["config", key, value])?;
     }
@@ -523,24 +716,90 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
     git_in(dir, &["rev-parse", "HEAD"])
 }
 
+/// `git worktree add --detach`. A cut after exit 0 is an added worktree, so
+/// the caller never prunes and re-adds it.
+fn worktree_added(repo_root: &std::path::Path, dir: &std::path::Path, sha: &str) -> bool {
+    let added = fno_proto::git::git_in(repo_root)
+        .args(["worktree", "add", "--detach"])
+        .arg(dir)
+        .arg(sha)
+        .output_bounded(LOCAL_SECS);
+    fno_proto::capture::status_of(added).is_ok_and(|status| status.success())
+}
+
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
     let _git_step = git_step_lock();
-    let _ = std::process::Command::new("git")
+    fno_proto::git::git_in(repo_root)
         .args(["worktree", "remove", "--force"])
         .arg(path)
-        .current_dir(repo_root)
-        .output_bounded(LOCAL_SECS);
-    let _ = std::process::Command::new("git")
+        .output_bounded(LOCAL_SECS)
+        .ok();
+    fno_proto::git::git_in(repo_root)
         .args(["worktree", "prune"])
-        .current_dir(repo_root)
-        .output_bounded(LOCAL_SECS);
+        .output_bounded(LOCAL_SECS)
+        .ok();
+}
+
+/// Where archived attempt transcripts live, beside the sandbox config root.
+fn archived_transcripts_root() -> Option<std::path::PathBuf> {
+    let config = crate::spawn_seam::evals_claude_config_dir()?;
+    Some(config.parent()?.join("transcripts"))
 }
 
 /// Every trial worktree is a fresh cwd, so claude keeps one projects dir
-/// per trial and they pile up in its session list; the history row is the
-/// record. Best-effort: the cleanup never masks the run's verdict.
-fn forget_trial_transcript(workdir: &std::path::Path, is_claude: bool) {
-    std::fs::remove_dir_all(trial_transcript_dir(workdir, is_claude)).ok();
+/// per trial and they pile up in its session list. The attempt's transcript
+/// moves to `<root>/<run_id>/<attempt_id>.jsonl` so any attempt is one
+/// `/resume` away, and the projects dir is removed whether or not the move
+/// landed. Returns the archived path and the worker's session id.
+/// Best-effort: the move never masks the run's verdict.
+fn archive_trial_transcript(
+    workdir: &std::path::Path,
+    is_claude: bool,
+    run_id: &str,
+    attempt_id: &str,
+) -> Option<(std::path::PathBuf, String)> {
+    let dir = trial_transcript_dir(workdir, is_claude);
+    let newest = std::fs::read_dir(&dir).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .max()
+            .map(|(_, p)| p)
+    });
+    let archived = newest.and_then(|src| {
+        let session = src.file_stem()?.to_string_lossy().into_owned();
+        let dest_dir = archived_transcripts_root()?.join(run_id);
+        std::fs::create_dir_all(&dest_dir).ok()?;
+        let dest = dest_dir.join(format!("{attempt_id}.jsonl"));
+        let moved = std::fs::rename(&src, &dest).is_ok()
+            || (std::fs::copy(&src, &dest).is_ok() && std::fs::remove_file(&src).is_ok());
+        moved.then_some((dest, session))
+    });
+    std::fs::remove_dir_all(&dir).ok();
+    archived
+}
+
+/// Drop archived run dirs past their age.
+fn prune_archived_transcripts(max_age_days: u64) {
+    let Some(root) = archived_transcripts_root() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let max_age = std::time::Duration::from_secs(max_age_days * 86_400);
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The projects dir a trial's transcript lands in: the sandbox root for a
@@ -555,7 +814,7 @@ fn trial_transcript_dir(workdir: &std::path::Path, is_claude: bool) -> std::path
     crate::claude_drive::claude_projects_dir().join(crate::claude_ask::claude_cwd_slug(workdir))
 }
 
-/// A failed trial keeps its transcript, the only record of why it failed.
+/// An attempt keeps its archived transcript this long, pass or fail.
 const KEPT_TRANSCRIPT_DAYS: u64 = 14;
 
 /// Drop kept trial transcripts past their age. The evals base slug prefixes a
@@ -584,6 +843,7 @@ fn prune_kept_transcripts(projects: &std::path::Path, base_slug: &str, max_age_d
 /// roots: the ambient one every harness writes, and the sandbox one the
 /// claude pin writes.
 pub fn sweep_orphans(repo_root: &std::path::Path) -> usize {
+    prune_archived_transcripts(KEPT_TRANSCRIPT_DAYS);
     let base_slug = crate::claude_ask::claude_cwd_slug(&evals_worktree_base());
     for projects in crate::claude_drive::claude_projects_dirs() {
         prune_kept_transcripts(&projects, &base_slug, KEPT_TRANSCRIPT_DAYS);
@@ -621,9 +881,8 @@ fn sweep_sealed_trees(base: &std::path::Path) -> usize {
 }
 
 fn sweep_worktrees(repo_root: &std::path::Path) -> usize {
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return 0;
@@ -700,16 +959,35 @@ fn read_fence(tree: &std::path::Path, home: &std::path::Path) -> serde_json::Val
 /// drops the spawn's state grants. Git and ripgrep would fail on the user's
 /// config files, which the fence denies, so git reads only the tree's own and
 /// ripgrep reads none.
-const SEALED_WORKER_ENV: [(&str, &str); 5] = [
+///
+/// The sealed tree is a fresh repo on its default branch, which the write hook
+/// takes for a shared checkout, and it blocks the worker's answer file. The
+/// spawn pins this policy only for some caller folders, so the run pins it.
+const SEALED_WORKER_ENV: [(&str, &str); 6] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     (crate::spawn_seam::EVALS_SEALED_ENV, "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("RIPGREP_CONFIG_PATH", ""),
+    ("FNO_WORKTREE_POLICY", "never"),
 ];
 
 /// The env var that names the spaces root, pinned per worker spawn.
 const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
+
+/// Set beside the pins on every eval worker and grader shell, sealed or not,
+/// so a process they start can tell it was launched from an eval.
+pub(crate) const EVAL_WORKER_MARKER: &str = "FNO_EVAL_WORKER";
+
+/// Every env key an eval worker is pinned to its sandbox by. A process that
+/// outlives the worker (the daemon it lazy-starts) must not carry any of them.
+pub(crate) fn pinned_env_keys() -> impl Iterator<Item = &'static str> {
+    SEALED_WORKER_ENV.iter().map(|(key, _)| *key).chain([
+        EVAL_WORKER_MARKER,
+        SPACES_PIN_ENV,
+        "CLAUDE_CONFIG_DIR",
+    ])
+}
 
 /// The worker's cwd is a throwaway tree, and any fno call it makes would mint
 /// a space for that path under the real spaces root. A grader's shell runs in
@@ -719,6 +997,7 @@ const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
 pub(super) fn pin_spaces_root(cmd: &mut std::process::Command) -> Option<tempfile::TempDir> {
     let dir = tempfile::tempdir().ok()?;
     cmd.env(SPACES_PIN_ENV, dir.path());
+    cmd.env(EVAL_WORKER_MARKER, "1");
     Some(dir)
 }
 
@@ -743,7 +1022,7 @@ fn spawn_argv(
     prompt: &str,
     harness_flags: &[String],
 ) -> Vec<String> {
-    let mut argv: Vec<String> = ["agents", "spawn"].iter().map(|s| s.to_string()).collect();
+    let mut argv: Vec<String> = ["agent", "spawn"].iter().map(|s| s.to_string()).collect();
     argv.push("--name".into());
     argv.push(name.into());
     argv.push("--once".into());
@@ -819,13 +1098,14 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 /// unknown.
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let _git_step = git_step_lock();
+    let checkout = fno_proto::git::Tree::at(workdir);
     let git = |args: &[&str], index: Option<&std::path::Path>| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args).current_dir(workdir);
-        if let Some(i) = index {
-            cmd.env("GIT_INDEX_FILE", i);
-        }
-        cmd.output_bounded(LOCAL_SECS)
+        let mut cmd = match index {
+            Some(index) => checkout.git_on_index(index),
+            None => checkout.git(),
+        };
+        cmd.args(args)
+            .output_bounded(LOCAL_SECS)
             .ok()
             .filter(|o| o.status.success())
     };
@@ -834,7 +1114,11 @@ fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let scratch = tempfile::tempdir().ok()?;
     let index = scratch.path().join("index");
     std::fs::copy(real, &index).ok()?;
-    git(&["add", "-A"], Some(&index))?;
+    let nested = checkout.nested_repos(Some(&index))?;
+    let own = fno_proto::git::own_tree(&nested)?;
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(own.iter().map(String::as_str));
+    git(&add, Some(&index))?;
     let tree = git(&["write-tree"], Some(&index))?;
     Some(String::from_utf8_lossy(&tree.stdout).trim().to_string())
 }
@@ -893,6 +1177,7 @@ fn default_spawn(
             worker_name: name,
             timed_out: false,
             lane_note: String::new(),
+            refusal: None,
         };
     }
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
@@ -925,6 +1210,7 @@ fn default_spawn(
                 worker_name: name,
                 timed_out: false,
                 lane_note: String::new(),
+                refusal: None,
             };
         }
         Err(e) => {
@@ -934,6 +1220,7 @@ fn default_spawn(
                 worker_name: name,
                 timed_out: false,
                 lane_note: String::new(),
+                refusal: None,
             };
         }
         Ok(child) => child,
@@ -958,6 +1245,7 @@ fn default_spawn(
                     worker_name: name,
                     timed_out: false,
                     lane_note: String::new(),
+                    refusal: None,
                 };
             }
             Ok(Some(status)) => {
@@ -971,8 +1259,10 @@ fn default_spawn(
                         worker_name: name,
                         timed_out: false,
                         lane_note: String::new(),
+                        refusal: None,
                     };
                 }
+                let refusal = seat_refusal(code, &err_text, &out_text);
                 let tail = if err_text.trim().is_empty() {
                     out_text
                 } else {
@@ -985,6 +1275,7 @@ fn default_spawn(
                     worker_name: name,
                     timed_out: spawn_exit_timed_out(code, &last),
                     lane_note: String::new(),
+                    refusal,
                 };
             }
             Ok(None) => {
@@ -997,6 +1288,7 @@ fn default_spawn(
                         worker_name: name,
                         timed_out: true,
                         lane_note: String::new(),
+                        refusal: None,
                     };
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1166,7 +1458,7 @@ fn seat_harness<'a>(
 /// the `tests` kind. Only cargo parks at the fleet tests-hold, so only
 /// these grades gate on it; a grep or file-exists grade stays honest
 /// during a stop.
-fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
+pub(crate) fn grades_through_cargo(task: &super::bank::TaskSpec) -> bool {
     task.grade.iter().any(|c| {
         c.kind == "tests"
             || (c.kind == "exit" && c.command.as_deref().is_some_and(|s| s.contains("cargo")))
@@ -1225,32 +1517,16 @@ fn prepare_fixture_tree(
     }
     if !prepared {
         let _git_step = git_step_lock();
-        prepared = std::process::Command::new("git")
-            .args(["worktree", "add", "--detach"])
-            .arg(dir)
-            .arg(sha)
-            .current_dir(repo_root)
-            .output_bounded(LOCAL_SECS)
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        prepared = worktree_added(repo_root, dir, sha);
         if !prepared {
             // Stale registration or junk left at the path: prune and clear,
             // then one retry before giving up to the disposable tree.
-            let _ = std::process::Command::new("git")
+            fno_proto::git::git_in(repo_root)
                 .args(["worktree", "prune"])
-                .current_dir(repo_root)
                 .output_bounded(LOCAL_SECS)
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+                .ok();
             drop(std::fs::remove_dir_all(dir));
-            prepared = std::process::Command::new("git")
-                .args(["worktree", "add", "--detach"])
-                .arg(dir)
-                .arg(sha)
-                .current_dir(repo_root)
-                .output_bounded(LOCAL_SECS)
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            prepared = worktree_added(repo_root, dir, sha);
         }
     }
     if !prepared {
@@ -1302,8 +1578,9 @@ fn prune_stale_fixtures(
 /// Every attempt persists with a unique identity and structured
 /// observations; the native verdict labels it graded/infrastructure/
 /// unavailable/ungraded. A repeat whose attempt 0 is not graded gets one
-/// attempt 1; a gate refusal (`gate_blocked`: config off, or the fleet
-/// tests-stop holding a cargo grade) is not retried.
+/// attempt 1; a gate refusal (`gate_blocked`: config off, the fleet
+/// tests-stop holding a cargo grade, or a provider quota refusal that holds
+/// the seat until its reset) is not retried.
 pub fn run_task(
     task: &super::bank::TaskSpec,
     repo_root: &std::path::Path,
@@ -1342,6 +1619,15 @@ pub fn run_task(
     // harness version, so a pinned-version read never guesses.
     let harness_version =
         crate::ledger_register::probe_harness_version(spawn_harness.unwrap_or_default());
+    // One probe per run: a lane whose server refuses a connection or times
+    // the gate probe out blocks every attempt before a worker spends its
+    // timeout against it. A route with no probeable server probes nothing.
+    let route_block = if task.prompt.is_some() {
+        lane.filter(|l| !l.route.is_empty())
+            .and_then(|l| crate::spawn::server_probe::route_block_reason(repo_root, &l.route))
+    } else {
+        None
+    };
     // A run that dies before a verdict is an infra failure, not a grade: it
     // reruns once, and a second death leaves the live runs to decide.
     let mut queue: std::collections::VecDeque<(u32, u32)> = (0..repeat).map(|i| (i, 0)).collect();
@@ -1364,7 +1650,8 @@ pub fn run_task(
         let mut worker_name: Option<String> = None;
         let mut tree: Option<String> = None;
         let mut worker_sealed = false;
-        let mut kept_transcript: Option<std::path::PathBuf> = None;
+        let attempt_id = uuid_v4();
+        let mut archived: Option<(std::path::PathBuf, String)> = None;
         let mut lane_fields: Option<serde_json::Value> = None;
         let mut grade_base = checkout_ref.clone();
         let golden = task.golden.is_some();
@@ -1455,14 +1742,39 @@ pub fn run_task(
                     Vec::new()
                 };
                 worker_sealed = !flags.is_empty();
-                let res = default_spawn(prompt, dir, timeout_s, worker_provider, lane, &flags);
-                if !res.ok {
-                    reason = res.reason.clone();
-                    worker_timed_out = res.timed_out;
-                }
-                if res.ok || res.timed_out {
-                    spawned = true;
-                    worker_name = Some(res.worker_name.clone());
+                let seat = seat_key(lane, spawn_harness);
+                let holds = holds_path();
+                if let Some(until) = seat_held_until(&holds, &seat, epoch_now()) {
+                    // A refusal already stopped this seat: launch nothing and
+                    // report the task as not run.
+                    reason = format!(
+                        "not run: seat {seat} is held by a spawn-gate refusal until epoch {until:.0}"
+                    );
+                    gate_blocked = true;
+                } else if let Some(down) = &route_block {
+                    // The route's server is down: launch nothing, so the
+                    // attempts read unavailable and the last good baseline
+                    // survives.
+                    reason = down.clone();
+                    gate_blocked = true;
+                } else {
+                    let res = default_spawn(prompt, dir, timeout_s, worker_provider, lane, &flags);
+                    if !res.ok {
+                        reason = res.reason.clone();
+                        worker_timed_out = res.timed_out;
+                    }
+                    if res.ok || res.timed_out {
+                        spawned = true;
+                        worker_name = Some(res.worker_name.clone());
+                    }
+                    if let Some(refusal) = &res.refusal {
+                        let until = hold_seat(&holds, &seat, refusal, epoch_now());
+                        reason = format!(
+                            "not run: spawn gate refused {} on seat {seat}; held until epoch {until:.0}",
+                            refusal.reason
+                        );
+                        gate_blocked = true;
+                    }
                 }
             }
             if !gate_blocked && (spawned || task.prompt.is_none()) {
@@ -1513,11 +1825,7 @@ pub fn run_task(
             } else {
                 drop_trial_tree(repo_root, dir, golden, persisted);
             }
-            if outcome.as_ref().is_some_and(|o| o.passed) {
-                forget_trial_transcript(dir, is_claude);
-            } else {
-                kept_transcript = Some(trial_transcript_dir(dir, is_claude));
-            }
+            archived = archive_trial_transcript(dir, is_claude, &run_id, &attempt_id);
         }
         let duration = started.elapsed().as_secs_f64().round_ties_even();
         let passed = outcome.as_ref().map(|o| o.passed).unwrap_or(false);
@@ -1533,8 +1841,9 @@ pub fn run_task(
         if task.prompt.is_some() {
             obs.insert("worker_sealed".into(), json!(worker_sealed));
         }
-        if let Some(dir) = kept_transcript.as_ref().filter(|d| d.is_dir()) {
-            obs.insert("kept_transcript".into(), json!(dir.display().to_string()));
+        if let Some((path, session)) = &archived {
+            obs.insert("kept_transcript".into(), json!(path.display().to_string()));
+            obs.insert("worker_session_id".into(), json!(session));
         }
         if gate_blocked {
             obs.insert("gate_blocked".into(), json!(true));
@@ -1543,10 +1852,14 @@ pub fn run_task(
         if let Some(o) = &outcome {
             obs.insert("grader_passed".into(), json!(o.passed));
         }
+        if let Some(fields) = &lane_fields {
+            if let Some(turns) = fields["model_turns"].as_u64() {
+                obs.insert("model_turns".into(), json!(turns));
+            }
+        }
         if let Some(name) = &worker_name {
             obs.insert("worker".into(), json!(name));
         }
-        let attempt_id = uuid_v4();
         let row_payload = json!({"obs": obs.clone(), "bank_rev": bank_rev});
         let verdict = crate::eval_attempt::classify(&row_payload, bank_rev.as_deref());
         let status = verdict.status.to_string();

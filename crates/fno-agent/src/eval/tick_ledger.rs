@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use crate::loop_runtime::Journal;
 use crate::paths::AgentsHome;
+use crate::runtime::arm_pass::served::{PASS_HUNG, PASS_LATE};
 
 /// The journal event type every arm writes once per run.
 pub const EVENT_TYPE: &str = "control_plane_tick";
@@ -63,6 +64,8 @@ fn arm_key_value(cwd: &Path, key: &str) -> String {
         "slot_cutover.enabled" => crate::agents_config::slot_cutover_enabled(cwd),
         "telemetry.otlp.enabled" => crate::agents_config::otlp_export_enabled(cwd),
         "telemetry.eval_events.enabled" => crate::eval_events::enabled(cwd),
+        "telemetry.usage_events.enabled" => crate::usage_events::enabled(cwd),
+        "telemetry.usage_report.enabled" => crate::usage_report::config_enabled(cwd),
         "questions.judge.enabled" => crate::question_judge::enabled(cwd),
         _ => return "unreadable".to_string(),
     };
@@ -99,6 +102,12 @@ fn cadence_of(arm: &str) -> u64 {
         "stranded" | "recovery" | "watchdog" => FLEET_TAIL_CADENCE,
         _ => 1,
     }
+}
+
+/// Whether an arm belongs to the fleet tail: the arms that run one tick in
+/// three and touch no PR.
+pub fn is_fleet_tail(arm: &str) -> bool {
+    cadence_of(arm) > 1
 }
 
 /// Every arm the readout shows, whether or not it has ever ticked.
@@ -157,7 +166,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("active_backlog.enabled"),
-        reader: Some("fno config active-backlog"),
+        reader: Some("fno backlog active"),
     },
     ArmSpec {
         arm: "auto_continue",
@@ -208,6 +217,14 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "roster",
+        default_interval_s: 300,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "machine_watch",
         default_interval_s: 300,
         scheduler: SCHED_DAEMON,
@@ -224,12 +241,20 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         reader: None,
     },
     ArmSpec {
+        arm: "codex_restart_watch",
+        default_interval_s: 30,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: None,
+        reader: None,
+    },
+    ArmSpec {
         arm: "arm_watch",
         default_interval_s: 300,
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: None,
-        reader: Some("fno agent loops table"),
+        reader: Some("fno agent loop control table"),
     },
     ArmSpec {
         arm: "lead_settle",
@@ -341,7 +366,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.otlp.enabled"),
-        reader: Some("fno agent feed --otlp"),
+        reader: Some("fno agent fleet feed --otlp"),
     },
     ArmSpec {
         arm: "eval_events",
@@ -349,7 +374,23 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.eval_events.enabled"),
-        reader: Some("fno-agent evals events"),
+        reader: Some("fno agent internal evals evals events"),
+    },
+    ArmSpec {
+        arm: "usage_events",
+        default_interval_s: crate::usage_events::INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: Some("telemetry.usage_events.enabled"),
+        reader: Some("fno agent internal evals evals events --usage"),
+    },
+    ArmSpec {
+        arm: "usage_report",
+        default_interval_s: crate::usage_report::INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: Some("telemetry.usage_report.enabled"),
+        reader: Some("fno doctor telemetry status"),
     },
     ArmSpec {
         arm: "evals",
@@ -387,6 +428,9 @@ pub fn tick_data(
         "interval_s": interval_s,
     });
     let obj = data.as_object_mut().expect("literal is an object");
+    if let Some(launches) = crate::runtime::arm_pass::launches_for(arm) {
+        obj.insert("launches".into(), Value::from(launches));
+    }
     match skip_reason {
         Some(reason) => obj.insert("skip_reason".into(), Value::String(reason.to_string())),
         None => obj.insert("skip_reason".into(), Value::Null),
@@ -550,7 +594,7 @@ fn journal_rows(journals: &[PathBuf], types: &[&str], since_unix: u64) -> Vec<Va
     // The raw-tail fallback (no store, or a 0-byte store stub with no tables)
     // hands back every line the journal holds. A line cannot carry one of
     // `types` unless its bytes contain the quoted slug, so only candidates
-    // reach the parser: `fno agent status` paid a full 532 KB parse of the
+    // reach the parser: `fno agent session status` paid a full 532 KB parse of the
     // live global journal twice per read when its store stub has no tables,
     // and the parse-drop churn cost half a second under memory pressure.
     let needles: Vec<String> = types.iter().map(|t| format!("\"{t}\"")).collect();
@@ -1117,11 +1161,26 @@ pub struct ArmFoldState {
 /// and the trace ticks. `None` when any journal holds raw rows the stores
 /// never ingested: that home must run the exact text fold, so the daemon
 /// serves no fold and every reader folds locally.
+///
+/// The boundaries and the prune stamps are taken before the rows: a row that
+/// lands mid-seed is folded twice, and the newest-wins merge absorbs that.
+/// Taken after, the boundary would step over a row the seed never saw.
 pub fn seed_arm_fold(
     journal_list: &[PathBuf],
     now_unix: u64,
 ) -> Option<(ArmFoldState, Vec<(PathBuf, i64)>)> {
     let since = now_unix.saturating_sub(ARM_WINDOW_FLOOR_S);
+    let prune_marks = collect_prune_marks(journal_list);
+    let last_seqs = journal_list
+        .iter()
+        .map(|j| {
+            let store = crate::event_store::store_path(j);
+            (
+                j.clone(),
+                crate::event_store::store_max_seq(&store).unwrap_or(0),
+            )
+        })
+        .collect();
     let red = reduced_arm_read(journal_list, since, since)?;
     let (newest, newest_ok, retries) = fold_rows_to_maps(&red.rows);
     let mut state = ArmFoldState {
@@ -1132,35 +1191,20 @@ pub fn seed_arm_fold(
         max_active_ts: red.max_active_ts.into_iter().collect(),
         trace_attempt: None,
         trace_end: None,
-        prune_marks: Vec::new(),
+        prune_marks,
     };
     for value in journal_rows(journal_list, TICK_TRACE_TYPES, since) {
         fold_trace_row(&mut state, &value);
     }
-    // The tail boundary per store: the table's max rowid. The seed folded
-    // every tick row in the window; rows beyond the boundary are new ones
-    // only, so the refresh reads exactly the rows the seed never saw.
-    let last_seqs = journal_list
-        .iter()
-        .map(|j| {
-            let store = crate::event_store::store_path(j);
-            let max: Option<i64> = crate::event_store::store_max_seq(&store).ok();
-            (j.clone(), max.unwrap_or(0))
-        })
-        .collect();
-    state.prune_marks = collect_prune_marks(journal_list, &|j| crate::event_store::store_path(j));
     Some((state, last_seqs))
 }
 
 /// Each journal's prune stamp: `(store path, telemetry_pruned_ms)`.
-fn collect_prune_marks(
-    journal_list: &[PathBuf],
-    store_of: &impl Fn(&Path) -> PathBuf,
-) -> Vec<(String, i64)> {
+fn collect_prune_marks(journal_list: &[PathBuf]) -> Vec<(String, i64)> {
     journal_list
         .iter()
         .map(|j| {
-            let store = store_of(j);
+            let store = crate::event_store::store_path(j);
             (
                 store.to_string_lossy().into_owned(),
                 crate::event_store::store_telemetry_prune_mark(&store),
@@ -1169,82 +1213,63 @@ fn collect_prune_marks(
         .collect()
 }
 
-/// The prune stamp the state recorded for one store, 0 when none.
-fn recorded_prune_mark(state: &ArmFoldState, store: &Path) -> i64 {
-    state
-        .prune_marks
-        .iter()
-        .find(|(p, _)| *p == store.to_string_lossy())
-        .map_or(0, |(_, m)| *m)
-}
-
 /// Fold new rows into the state: import the journals' stray bytes, then walk
-/// each store's tail past the last folded seq. Non-fold rows in the tail are
-/// skipped by type; a map's newest-wins tie rules are [`fold_arm_row`]'s,
-/// the same ones the local fold runs.
+/// each store's tail of fold rows past the last folded seq. A map's
+/// newest-wins tie rules are [`fold_arm_row`]'s, the same ones the local fold
+/// runs.
 ///
 /// A telemetry prune that ran under the fold (its stamp moved since the
-/// seed) rebuilds instead: retention deletes rows the state folded, the
+/// seed) seeds again instead: retention deletes rows the state folded, the
 /// store's max seq can drop below the boundary, and SQLite reuses rowids, so
-/// a plain tail read would miss rows landing at or below it. The stamps
-/// compare after the imports: the prune that breaks this refresh runs inside
-/// its own import_all (a fresh store's first due pass stamps and deletes).
+/// a plain tail read would miss rows landing at or below it. A store with a
+/// backlog prunes every five minutes, so that rebuild reads the window the
+/// seed reads and never the whole table. The stamps compare after the
+/// imports: the prune that breaks this refresh runs inside its own import_all
+/// (a fresh store's first due pass stamps and deletes).
+///
+/// False when the stores could not answer the new seed. The state and its
+/// stamps stay as they were, so the next refresh seeds again.
+#[must_use]
 pub fn refresh_arm_fold(
     state: &mut ArmFoldState,
     journal_list: &[PathBuf],
     last_seqs: &mut Vec<(PathBuf, i64)>,
-    store_of: impl Fn(&Path) -> PathBuf,
-) {
-    let stores: Vec<PathBuf> = journal_list
-        .iter()
-        .map(|j| {
-            let live = crate::event_store::live_journal(j);
-            let _ = crate::event_store::import_all(&live);
-            store_of(j)
-        })
-        .collect();
-    let pruned = stores.iter().any(|store| {
-        recorded_prune_mark(state, store) != crate::event_store::store_telemetry_prune_mark(store)
-    });
-    if pruned {
-        *state = ArmFoldState {
-            newest: Default::default(),
-            newest_ok: Default::default(),
-            retries: Default::default(),
-            max_ts: Default::default(),
-            max_active_ts: Default::default(),
-            trace_attempt: None,
-            trace_end: None,
-            prune_marks: Vec::new(),
-        };
+    now_unix: u64,
+) -> bool {
+    for j in journal_list {
+        let live = crate::event_store::live_journal(j);
+        let _ = crate::event_store::import_all(&live);
     }
-    for (j, store) in journal_list.iter().zip(&stores) {
-        let last = if pruned {
-            0
-        } else {
-            last_seqs
-                .iter()
-                .find(|(p, _)| p == j)
-                .map(|(_, s)| *s)
-                .unwrap_or(0)
+    if state.prune_marks != collect_prune_marks(journal_list) {
+        let Some((seeded, boundaries)) = seed_arm_fold(journal_list, now_unix) else {
+            return false;
         };
-        let mut newest_seq = last;
-        let rows = crate::event_store::store_tail_rows(store, last);
+        *state = seeded;
+        *last_seqs = boundaries;
+        return true;
+    }
+    let types: Vec<&str> = [ARM_ROW_TYPES, TICK_TRACE_TYPES].concat();
+    for (j, last) in last_seqs.iter_mut() {
+        let store = crate::event_store::store_path(j);
+        // Read before the rows, so the rows of other types below it are
+        // never walked again and a row landing after it still is. A store
+        // that cannot answer keeps its boundary, and the next refresh reads
+        // the same tail.
+        let Ok(top) = crate::event_store::store_max_seq(&store) else {
+            continue;
+        };
+        let Ok(rows) = crate::event_store::store_tail_rows(&store, *last, &types) else {
+            continue;
+        };
+        *last = top.max(*last);
         for (seq, line) in rows {
-            newest_seq = newest_seq.max(seq);
+            *last = seq.max(*last);
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 fold_refresh_row(state, &v);
             }
         }
-        if let Some(entry) = last_seqs.iter_mut().find(|(p, _)| p == j) {
-            entry.1 = newest_seq;
-        } else {
-            last_seqs.push((j.clone(), newest_seq));
-        }
     }
-    if pruned {
-        state.prune_marks = collect_prune_marks(journal_list, &store_of);
-    }
+    true
 }
 
 /// Dispatch one tail row into the fold: arm ticks and heal receipts go
@@ -1505,24 +1530,18 @@ fn collect_tick_history(rows: &[Value], history: &mut HashMap<String, Vec<(u64, 
     }
 }
 
-fn arm_status(
-    spec: &str,
-    spec_scheduler: Option<&str>,
-    default_interval_s: u64,
-    newest: Option<&NewestTick>,
-    newest_ok: Option<&NewestTick>,
-    now_unix: u64,
-) -> ArmStatus {
-    let Some(tick) = newest else {
-        return ArmStatus {
-            arm: spec.to_string(),
-            scheduler: spec_scheduler.map(|s| s.to_string()),
+impl ArmStatus {
+    /// The row of an arm no producer receipt was found for.
+    pub(crate) fn unobserved(arm: &str, scheduler: Option<&str>, interval_s: u64) -> Self {
+        Self {
+            arm: arm.to_string(),
+            scheduler: scheduler.map(str::to_string),
             last_ts: None,
             age_s: None,
             acted: None,
             skip_reason: Some("never".to_string()),
             detail: None,
-            interval_s: default_interval_s,
+            interval_s,
             producer_evidence: ProducerEvidence::Unobserved,
             stale: false,
             failing: false,
@@ -1537,7 +1556,20 @@ fn arm_status(
             reader: None,
             starved: false,
             retries: Vec::new(),
-        };
+        }
+    }
+}
+
+fn arm_status(
+    spec: &str,
+    spec_scheduler: Option<&str>,
+    default_interval_s: u64,
+    newest: Option<&NewestTick>,
+    newest_ok: Option<&NewestTick>,
+    now_unix: u64,
+) -> ArmStatus {
+    let Some(tick) = newest else {
+        return ArmStatus::unobserved(spec, spec_scheduler, default_interval_s);
     };
     let interval_s = tick
         .data
@@ -1600,7 +1632,41 @@ pub fn needs_attention(row: &ArmStatus) -> bool {
         // tick is the noise this table exists to remove.
         return false;
     }
-    unobserved_is_evidence(row) || row.stale || row.failing
+    unobserved_is_evidence(row) || row.stale || row.failing || row_is_unread(row)
+}
+
+/// The causes of a daemon row this reader cannot judge.
+const UNREAD_CAUSES: &[&str] = &["daemon_down", "daemon_unread", "pass_unread"];
+
+/// Only the running daemon knows when a job last finished a pass, so without
+/// its word a row is neither ok nor stale.
+pub fn row_is_unread(row: &ArmStatus) -> bool {
+    row.cause
+        .as_deref()
+        .is_some_and(|cause| UNREAD_CAUSES.contains(&cause))
+}
+
+fn unread_cause(row: &ArmStatus, daemon: &DaemonFacts) -> Option<&'static str> {
+    let off = row_is_unarmed(row)
+        || row
+            .skip_reason
+            .as_deref()
+            .is_some_and(|reason| CONFIGURED_OFF_SKIPS.contains(&reason));
+    if off
+        || row.interval_s == 0
+        || row.producer_evidence == ProducerEvidence::Unobserved
+        || row.scheduler.as_deref() != Some(SCHED_DAEMON)
+    {
+        return None;
+    }
+    match daemon {
+        DaemonFacts::Down => Some("daemon_down"),
+        DaemonFacts::Unknown => Some("daemon_unread"),
+        // An old hold: the job may have run many times since.
+        DaemonFacts::Up { .. } => {
+            (row.stale && row.skip_reason.as_deref() == Some("cpu_budget")).then_some("pass_unread")
+        }
+    }
 }
 
 /// An UNOBSERVED row with an interval longer than the arms window is silent
@@ -1645,6 +1711,7 @@ const FAILURE_SKIPS: &[&str] = &[
     "sweep_failed",
     "notify_failed",
     "registry_unreadable",
+    "install_hold_unreadable",
 ];
 
 /// The bounded selection a timed-out read reports; the arm_watch heal lane
@@ -2066,7 +2133,11 @@ fn explain_inner(rows: &mut [ArmStatus], daemon: &DaemonFacts, trace: Option<&Ti
     let pm_stale = pm.is_some_and(|r| r.stale);
     let pm_last_ts = pm.and_then(|r| r.last_ts.clone());
     for (i, row) in rows.iter_mut().enumerate() {
-        if row.stale && row.cause.as_deref() != Some("runner_off") {
+        if let Some(cause) = unread_cause(row, daemon) {
+            row.cause = Some(cause.to_string());
+            let hint = cause_hint(cause, daemon);
+            row.line = format!("{} cause={cause} ({hint})", render_row(row));
+        } else if row.stale && row.cause.as_deref() != Some("runner_off") {
             let (mut cause, mut hint) =
                 if pm_stale && row.scheduler.as_deref() == Some(SCHED_LAUNCHD) {
                     tick_overdue_cause(pm_last_ts.as_deref(), trace)
@@ -2092,7 +2163,7 @@ fn explain_inner(rows: &mut [ArmStatus], daemon: &DaemonFacts, trace: Option<&Ti
             if let Some(p) = pause {
                 if matches!(
                     cause.as_str(),
-                    "tick_overdue" | "scheduler_down" | "unexplained"
+                    "tick_overdue" | "scheduler_down" | "unexplained" | PASS_LATE
                 ) {
                     cause = p.skip_reason().to_string();
                     hint = match p {
@@ -2218,6 +2289,10 @@ fn stale_cause(
     {
         return Some("configured_off".to_string());
     }
+    // The daemon's own word on its passes, already on the row.
+    if let Some(cause @ (PASS_LATE | PASS_HUNG)) = row.cause.as_deref() {
+        return Some(cause.to_string());
+    }
     let sched = row.scheduler.as_deref();
     if sched == Some(SCHED_DAEMON) {
         if let DaemonFacts::Up { uptime_s, drifted } = *daemon {
@@ -2273,6 +2348,8 @@ pub fn render_row(row: &ArmStatus) -> String {
         "UNOBSERVED"
     } else if row.cause.as_deref() == Some("upstream_down") {
         "UPSTREAM"
+    } else if row_is_unread(row) {
+        "UNKNOWN"
     } else if row.stale {
         "STALE"
     } else if row.failing {
@@ -2302,7 +2379,18 @@ pub fn render_row(row: &ArmStatus) -> String {
     let scheduler = row
         .scheduler
         .as_deref()
-        .map(|s| format!(" via={s}"))
+        .map(|s| {
+            // The static spec table names a launchd scheduler for several
+            // arms (SCHED_LAUNCHD) even on a machine that has never run
+            // one: there is no Linux fallback scheduler for them to name
+            // instead (unlike `groom`'s cron line), so off macOS this
+            // names the platform, never a scheduler that cannot run here.
+            if s == SCHED_LAUNCHD && !cfg!(target_os = "macos") {
+                " via=macOS only".to_string()
+            } else {
+                format!(" via={s}")
+            }
+        })
         .unwrap_or_default();
     let detail = row
         .detail

@@ -18,6 +18,7 @@ fn a_declared_lane_names_its_declared_model() {
         "[[routing.models]]\nname = \"lane-opus\"\nharness = \"claude\"\nmodel = \"opus\"\n",
     )
     .unwrap();
+    crate::agents_config::read_as_machine_file(&dir.path().join(".fno/config.toml"));
     assert_eq!(
         requested_model("lane-opus", dir.path()),
         Some("opus".to_string()),

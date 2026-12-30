@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
     Command::new(bin)
         .args(args)
+        .env("FNO_FRONT_DOOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -79,5 +80,23 @@ fn outstanding_leaves_print_their_own_usage() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         assert!(stdout.contains(needle), "{args:?} printed: {stdout}");
+    }
+}
+
+/// The command lines the rules send an agent to still print. Each argv is the
+/// one the `fno` front door hands this binary.
+#[test]
+fn the_commands_the_rules_name_are_still_listed() {
+    let bin = env!("CARGO_BIN_EXE_fno-agent");
+    for (args, line) in [
+        (&["backlog", "--help"][..], "\n  find "),
+        (&["backlog", "--help"][..], "\n  update "),
+        (&["do", "pr", "--help"][..], "status <pr>|main"),
+        (&["do", "pr", "--help"][..], "wait <pr> [--until settled"),
+        (&["target-start"][..], "fno do target start <node"),
+    ] {
+        let out = run(bin, args);
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains(line), "{args:?} lost {line:?}:\n{text}");
     }
 }

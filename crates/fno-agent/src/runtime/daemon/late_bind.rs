@@ -24,7 +24,7 @@ use std::path::PathBuf;
 /// nothing for rows already on disk. This runs the same probe later instead,
 /// bounded to rows that still need it (a live pid, a mux ref, no session id
 /// yet -- a handful of rows, never the full registry), and NEVER from a
-/// render path: `fno agent list --json` already shells one Python
+/// render path: `fno agent session list --json` already shells one Python
 /// subprocess per row and is not getting a second.
 ///
 /// `probe` is injected so this is testable without shelling out.
@@ -179,6 +179,21 @@ pub(super) fn late_bind_codex_sessions_with_transition(
             }
         };
         if bound {
+            // First bind only: a succession or branch rebinds an
+            // already-bound row, and that rebirth is not the birth this mark
+            // records. The origin gate keeps an adopted pane unmarked.
+            if applied_transition.is_none() {
+                if let Some(row) = registry.find(&name) {
+                    if let Some(harness) = row.harness.as_deref() {
+                        crate::join_marker::mark_spawned_session(
+                            home.root(),
+                            row.origin.as_deref(),
+                            harness,
+                            &sid,
+                        );
+                    }
+                }
+            }
             assign_project(&cwd, &sid);
             let transition = applied_transition.map(|value| {
                 Value::String(

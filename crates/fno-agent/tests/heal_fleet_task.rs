@@ -86,6 +86,7 @@ esac
 case "$1 $2" in
   "worktree list") printf 'worktree {wt}\nHEAD aaa\nbranch refs/heads/feature/x-1111\n\n'; exit 0 ;;
   "rev-parse --abbrev-ref") echo feature/x-1111; exit 0 ;;
+  "branch --show-current") echo feature/x-1111; exit 0 ;;
   "status --porcelain") exit 0 ;;
 esac
 exit 0

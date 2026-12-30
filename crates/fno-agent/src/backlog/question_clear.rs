@@ -2,12 +2,15 @@
 #[path = "question_clear_tests.rs"]
 mod tests;
 use crate::backlog::api::{self, Store};
+use crate::decision_index::{from_device, UNPROVEN};
 use crate::decision_trace::{actor_kind_from_authority, Trace};
+use crate::proc_table::ProcRow;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +21,9 @@ use std::path::{Path, PathBuf};
 pub struct ClearCaller {
     /// The agent handle the Rust ancestry prover resolved in this process.
     pub ancestry_handle: Option<String>,
+    /// The full session id the harness process above this one records for
+    /// itself. No env value and no flag sets it.
+    pub process_session: Option<String>,
     /// Whether the caller's handle holds a live team.
     pub teamed: bool,
     /// The live teams the caller holds.
@@ -26,7 +32,58 @@ pub struct ClearCaller {
     pub scope_nodes: Option<BTreeSet<String>>,
     /// Test seam for the asker-gone read; `None` reads session liveness.
     pub asker_gone: Option<fn(&str) -> bool>,
+    /// Whether one of `teams` sits at the lowest level any live team holds:
+    /// the top lead withdraws a row that names no node.
+    pub top: bool,
+    /// Test seam for the asker-live read; `None` reads session liveness.
+    pub asker_live: Option<fn(&str) -> bool>,
+    /// Test seam for the origin read; `None` asks the shared primary.
+    pub origin_beats: Option<fn(&str) -> bool>,
 }
+
+/// Why a question closes with no answer: the ground `clear` was given.
+/// Neither ground is an answer, so the deny classes bar neither.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawGround {
+    /// The same question stands under this id, open or answered.
+    DuplicateOf(String),
+    /// The facts the question turned on are gone; the text says what was
+    /// checked.
+    Expired(String),
+}
+
+/// What a close with no answer records.
+#[derive(Clone, Debug)]
+struct Withdrawal {
+    reason: String,
+    /// The question that stands in for this one, for a duplicate.
+    duplicate_of: Option<String>,
+}
+
+impl From<&str> for Withdrawal {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            duplicate_of: None,
+        }
+    }
+}
+
+/// The question a wait on `id` stands on: the end of its duplicate chain.
+/// `twin_of` names the twin a close recorded. A loop ends where it closes.
+pub(crate) fn standing_twin(id: &str, twin_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut seen = vec![id.to_string()];
+    let mut at = id.to_string();
+    while let Some(next) = twin_of(&at).filter(|next| !seen.contains(next)) {
+        seen.push(next.clone());
+        at = next;
+    }
+    at
+}
+
+/// Why the door keeps a question open, in words the caller reads.
+struct Refusal(String);
 
 /// The predecessor term a question's rung named, when the closer is that
 /// term's successor. Provenance on the close event: the ruling
@@ -38,7 +95,7 @@ pub struct SucceededRung {
     pub scope: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ClearRequest {
     pub ids: Vec<String>,
     #[serde(default)]
@@ -54,6 +111,9 @@ pub struct ClearRequest {
     /// Resolved at the gate in-process; never on the wire.
     #[serde(skip)]
     pub closed_via_succession: Option<SucceededRung>,
+    /// The ground of a withdrawal. It never rides with `answer`.
+    #[serde(default)]
+    pub ground: Option<WithdrawGround>,
     /// Caller facts resolved in-process. The binary transport never sets it;
     /// `None` means run_clear resolves from the process itself.
     #[serde(skip)]
@@ -63,11 +123,93 @@ pub struct ClearRequest {
     /// process's own home.
     #[serde(skip)]
     pub home: Option<crate::paths::AgentsHome>,
+    /// The answer comes from the user in this very process. A caller that
+    /// replays a page or a `db/` row leaves it false, because a worker can
+    /// write both, and the decision then records as unproven.
+    #[serde(default)]
+    pub proven: bool,
     pub journal_path: PathBuf,
     pub index_path: PathBuf,
     pub decisions_path: PathBuf,
     pub graph: PathBuf,
     pub repo_root: PathBuf,
+}
+
+/// Why an answer does less than the user's own answer on the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caveat {
+    /// No lane proved that the user gave it.
+    Unproven,
+    /// The user gave it on a paired device, to a question that asks for a
+    /// merge grant or a retraction.
+    NeedsBoard,
+}
+
+impl Caveat {
+    fn of(row: &Value) -> Option<Self> {
+        if crate::decision_index::is_unproven(row) {
+            Some(Self::Unproven)
+        } else {
+            needs_board(row).then_some(Self::NeedsBoard)
+        }
+    }
+
+    /// What the asker does about it.
+    pub(crate) fn note(self) -> &'static str {
+        match self {
+            Self::Unproven => "fno cannot prove that the user gave this answer, so it opens no gate. If a gate needs this answer, ask again and have the user answer on the board.",
+            Self::NeedsBoard => "The user answered on a paired device, which cannot approve a merge or retract a ruling. Ask again and have the user answer on the board.",
+        }
+    }
+}
+
+/// The caveat on the live answer to `qid`.
+pub(crate) fn answer_caveat(graph: &Path, qid: &str) -> Option<Caveat> {
+    let connection = crate::backlog::open(graph).ok()?;
+    let (_, _, data) = crate::backlog::decisions::live_answer(&connection, qid).ok()??;
+    Caveat::of(&serde_json::from_str(&data).ok()?)
+}
+
+/// Whether a decision row is the user's own proven word. An agent's row reads
+/// `agent` or `role`, a relayed chat answer reads `chat_attested`.
+pub(crate) fn is_from_user(row: &Value) -> bool {
+    crate::decision_index::authority_of(row) == "operator"
+        && crate::decision_index::proof_note(row).is_none()
+}
+
+fn needs_board(row: &Value) -> bool {
+    row.pointer("/needs_board").and_then(Value::as_bool) == Some(true)
+}
+
+/// The request with the authority it can prove. A replayed answer keeps its
+/// words and the lane that read it, never the name or the authority of the
+/// user, and it retires no other ruling.
+fn provable(req: &ClearRequest) -> Cow<'_, ClearRequest> {
+    if req.proven {
+        return Cow::Borrowed(req);
+    }
+    let mut demoted = req.clone();
+    if !demoted.provenance.is_object() {
+        demoted.provenance = json!({});
+    }
+    if let Some(claims) = demoted.provenance.as_object_mut() {
+        claims.insert("authority_source".into(), json!(UNPROVEN));
+        claims.remove("supersedes");
+        let named = claims.entry("decided_by").or_insert(Value::Null);
+        if matches!(named.as_str(), None | Some("operator")) {
+            *named = json!(crate::law_match::UNATTRIBUTED_CALLER);
+        }
+    }
+    Cow::Owned(demoted)
+}
+
+/// Whether the request answers with an authority it could not prove.
+fn is_replay(req: &ClearRequest) -> bool {
+    req.provenance
+        .pointer("/authority_source")
+        .and_then(Value::as_str)
+        == Some(UNPROVEN)
 }
 
 /// The agent handle at the door: the provenance resolver's stamp when it
@@ -97,7 +239,10 @@ fn agent_handle(req: &ClearRequest, caller: &ClearCaller) -> Option<String> {
 /// word why_user names) is in the asking project's questions.rules.deny,
 /// or those rules cannot be read. The rules come from the question's own
 /// cwd, never the closer's, and an unreadable config never reads as allow.
-fn denied_class(question_event: &Value) -> Option<String> {
+/// `pub(crate)`: the decide door reuses this exact read rather than a
+/// second copy, so the two closers can never disagree on what "denied"
+/// means.
+pub(crate) fn denied_class(question_event: &Value) -> Option<String> {
     let data = question_event.get("data")?;
     let cwd = data
         .get("cwd")
@@ -122,6 +267,38 @@ fn denied_class(question_event: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+#[derive(Deserialize)]
+struct ProcessRecord {
+    #[serde(rename = "sessionId")]
+    session_id: String,
+}
+
+/// The session id of the nearest harness process at or above `pid`, read from
+/// the record claude keeps per pid. The walk stops at that first harness: a
+/// child harness with no record never borrows its parent's session. Only
+/// claude keeps such a record, so another harness answers `None`.
+fn process_session(
+    table: &BTreeMap<u32, ProcRow>,
+    mut pid: u32,
+    dirs: &[PathBuf],
+) -> Option<String> {
+    for _ in 0..32 {
+        let row = table.get(&pid)?;
+        if let Some(harness) = crate::self_identity::harness_name_of_command(&row.command) {
+            if harness != "claude" {
+                return None;
+            }
+            return dirs.iter().find_map(|dir| {
+                let text = std::fs::read_to_string(dir.join(format!("{pid}.json"))).ok()?;
+                let record: ProcessRecord = serde_json::from_str(&text).ok()?;
+                (!record.session_id.is_empty()).then_some(record.session_id)
+            });
+        }
+        pid = row.ppid;
+    }
+    None
+}
+
 /// The asker's own question: the full session-id pair decides, the
 /// eight-character handle is the backstop (two same-window codex sessions
 /// can share it, identity.rs). The ask stores the session id in full
@@ -130,12 +307,19 @@ fn denied_class(question_event: &Value) -> Option<String> {
 /// self-answer receipt read the one matcher. Attendance is never a
 /// caller assertion: both sides come off the question row and the
 /// process, never off a flag.
+///
+/// Inside a target worktree `closed_by` is the run id, never the session id
+/// the ask stored, so the process's own session record also proves the asker.
 fn is_own_ask(
     req: &ClearRequest,
+    caller: &ClearCaller,
     asker: &str,
     asker_session: Option<&str>,
     agent: Option<&str>,
 ) -> bool {
+    if asker_session.is_some() && caller.process_session.as_deref() == asker_session {
+        return true;
+    }
     match (
         req.closed_by.as_deref().filter(|value| !value.is_empty()),
         asker_session,
@@ -153,14 +337,28 @@ fn is_own_ask(
 /// team or beastmode authority): without this, an agent's
 /// `decide --question-id` row makes the user's board answer refuse as "a
 /// different answer". A live operator or chat_attested row keeps today's
-/// refusal, and an agent caller never overrides.
+/// refusal, and an agent caller never overrides. A proven answer replaces an
+/// unproven one even in the same words, or the proof would be lost. The board
+/// replaces a device answer the same way when the question needs the board.
 fn override_coordination(
     req: &ClearRequest,
     caller: &ClearCaller,
     row: &Value,
     text: &str,
 ) -> bool {
-    if agent_handle(req, caller).is_some() {
+    let agent = agent_handle(req, caller).is_some();
+    if needs_board(row) {
+        return operator_can_grant(req) && !agent;
+    }
+    if crate::decision_index::authority_of(row) == UNPROVEN {
+        let chat = req
+            .provenance
+            .pointer("/authority_source")
+            .and_then(Value::as_str)
+            == Some("chat_attested");
+        return chat || (operator_can_grant(req) && !agent);
+    }
+    if agent {
         return false;
     }
     if row.get("decision").and_then(Value::as_str) == Some(text) {
@@ -184,25 +382,36 @@ fn resolve_clear_caller(req: &ClearRequest) -> ClearCaller {
             ..ClearCaller::default()
         },
     );
-    let teams: Vec<crate::territory::Team> = handle
+    let live: Vec<crate::territory::Team> = handle
         .as_deref()
-        .and_then(|handle| {
-            crate::territory::live_teams(&crate::paths::AgentsHome::from_env().registry_json())
-                .ok()
-                .map(|teams| {
-                    teams
-                        .into_iter()
-                        .filter(|team| holds_team(std::slice::from_ref(team), handle))
-                        .collect()
-                })
+        .and_then(|_| {
+            crate::territory::live_teams(&crate::paths::AgentsHome::from_env().registry_json()).ok()
         })
         .unwrap_or_default();
+    let top_level = live.iter().map(|team| team.level).min();
+    let teams: Vec<crate::territory::Team> = live
+        .into_iter()
+        .filter(|team| {
+            handle
+                .as_deref()
+                .is_some_and(|handle| holds_team(std::slice::from_ref(team), handle))
+        })
+        .collect();
+    let process_session = process_session(
+        &crate::self_identity::ancestry_table(),
+        std::os::unix::process::parent_id(),
+        &crate::claude_ask::ClaudeHome::from_env().sessions_dirs(),
+    )
+    // A child harness the walk cannot name reaches the parent's record. Its
+    // own session id then disagrees, so both reads must name one session.
+    .filter(|id| ancestry_handle.as_deref() == Some(&*crate::identity::canonical_handle(id)));
     ClearCaller {
         ancestry_handle,
+        process_session,
         teamed: !teams.is_empty(),
+        top: teams.iter().any(|team| Some(team.level) == top_level),
         teams,
-        scope_nodes: None,
-        asker_gone: None,
+        ..ClearCaller::default()
     }
 }
 
@@ -257,35 +466,41 @@ fn superseding_ask(
         .next()
 }
 
-/// The moot withdrawal a scope lead may make for a worker's question: the
-/// caller holds a live team whose scope holds the question's node, and the
-/// asker is gone (its session reads absent), the node is done, a newer
-/// ask in the same head family supersedes the ask, or a recorded decision
-/// answers it (the board copy is then a parallel duplicate). Unresolved
-/// liveness never counts as gone.
-fn lead_may_withdraw(
+/// What bars the moot withdrawal a scope lead may make for a worker's
+/// question, or `None` when nothing does: the caller holds a live team whose
+/// scope holds the question's node, and the asker is gone (its session reads
+/// absent), the node is done, a newer ask in the same head family supersedes
+/// the ask, or a recorded decision answers it (the board copy is then a
+/// parallel duplicate). Unresolved liveness never counts as gone.
+fn lead_withdraw_bar(
     req: &ClearRequest,
     caller: &ClearCaller,
     asker_session: Option<&str>,
     node: Option<&str>,
     superseded: bool,
-) -> bool {
+) -> Option<String> {
+    if !caller.teamed {
+        return Some("this session holds no live team".into());
+    }
+    let Some(node) = node else {
+        return Some("the question names no node".into());
+    };
     // Only a worker's question: an identity-less ask stays the user's.
-    let (Some(node), Some(asker_session)) = (node.filter(|_| caller.teamed), asker_session) else {
-        return false;
+    let Some(asker_session) = asker_session else {
+        return Some("the question names no asking session".into());
     };
     if !scope_holds(req, caller, node) {
-        return false;
+        return Some(format!("no scope this session holds contains {node}"));
     }
     // The newer ask carries the subject; the asker's liveness is moot.
     if superseded {
-        return true;
+        return None;
     }
     let asker_gone = match caller.asker_gone {
         Some(seam) => seam(asker_session),
         None => crate::claim_commands::session_is_absent(asker_session),
     };
-    asker_gone
+    let moot = asker_gone
         || api::node(&Store::new(&req.graph), node).is_ok_and(|found| {
             found.is_some_and(|node| {
                 matches!(
@@ -293,7 +508,351 @@ fn lead_may_withdraw(
                     crate::backlog::model::Status::Done | crate::backlog::model::Status::Superseded
                 )
             })
+        });
+    (!moot).then(|| {
+        format!("the asking session {asker_session} is not proven gone and {node} is not done")
+    })
+}
+
+/// The stored id `typed` names on this machine. An id this machine holds wins
+/// over a number with the same spelling, and a copy from another machine is
+/// stored under `q-1234abcd@host`.
+fn stored_id(asked: &Map<String, Value>, closed: &HashSet<String>, typed: &str) -> Option<String> {
+    if asked.contains_key(typed) || closed.contains(typed) {
+        return Some(typed.to_string());
+    }
+    let resolved = crate::numbers::resolve_with_pull('q', typed)?;
+    let copy = (!asked.contains_key(&resolved))
+        .then(|| {
+            asked
+                .keys()
+                .find(|id| crate::numbers::canonical(id) == resolved)
+                .cloned()
         })
+        .flatten();
+    Some(copy.unwrap_or(resolved))
+}
+
+/// Whether the caller can withdraw the question on a stated ground: its
+/// asker, the user, a lead whose scope holds its node, or the top lead when
+/// it names no node.
+fn check_withdrawer(
+    req: &ClearRequest,
+    caller: &ClearCaller,
+    question_event: &Value,
+    closer: Option<&str>,
+    own_ask: bool,
+) -> Result<(), Refusal> {
+    let field =
+        |key| crate::question_intake::str_field(question_event, key).filter(|v| !v.is_empty());
+    let Some(agent) = closer.filter(|_| !own_ask) else {
+        return Ok(());
+    };
+    if !caller.teamed {
+        return Err(Refusal(format!(
+            "only its asker or a lead withdraws it, and agent {agent} holds no live team"
+        )));
+    }
+    match field("node") {
+        Some(node) if !scope_holds(req, caller, node) => {
+            return Err(Refusal(format!(
+                "no scope this session holds contains its node {node}"
+            )))
+        }
+        None if !caller.top => {
+            return Err(Refusal(
+                "it names no node, so only the top lead withdraws it".into(),
+            ))
+        }
+        _ => {}
+    }
+    if field("asker").or_else(|| field("session_id")).is_none() {
+        return Err(Refusal("it names no asker, so it stays the user's".into()));
+    }
+    Ok(())
+}
+
+/// The twin check of `--duplicate-of`: a different question on the same node
+/// that still carries the subject, open here or answered. A twin that closed
+/// with no answer, or is itself on its way out, would lose the question.
+fn check_twin(
+    req: &ClearRequest,
+    asked: &Map<String, Value>,
+    closed: &HashSet<String>,
+    qid: &str,
+    typed: &str,
+) -> Result<Withdrawal, Refusal> {
+    let Some(twin) = stored_id(asked, closed, typed) else {
+        return Err(Refusal(crate::numbers::unresolved(typed)));
+    };
+    let shown = crate::numbers::display(&twin);
+    if twin == qid {
+        return Err(Refusal(
+            "--duplicate-of names the question itself".to_string(),
+        ));
+    }
+    let Some(twin_event) = asked.get(&twin) else {
+        return Err(Refusal(format!(
+            "--duplicate-of names {shown}, which this machine does not know"
+        )));
+    };
+    let node = |event| crate::question_intake::str_field(event, "node").filter(|n| !n.is_empty());
+    let (own, other) = (asked.get(qid).and_then(node), node(twin_event));
+    if own != other {
+        return Err(Refusal(format!(
+            "{shown} is on {} and this question is on {}",
+            other.unwrap_or("no node"),
+            own.unwrap_or("no node")
+        )));
+    }
+    if closed.contains(&twin) {
+        if !answered(req, &twin) {
+            return Err(Refusal(format!("{shown} is closed with no answer")));
+        }
+    } else if crate::question_bus::relays(&req.index_path, &twin)
+        .iter()
+        .any(|relay| matches!(relay, crate::question_bus::Relay::Withdraw { .. }))
+    {
+        return Err(Refusal(format!("{shown} is being withdrawn too")));
+    }
+    Ok(Withdrawal {
+        reason: format!("duplicate of {shown}"),
+        duplicate_of: Some(twin),
+    })
+}
+
+/// Whether a closed question carries an answer: a live decision, or a close
+/// row that holds its text.
+fn answered(req: &ClearRequest, qid: &str) -> bool {
+    matches!(live_decision(req, qid), Ok(Some(_)))
+        || crate::event_store::journal_text(&req.index_path, &["operator_question_closed"])
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|close| {
+                close.pointer("/data/question_id").and_then(Value::as_str) == Some(qid)
+                    && close
+                        .pointer("/data/answer")
+                        .and_then(Value::as_str)
+                        .is_some_and(|answer| !answer.is_empty())
+            })
+}
+
+/// The withdrawal reason a stated ground earns, or the check that failed.
+fn ground_reason(
+    req: &ClearRequest,
+    caller: &ClearCaller,
+    (asked, closed): (&Map<String, Value>, &HashSet<String>),
+    qid: &str,
+    ground: &WithdrawGround,
+    closer: Option<&str>,
+) -> Result<Withdrawal, Refusal> {
+    if req.answer.is_some() {
+        return Err(Refusal("a withdrawal carries no --answer".into()));
+    }
+    let Some(question_event) = asked.get(qid) else {
+        return Err(Refusal("this machine does not know it".into()));
+    };
+    let field = |key| crate::question_intake::str_field(question_event, key);
+    let asker = field("asker").unwrap_or_default();
+    let session = field("session_id").filter(|id| !id.is_empty());
+    let own_ask = is_own_ask(req, caller, asker, session, closer);
+    check_withdrawer(req, caller, question_event, closer, own_ask)?;
+    let mut why = match ground {
+        WithdrawGround::DuplicateOf(typed) => check_twin(req, asked, closed, qid, typed)?,
+        WithdrawGround::Expired(evidence) if evidence.trim().is_empty() => {
+            return Err(Refusal("--expired needs --evidence".into()))
+        }
+        WithdrawGround::Expired(evidence) => {
+            // The asking machine repeats this read for a copy: only it can
+            // tell whether its session still runs.
+            let live = |session: &str| match caller.asker_live {
+                Some(seam) => seam(session),
+                None => matches!(
+                    crate::claim_commands::session_witness(session),
+                    crate::claims::SessionLiveness::Live(_)
+                ),
+            };
+            if let Some(session) = session.filter(|session| !own_ask && live(session)) {
+                return Err(Refusal(format!(
+                    "its asker {session} is live and still owns it; ask that session to withdraw it"
+                )));
+            }
+            Withdrawal::from(format!("expired: {}", cut(evidence.trim(), req.cap)).as_str())
+        }
+    };
+    let by = match closer {
+        _ if own_ask => "withdrawn by asker".to_string(),
+        Some(agent) => format!("withdrawn by lead {agent}"),
+        None => "withdrawn".to_string(),
+    };
+    why.reason = format!("{by}: {}", why.reason);
+    Ok(why)
+}
+
+/// The provenance a chat answer carries to the asking machine.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ChatProvenance {
+    authority_source: Option<String>,
+    decided_by: Option<String>,
+    relayed_by: Option<String>,
+    quote: Option<String>,
+}
+
+/// Where a chat answer or a withdrawal on another machine's question went.
+enum CopyAct {
+    /// The asking machine closes it within a beat.
+    Sent(String),
+    /// The asking machine no longer beats, so the copy closes here.
+    ClosesHere(String),
+}
+
+/// Carry a withdrawal, or the user's answer given in chat, to the machine
+/// that asked. `None` for every other close: the user's board answer keeps
+/// its own lane, and an agent's answer never travels.
+fn act_on_copy(
+    req: &ClearRequest,
+    caller: &ClearCaller,
+    qid: &str,
+    question_event: &Value,
+    withdrawn: Option<&Withdrawal>,
+) -> Option<Result<CopyAct, Refusal>> {
+    let machine = crate::question_bus::peer_origin(question_event)?;
+    let given: ChatProvenance = Deserialize::deserialize(&req.provenance).unwrap_or_default();
+    let quote = given.quote.filter(|quote| !quote.trim().is_empty());
+    let chat = given.authority_source.as_deref() == Some("chat_attested");
+    let relay = match (withdrawn, req.answer.as_deref(), quote) {
+        (Some(withdrawn), _, _) => crate::question_bus::Relay::Withdraw {
+            reason: withdrawn.reason.clone(),
+            duplicate_of: withdrawn
+                .duplicate_of
+                .as_deref()
+                .map(|twin| crate::numbers::canonical(twin).to_string()),
+            expired: matches!(req.ground, Some(WithdrawGround::Expired(_))),
+            by_session: req.closed_by.clone(),
+        },
+        (None, Some(text), Some(quote)) if chat => crate::question_bus::Relay::Chat {
+            answer: cut(text, req.cap),
+            quote,
+            decided_by: given.decided_by,
+            relayed_by: given.relayed_by.or_else(|| req.closed_by.clone()),
+        },
+        _ => return None,
+    };
+    let host = question_event["data"]["host"]
+        .as_str()
+        .unwrap_or("another machine");
+    let shown = crate::numbers::display(qid);
+    let beats = match caller.origin_beats {
+        Some(seam) => seam(machine),
+        None => crate::question_bus::origin_beats(machine),
+    };
+    Some(if beats {
+        send_to_origin(req, qid, question_event, &relay)
+            .map(|note| CopyAct::Sent(format!("outstanding: {shown} was asked on {host}; {note}")))
+    } else {
+        Ok(CopyAct::ClosesHere(format!(
+            "outstanding: {shown} was asked on {host}, which no longer beats, so only the copy here closes."
+        )))
+    })
+}
+
+/// Record the relay row the bus publishes. Returns what the caller reads.
+fn send_to_origin(
+    req: &ClearRequest,
+    qid: &str,
+    question_event: &Value,
+    relay: &crate::question_bus::Relay,
+) -> Result<String, Refusal> {
+    let chat = matches!(relay, crate::question_bus::Relay::Chat { .. });
+    if let crate::question_bus::Relay::Chat { answer, .. } = relay {
+        let knobs = ClearKnobs::of(&req.provenance);
+        if knobs.supersedes.is_some() || knobs.expiry.is_some() || !knobs.keep.is_empty() {
+            return Err(Refusal(
+                "--expiry, --supersedes and --keep do not travel to the asking machine; answer without them".into(),
+            ));
+        }
+        // The asking machine runs the same check, but its refusal comes a
+        // beat later.
+        let mut runner = |cmd: &str, root: &Path| crate::evidence::shell_run(cmd, root, 20);
+        crate::evidence::check_ruling_evidence(answer, &[], &req.repo_root, &mut runner)
+            .map_err(|error| Refusal(error.message))?;
+    }
+    let home = req
+        .home
+        .clone()
+        .unwrap_or_else(crate::paths::AgentsHome::from_env);
+    match crate::attention_arm::append_relay_row(&home, qid, relay) {
+        Ok(true) if chat && merge_grant_subject(question_event).is_some() => Ok(
+            "the user's chat answer goes there and closes it within a minute. A chat answer mints no merge grant."
+                .into(),
+        ),
+        Ok(true) if chat => {
+            Ok("the user's chat answer goes there and closes it on every machine within a minute.".into())
+        }
+        Ok(true) => Ok("the withdrawal goes there and closes it with no answer within a minute.".into()),
+        Ok(false) => Err(Refusal(
+            "an answer or a withdrawal already went to the asking machine, and the first one stands"
+                .into(),
+        )),
+        Err(error) => Err(Refusal(format!("nothing was written ({})", error.0))),
+    }
+}
+
+/// The one mail a withdrawn question's asker gets.
+fn withdrawal_notice(
+    qid: &str,
+    question_event: &Value,
+    withdrawn: &Withdrawal,
+) -> Option<Delivery> {
+    let field = |key| crate::question_intake::str_field(question_event, key).unwrap_or_default();
+    let (asker, session) = (field("asker"), field("session_id"));
+    if asker.is_empty() && session.is_empty() {
+        return None;
+    }
+    Some(Delivery {
+        qid: qid.to_string(),
+        question: question_text(question_event),
+        asker: asker.to_string(),
+        session_id: (!session.is_empty()).then(|| session.to_string()),
+        decision_id: String::new(),
+        from_user: false,
+        caveat: None,
+        body: Some(match withdrawn.duplicate_of.as_deref() {
+            Some(twin) => format!(
+                "Your question {} closed with no answer: {}. {twin} stands for both. If you \
+                 wait on the answer, do not go on without it: end your turn with `<watching \
+                 reason=\"person\" on=\"{twin}\">`.",
+                crate::numbers::display(qid),
+                withdrawn.reason,
+                twin = crate::numbers::display(twin)
+            ),
+            None => format!(
+                "Your question {} closed with no answer: {}. Ask again if you still need it.",
+                crate::numbers::display(qid),
+                withdrawn.reason
+            ),
+        }),
+    })
+}
+
+/// Close this machine's own question as withdrawn for a lead on another
+/// machine. The close carries no answer and no decision row is written.
+pub(crate) fn withdraw_for_peer(
+    req: &ClearRequest,
+    qid: &str,
+    question_event: &Value,
+    reason: &str,
+    duplicate_of: Option<String>,
+) -> Result<Option<Delivery>, api::ApiError> {
+    let withdrawn = Withdrawal {
+        reason: reason.to_string(),
+        duplicate_of,
+    };
+    let (close, line) = close_event(req, qid, None, Some(&withdrawn), None);
+    append_close(&req.journal_path, &line, qid).map_err(api::ApiError)?;
+    crate::provider_cap::append_questions_row(&req.index_path, &close).map_err(api::ApiError)?;
+    Ok(withdrawal_notice(qid, question_event, &withdrawn))
 }
 
 /// Whether the closer is the CURRENT holder of the rung's scope and the
@@ -348,7 +907,7 @@ pub(crate) fn holds_team(teams: &[crate::territory::Team], handle: &str) -> bool
     })
 }
 
-const LEAD_WITHDRAW_LINE: &str = "A lead whose live team scope holds the question's node withdraws it once the asker is gone, the node is done, a newer ask on the node supersedes it, or a recorded decision answers it, with --answer naming the ruling.";
+const LEAD_WITHDRAW_LINE: &str = "A lead whose live team scope holds the question's node withdraws it once the asker is gone, the node is done, a newer ask on the node supersedes it, or a recorded decision answers it, with --answer naming the ruling. It also withdraws one with --duplicate-of <id>, or with --expired --evidence \"<what you checked>\"; neither writes an answer.";
 
 fn default_cap() -> usize {
     crate::question_intake::QUESTION_CAP
@@ -381,6 +940,14 @@ pub struct Delivery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub decision_id: String,
+    /// The user's own proven answer: not an agent's clear, not a relay.
+    pub from_user: bool,
+    /// Why this answer does less than one on the board.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caveat: Option<Caveat>,
+    /// The whole mail, for a close that carries no answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 impl ClearAnswer {
@@ -421,6 +988,11 @@ pub fn run_question_clear() -> i32 {
 }
 
 pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
+    let provable = match req.answer {
+        Some(_) => provable(req),
+        None => Cow::Borrowed(req),
+    };
+    let req: &ClearRequest = &provable;
     let caller = req
         .caller
         .clone()
@@ -435,10 +1007,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
     let mut refused = 0usize;
 
     for typed in &req.ids {
-        // An id this machine holds wins over a number with the same spelling.
-        let exact =
-            (asked.contains_key(typed) || closed_ids.contains(typed)).then(|| typed.clone());
-        let Some(resolved) = exact.or_else(|| crate::numbers::resolve_with_pull('q', typed)) else {
+        let Some(stored) = stored_id(&asked, &closed_ids, typed) else {
             unknown += 1;
             answer.lines.push(format!(
                 "outstanding: {}",
@@ -446,16 +1015,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             ));
             continue;
         };
-        // A copy from another machine is stored under `q-1234abcd@host`.
-        let copy = (!asked.contains_key(&resolved))
-            .then(|| {
-                asked
-                    .keys()
-                    .find(|id| crate::numbers::canonical(id) == resolved)
-                    .cloned()
-            })
-            .flatten();
-        let qid = &copy.unwrap_or(resolved);
+        let qid = &stored;
         let shown = crate::numbers::display(qid);
         if closed_ids.contains(qid) {
             already_closed += 1;
@@ -495,10 +1055,26 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             .and_then(Value::as_str);
         // A scope lead's moot withdrawal names its ruling in --answer and
         // closes as coordination: no decision row, no answer mail.
-        let mut lead_reason: Option<String> = None;
+        let mut lead_reason: Option<Withdrawal> = None;
         // The succession provenance when the closer succeeded the rung's
         // original holder; stamped on the close event in every close arm.
         let mut succession: Option<SucceededRung> = None;
+        // A board writes its answer row and then its decision under one lock.
+        // A replay that read between the two would record the user's own
+        // answer as unproven, so it waits for the lock.
+        if is_replay(req) {
+            let home = req
+                .home
+                .clone()
+                .unwrap_or_else(crate::paths::AgentsHome::from_env);
+            if let Err(error) = crate::attention_arm::lock_answers(&home) {
+                answer.exit_code = 1;
+                answer.lines.push(format!(
+                    "outstanding: nothing was written for {shown} ({error})"
+                ));
+                break;
+            }
+        }
         // The reconciliation lane: a live user-kind decision
         // answering this question turns the close into bookkeeping. An
         // agent may finish it, and a bare close records the answer, not a
@@ -514,14 +1090,27 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         let user_answered = decided.clone().filter(|row| {
             matches!(
                 row.get("authority_source").and_then(Value::as_str),
-                Some("operator") | Some("chat_attested")
+                Some("operator" | "chat_attested" | UNPROVEN)
             ) && row
                 .get("decision")
                 .and_then(Value::as_str)
                 .is_some_and(|text| !text.is_empty())
         });
-        if let Some(agent) = closer.as_deref() {
-            let own_ask = is_own_ask(req, asker, asker_session, closer.as_deref());
+        if let Some(ground) = &req.ground {
+            let board = (&asked, &closed_ids);
+            match ground_reason(req, &caller, board, qid, ground, closer.as_deref()) {
+                Ok(reason) => lead_reason = Some(reason),
+                Err(Refusal(why)) => {
+                    refused += 1;
+                    answer.lines.push(format!(
+                        "outstanding: refused: {shown} stays open: {why}. Nothing was closed."
+                    ));
+                    continue;
+                }
+            }
+        }
+        if let Some(agent) = closer.as_deref().filter(|_| req.ground.is_none()) {
+            let own_ask = is_own_ask(req, &caller, asker, asker_session, closer.as_deref());
             let authority = req
                 .provenance
                 .get("authority_source")
@@ -542,16 +1131,25 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 node,
                 crate::question_intake::str_field(question_event, "ts").unwrap_or_default(),
             );
-            let lead_withdraw = !own_ask
-                && req.answer.is_some()
-                && lead_may_withdraw(
+            let bar = (!own_ask && req.answer.is_some()).then(|| {
+                lead_withdraw_bar(
                     req,
                     &caller,
                     asker_session,
                     node,
                     superseded_by.is_some() || decided.is_some(),
-                );
-            let user_lane = user_answered.is_some() && !lead_withdraw;
+                )
+            });
+            let lead_withdraw = matches!(bar, Some(None));
+            let barred = bar.flatten().map_or_else(String::new, |why| {
+                format!(" It is not withdrawn as moot either: {why}.")
+            });
+            let user_lane = (user_answered.is_some()
+                || req
+                    .answer
+                    .as_deref()
+                    .is_some_and(|text| standing_answer(req, qid).records(text, req.cap)))
+                && !lead_withdraw;
             // The rung holder answers the row the ladder placed on it,
             // unless the class is one only the user rules. A successor of
             // the rung's original holder answers too: the current
@@ -584,7 +1182,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 if let Some(class) = &denied {
                     refused += 1;
                     answer.lines.push(format!(
-                        "outstanding: refused: {shown} is class {class}, and the asking project's questions.rules.deny keeps it from agents. Nothing was closed. Climb it: fno inbox outstanding climb {shown} --evidence \"<what you checked>\""
+                        "outstanding: refused: {shown} is class {class}, and the asking project's questions.rules.deny keeps it from agents. Nothing was closed. Climb it: fno inbox outstanding climb {shown} --evidence \"<what you checked>\".{barred} {LEAD_WITHDRAW_LINE}"
                     ));
                     continue;
                 }
@@ -599,17 +1197,15 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             }) || user_lane;
             if !allowed && lead_withdraw {
                 if let Some(ruling) = req.answer.as_deref() {
-                    lead_reason = Some(format!(
-                        "withdrawn by lead {agent}: {}",
-                        cut(ruling, req.cap)
-                    ));
+                    let reason = format!("withdrawn by lead {agent}: {}", cut(ruling, req.cap));
+                    lead_reason = Some(Withdrawal::from(reason.as_str()));
                 }
             }
             if !allowed && lead_reason.is_none() {
                 refused += 1;
                 answer.lines.push(if req.answer.is_some() {
                     format!(
-                        "outstanding: refused: {shown} asks the user, and this session is agent {agent}. Nothing was closed; the question stays open. {} A teamed asker answers its own question, and a lead whose live scope holds the question's node rules it, with --authority role unless the class is user-only. {LEAD_WITHDRAW_LINE}",
+                        "outstanding: refused: {shown} asks the user, and this session is agent {agent}. Nothing was closed; the question stays open. {} A teamed asker answers its own question, and a lead whose live scope holds the question's node rules it, with --authority role unless the class is user-only.{barred} {LEAD_WITHDRAW_LINE}",
                         chat_answer_line(qid)
                     )
                 } else {
@@ -629,7 +1225,28 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         // lane here is the same trust floor operator_can_grant reads: the
         // no-identity clear caller IS the user's board, and a resolved
         // session handle is an agent.
-        if crate::question_bus::peer_origin(question_event).is_some() {
+        // The user's answer given in chat and a withdrawal travel as what
+        // they are, never as the user's board answer.
+        let mut from_peer = crate::question_bus::peer_origin(question_event).is_some();
+        match act_on_copy(req, &caller, qid, question_event, lead_reason.as_ref()) {
+            Some(Ok(CopyAct::Sent(line))) => {
+                answer.lines.push(line);
+                continue;
+            }
+            Some(Ok(CopyAct::ClosesHere(line))) => {
+                answer.lines.push(line);
+                from_peer = false;
+            }
+            Some(Err(Refusal(why))) => {
+                refused += 1;
+                answer.lines.push(format!(
+                    "outstanding: refused: {shown} stays open: {why}. Nothing was closed."
+                ));
+                continue;
+            }
+            None => {}
+        }
+        if from_peer {
             let host = question_event["data"]["host"]
                 .as_str()
                 .unwrap_or("another machine");
@@ -654,16 +1271,19 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 });
                 continue;
             };
-            let recorded = crate::attention_arm::append_answer_row(
+            let recorded = crate::attention_arm::append_answer_row_stamped(
                 &req.home
                     .clone()
                     .unwrap_or_else(crate::paths::AgentsHome::from_env),
                 qid,
                 "terminal",
                 &crate::attention_file::FileAnswer::Words(cut(text, req.cap)),
+                None,
                 "sink",
                 "question_clear",
                 "terminal",
+                None,
+                crate::attention_arm::Lane::Proven,
             );
             match recorded {
                 Ok((_, false)) => answer.lines.push(format!(
@@ -704,7 +1324,12 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    if row.get("decision").and_then(Value::as_str) != Some(text.as_str()) {
+                    // A grant stores the gate's words and keeps the user's own
+                    // beside them, so either one is the same answer.
+                    let same = ["/decision", "/rationale"]
+                        .iter()
+                        .any(|at| row.pointer(at).and_then(Value::as_str) == Some(text.as_str()));
+                    if !same {
                         refused += 1;
                         answer.lines.push(format!(
                             "outstanding: {shown} already has decision {id} with a different answer; close it with no --answer, or retract {id} first"
@@ -713,15 +1338,21 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     }
                     (event, line, id, true)
                 }
-                None if applied_answer_text(req, qid).is_some() => {
-                    // A standing applied answer outranks the mint in this
-                    // window: a peer answer applied here mints no ruling (the
-                    // machine that answered owns it), so before the share
-                    // delivers that row this is the only user-lane record.
-                    // The first answer stands and the door writes nothing.
+                None if standing_answer(req, qid).bars(&text, req.cap) => {
+                    // The first answer stands, so another text writes
+                    // nothing. A peer's answer bars its own text too: the
+                    // machine that answered owns the ruling, and before the
+                    // share delivers it this row is the only record.
                     refused += 1;
                     answer.lines.push(format!(
                         "outstanding: refused: {shown} already has an answer on this machine, and the first answer stands. Nothing changed."
+                    ));
+                    continue;
+                }
+                None if is_replay(req) && crate::numbers::mint::answer_waits(&req.graph, qid) => {
+                    refused += 1;
+                    answer.lines.push(format!(
+                        "outstanding: refused: the answer to {shown} waits for its number. Nothing changed; the next pass closes it."
                     ));
                     continue;
                 }
@@ -731,7 +1362,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .get("authority_source")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if authority != "operator" {
+                    if !matches!(authority, "operator" | UNPROVEN) {
                         let mut runner =
                             |cmd: &str, root: &Path| crate::evidence::shell_run(cmd, root, 20);
                         if let Err(error) = crate::evidence::check_ruling_evidence(
@@ -747,6 +1378,16 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             ));
                             continue;
                         }
+                    }
+                    let user = Some(authority)
+                        .filter(|a| !a.is_empty())
+                        .or(Some("operator"));
+                    if let Some(refusal) = crate::trust_store::ruling_refusal(user) {
+                        refused += 1;
+                        answer.lines.push(format!(
+                            "outstanding: refused: {refusal}. This question stays open."
+                        ));
+                        continue;
                     }
                     let event = match make_decision(req, qid, question_event, &text) {
                         Ok(event) => event,
@@ -775,6 +1416,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             error.0
                         ));
                         break;
+                    }
+                    if !id.is_empty() {
+                        crate::trust_store::record_ruling(&event);
                     }
                     let line = match serde_json::to_string(&event) {
                         Ok(line) => line,
@@ -839,6 +1483,13 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             } else {
                 format!("outstanding: closed {shown} ({named} {label})")
             });
+            let from_user = event.pointer("/data").is_some_and(is_from_user);
+            let caveat = event.pointer("/data").and_then(Caveat::of);
+            if let Some(caveat) = caveat {
+                answer
+                    .lines
+                    .push(format!("outstanding: {shown}: {}", caveat.note()));
+            }
             // The page closes in this step. The arm's later beat finds it
             // already answered; a lost beat no longer leaves it open.
             let vault = crate::paths::canonical_repo_root(&req.repo_root)
@@ -859,8 +1510,13 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     crate::numbers::display(qid)
                 ));
             }
+            // A replay finishes what a proven board answer started.
+            let by_user = operator_can_grant(req)
+                || event
+                    .pointer("/data")
+                    .is_some_and(|row| is_from_user(row) && !from_device(row));
             if let Some(subject) = merge_grant_subject(question_event) {
-                if !operator_can_grant(req)
+                if !by_user
                     && req
                         .provenance
                         .get("authority_source")
@@ -868,10 +1524,10 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         == Some("chat_attested")
                 {
                     answer.lines.push(format!(
-                        "outstanding: chat answers do not mint a merge grant; the user answers {subject} on the board or /command"
+                        "outstanding: chat answers do not mint a merge grant; the user answers {subject} on the board"
                     ));
                 }
-                if operator_can_grant(req) {
+                if by_user {
                     answer.lines.push(if queued {
                         format!(
                             "outstanding: the answer at {subject} binds nothing until the primary numbers it"
@@ -891,7 +1547,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             let stamped = retraction_subject(question_event).is_some();
             if let Some((subject, target_id)) = retraction_subject(question_event)
                 .or_else(|| retraction_fallback(question_event))
-                .filter(|_| operator_can_grant(req))
+                .filter(|_| by_user)
             {
                 if queued {
                     answer.lines.push(format!(
@@ -937,7 +1593,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             // gate's one matcher decides here too, so the gate that let the
             // close through and the receipt that skips the mail can never
             // disagree.
-            let self_answer = is_own_ask(req, asker, asker_session, closer.as_deref());
+            let self_answer = is_own_ask(req, &caller, asker, asker_session, closer.as_deref());
             if !asker.is_empty() && self_answer {
                 answer.lines.push(format!(
                     "outstanding: {shown} answered by its own asker {asker}; no answer mail sent"
@@ -953,6 +1609,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     decision_id,
+                    from_user,
+                    caveat,
+                    body: None,
                 });
             }
         } else if let Some(row) = user_answered.filter(|_| lead_reason.is_none()) {
@@ -1005,15 +1664,15 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         } else {
             // The reason names who retired it: the asker's own withdrawal
             // is moot; the user's reads plainly "withdrawn".
-            let withdrawn_reason = if let Some(reason) = lead_reason.as_deref() {
+            let withdrawn = if let Some(reason) = lead_reason.clone() {
                 reason
-            } else if is_own_ask(req, asker, asker_session, closer.as_deref()) {
-                "withdrawn by asker: moot"
+            } else if is_own_ask(req, &caller, asker, asker_session, closer.as_deref()) {
+                Withdrawal::from("withdrawn by asker: moot")
             } else {
-                "withdrawn"
+                Withdrawal::from("withdrawn")
             };
             let (close, close_line) =
-                close_event(req, qid, None, Some(withdrawn_reason), succession.as_ref());
+                close_event(req, qid, None, Some(&withdrawn), succession.as_ref());
             if let Err(error) = append_close(&req.journal_path, &close_line, qid) {
                 answer.exit_code = 1;
                 answer.lines.push(format!(
@@ -1028,9 +1687,17 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 ));
                 break;
             }
-            answer
-                .lines
-                .push(format!("outstanding: closed {shown} ({withdrawn_reason})"));
+            answer.lines.push(format!(
+                "outstanding: closed {shown} ({})",
+                withdrawn.reason
+            ));
+            if req.ground.is_some()
+                && !is_own_ask(req, &caller, asker, asker_session, closer.as_deref())
+            {
+                answer
+                    .deliveries
+                    .extend(withdrawal_notice(qid, question_event, &withdrawn));
+            }
             answer.closed.push(ClosedQuestion {
                 qid: qid.clone(),
                 decision_id: None,
@@ -1061,45 +1728,66 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
     answer
 }
 
-/// The text of the unsuperseded answer row this machine already applied for
-/// `qid`, resolved the way the mint resolves it. A peer answer applied here
-/// mints no ruling (the machine that answered owns it, and the decisions
-/// share delivers that row), so this read is what stands in the window
-/// before the share lands.
-fn applied_answer_text(req: &ClearRequest, qid: &str) -> Option<String> {
-    let (asked, _) = crate::question_intake::question_rows(&req.index_path);
-    let question = asked.get(qid)?;
-    let won = crate::event_store::journal_text(&req.index_path, &["attention_answer"])
-        .lines()
-        .find_map(|line| {
-            serde_json::from_str::<Value>(line).ok().filter(|v| {
-                v.get("type").and_then(Value::as_str) == Some("attention_answer")
-                    && v.get("data")
-                        .and_then(|d| d.get("item_id"))
-                        .and_then(Value::as_str)
-                        == Some(qid)
-                    && v.get("data")
-                        .and_then(|d| d.get("superseded"))
-                        .and_then(Value::as_bool)
-                        != Some(true)
-            })
-        })?;
-    let data = won.get("data")?;
-    if let Some(n) = data.get("option").and_then(Value::as_u64) {
-        return question
-            .get("data")
-            .and_then(|d| d.get("options"))
-            .and_then(Value::as_array)
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+/// The first answer recorded for a question on this machine.
+enum Standing {
+    None,
+    /// A local lane read it; its decision may still be missing.
+    Here(String),
+    /// Another machine took it and records the decision.
+    Peer,
+}
+
+impl Standing {
+    /// The caller finishes this same answer.
+    fn records(&self, text: &str, cap: usize) -> bool {
+        matches!(self, Self::Here(stands) if cut(stands, cap) == cut(text, cap))
     }
-    let words = data
-        .get("words")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    (!words.is_empty()).then(|| words.to_string())
+
+    fn bars(&self, text: &str, cap: usize) -> bool {
+        !matches!(self, Self::None) && !self.records(text, cap)
+    }
+}
+
+fn standing_answer(req: &ClearRequest, qid: &str) -> Standing {
+    match applied_answer(req, qid) {
+        None => Standing::None,
+        Some((sink, _)) if sink.starts_with("peer:") => Standing::Peer,
+        Some((_, text)) => Standing::Here(text),
+    }
+}
+
+fn applied_answer(req: &ClearRequest, qid: &str) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: Answer,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        item_id: String,
+        #[serde(default)]
+        sink: String,
+        superseded: Option<bool>,
+        option: Option<u64>,
+        words: Option<String>,
+        done: Option<bool>,
+    }
+    let raw = crate::event_store::journal_text(&req.index_path, &["attention_answer"]);
+    let answer = raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Envelope>(line).ok())
+        .find(|row| row.data.item_id == qid && row.data.superseded != Some(true))?
+        .data;
+    let (asked, _) = crate::question_intake::question_rows(&req.index_path);
+    let item = asked
+        .get(qid)
+        .and_then(|row| crate::attention::question_item(row.pointer("/data")?, ""));
+    let text = crate::attention_reply::render_answer_text(
+        item.as_ref(),
+        answer.option,
+        answer.words.as_deref().unwrap_or_default(),
+        answer.done == Some(true),
+    );
+    (!text.is_empty()).then_some((answer.sink, text))
 }
 
 fn live_decision(req: &ClearRequest, qid: &str) -> Result<Option<(Value, Value, String)>, String> {
@@ -1172,8 +1860,9 @@ fn queue_answer(
 }
 
 /// Record one built decision event everywhere the door writes it: the graph
-/// store, the project journal, and the decisions index. The caller owns the
-/// error text. Returns the decision id, empty when the answer queued.
+/// store, the trust store for a proven answer, the project journal, and the
+/// decisions index. The caller owns the error text. Returns the decision id,
+/// empty when the answer queued.
 pub(crate) fn record_decision_row(req: &ClearRequest, event: Value) -> Result<String, String> {
     let line = serde_json::to_string(&event).map_err(|e| e.to_string())?;
     let id = event["data"]["decision_id"]
@@ -1186,7 +1875,8 @@ pub(crate) fn record_decision_row(req: &ClearRequest, event: Value) -> Result<St
             .map(|()| id)
             .map_err(|e| e.0);
     }
-    api::decision_record(&Store::new(&req.graph), event).map_err(|e| e.0)?;
+    api::decision_record(&Store::new(&req.graph), event.clone()).map_err(|e| e.0)?;
+    crate::trust_store::record_ruling(&event);
     append_decision_mirror(&req.journal_path, &line, &id)?;
     append_decision_mirror(&req.decisions_path, &line, &id)?;
     Ok(id)
@@ -1235,7 +1925,10 @@ impl ClearKnobs {
 
 /// An agent answer near a live ruling names it first, the way every write
 /// door does. The user's own board answer is the ruling: it never refuses,
-/// it warns and supersedes the near ruling instead. Returns the refusal.
+/// it warns and supersedes the near ruling on its own subject instead. An
+/// unproven or a device answer does neither: its question must close, and it
+/// may retire no ruling.
+/// Returns the refusal.
 fn name_near_ruling(
     req: &ClearRequest,
     knobs: &ClearKnobs,
@@ -1243,12 +1936,17 @@ fn name_near_ruling(
     answer: &str,
     decision: &mut Map<String, Value>,
 ) -> Option<String> {
+    if is_replay(req) || from_device(&req.provenance) {
+        return None;
+    }
     let named = if operator_can_grant(req) {
         knobs.supersedes.clone().or_else(|| {
             let (id, warning) =
-                crate::law_reach::door_user_supersede(subject, answer, "global", &knobs.keep)?;
-            eprintln!("{warning}");
-            Some(id)
+                crate::law_reach::door_user_supersede(subject, answer, "global", &knobs.keep);
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
+            id
         })
     } else {
         let supersedes = knobs.supersedes.as_deref();
@@ -1271,6 +1969,8 @@ pub(crate) fn make_decision(
     question_event: &Value,
     answer: &str,
 ) -> Result<Value, String> {
+    let provable = provable(req);
+    let req: &ClearRequest = &provable;
     let data = question_event.get("data").unwrap_or(question_event);
     let node = data
         .get("node")
@@ -1293,10 +1993,20 @@ pub(crate) fn make_decision(
     } else {
         answer.to_string()
     };
-    let subject = match (&grant_subject, &retraction) {
+    let refusal_subject = review_refusal_subject(question_event).filter(|_| {
+        operator_can_grant(req)
+            || crate::decision_index::authority_of(&req.provenance) == "chat_attested"
+    });
+    let subject = match (
+        grant_subject.as_ref().or(refusal_subject.as_ref()),
+        &retraction,
+    ) {
         (Some(subject), _) => subject.clone(),
         (None, Some((subject, _))) => subject.clone(),
+        // The asker typed the node and a gate reads its rulings by subject,
+        // so a lane that may not grant lands only at a real node id.
         (None, None) => node
+            .filter(|node| operator_can_grant(req) || crate::backlog::node_ref::names_a_node(node))
             .map(str::to_string)
             .unwrap_or_else(|| format!("question:{qid}")),
     };
@@ -1325,7 +2035,7 @@ pub(crate) fn make_decision(
             // a session, so the trace keeps it absent for the attended
             // terminal (decision-record.md, "Which field a reader can
             // trust").
-            actor_session: if actor_kind == "user" {
+            actor_session: if matches!(actor_kind, "user" | "sweep") {
                 None
             } else {
                 req.provenance
@@ -1380,7 +2090,10 @@ pub(crate) fn make_decision(
         .get("authority_source")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if !authority.is_empty() && !crate::decision_index::AUTHORITY_SOURCES.contains(&authority) {
+    if !authority.is_empty()
+        && authority != UNPROVEN
+        && !crate::decision_index::AUTHORITY_SOURCES.contains(&authority)
+    {
         return Err(format!(
             "authority {authority:?} is not one of {}",
             crate::decision_index::AUTHORITY_SOURCES.join(", ")
@@ -1412,6 +2125,14 @@ pub(crate) fn make_decision(
             // user's exact words stay on it as rationale.
             decision.insert("rationale".into(), json!(answer));
         }
+    }
+    crate::decision_index::stamp_proof(&mut decision);
+    if from_device(&req.provenance)
+        && (merge_grant_subject(question_event).is_some()
+            || retraction_subject(question_event).is_some()
+            || retraction_fallback(question_event).is_some())
+    {
+        decision.insert("needs_board".into(), json!(true));
     }
     let knobs = ClearKnobs::of(&req.provenance);
     let subject_now = decision
@@ -1464,14 +2185,16 @@ pub(crate) fn make_decision(
 /// Operator law only. States 2/3 of the provenance resolver (no harness
 /// identity: the question board, the attention arm, an operator terminal)
 /// and an explicit `--authority operator` are the two shapes allowed to mint
-/// the grant row; a resolved agent authority never is.
+/// the grant row; a resolved agent authority never is, and neither is a
+/// paired device.
 fn operator_can_grant(req: &ClearRequest) -> bool {
-    matches!(
-        req.provenance
-            .get("authority_source")
-            .and_then(Value::as_str),
-        None | Some("") | Some("operator")
-    )
+    !from_device(&req.provenance)
+        && matches!(
+            req.provenance
+                .get("authority_source")
+                .and_then(Value::as_str),
+            None | Some("") | Some("operator")
+        )
 }
 
 /// The closed set of board answers that read as the affirmative grant.
@@ -1508,6 +2231,14 @@ fn merge_grant_subject(question_event: &Value) -> Option<String> {
         .and_then(|data| data.get("subject"))
         .and_then(Value::as_str)?;
     crate::merge_grant::parse_head_grant_subject(subject).map(|_| subject.to_string())
+}
+
+/// The branch whose refused review record this question asks about. The merge
+/// door reads the user's answer there, from the board or from chat.
+fn review_refusal_subject(question_event: &Value) -> Option<String> {
+    crate::question_intake::str_field(question_event, "subject")
+        .filter(|subject| crate::review_refusal::is_subject(subject))
+        .map(str::to_string)
 }
 
 /// The subject prefix a retraction question carries:
@@ -1767,7 +2498,7 @@ fn perform_retraction(
         crate::law_match::RetractOutcome::IndexFailed(e) => {
             answer.exit_code = 1;
             answer.lines.push(format!(
-                "outstanding: {shown_target} is retracted to the project journal, but the recall index write failed ({e}); run `fno backlog decide-reindex`, do not re-answer"
+                "outstanding: {shown_target} is retracted to the machine journal, but the recall index write failed ({e}); run `fno backlog decide-reindex`, do not re-answer"
             ));
         }
         crate::law_match::RetractOutcome::GraphRefused(e) => answer.lines.push(format!(
@@ -1871,14 +2602,14 @@ fn close_event(
     req: &ClearRequest,
     qid: &str,
     answer: Option<&str>,
-    withdrawn_reason: Option<&str>,
+    withdrawn: Option<&Withdrawal>,
     succession: Option<&SucceededRung>,
 ) -> (Value, String) {
     close_event_for(
         &req.journal_path,
         qid,
         answer,
-        withdrawn_reason,
+        withdrawn,
         req.closed_by.as_deref(),
         req.cap,
         succession,
@@ -1889,7 +2620,7 @@ fn close_event_for(
     journal: &Path,
     qid: &str,
     answer: Option<&str>,
-    withdrawn_reason: Option<&str>,
+    withdrawn: Option<&Withdrawal>,
     closed_by: Option<&str>,
     cap: usize,
     succession: Option<&SucceededRung>,
@@ -1909,11 +2640,16 @@ fn close_event_for(
     if let Some(answer) = answer {
         data["answer"] = json!(cut(answer, cap));
     }
-    if let Some(reason) = withdrawn_reason {
+    if let Some(withdrawn) = withdrawn {
         // The asker's bare withdrawal is a moot close: the question's own
         // asker retired it, nobody ruled on the merits. The user's reads
         // plainly "withdrawn".
-        data["reason"] = json!(reason);
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert("reason".into(), json!(withdrawn.reason));
+            if let Some(twin) = &withdrawn.duplicate_of {
+                fields.insert("duplicate_of".into(), json!(twin));
+            }
+        }
     }
     if let Some(closed_by) = closed_by {
         data["closed_by"] = json!(closed_by);

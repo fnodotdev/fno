@@ -85,6 +85,11 @@ pub struct Behavior {
     pub fail_thread_resume: bool,
     /// Cold threads reject turns until resumed; history exceeds the frame cap.
     pub cold_thread: bool,
+    /// Another client takes the bounded profile off the thread during each turn.
+    pub loses_profile: bool,
+    /// The thread has had no turn, so a resume fails until the thread gets a
+    /// name. The reply then names this profile.
+    pub unsaved: Option<&'static str>,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
     /// `thread/loaded/list` implies exists. Models the LIVE daemon's version;
@@ -94,6 +99,12 @@ pub struct Behavior {
     /// The ids `thread/loaded/list` answers with. Empty models an app-server
     /// hosting nothing.
     pub loaded_ids: Vec<String>,
+    /// A turn that another client runs on the thread. `thread/turns/list`
+    /// names it, and `turn/interrupt` ends it.
+    pub outside_turn: Option<String>,
+    /// A turn that starts while `outside_turn` is interrupted: once that
+    /// interrupt has arrived, `thread/turns/list` names this one.
+    pub follow_turn: Option<String>,
     /// The `status.type` every `thread/read` answer carries. `idle` is the
     /// safe-to-upgrade shape; `active` and `systemError` are the refusal
     /// shapes the upgrade transaction must hold on.
@@ -104,13 +115,26 @@ pub struct Behavior {
     /// incarnation serving the new build. The fake models the protocol side
     /// of the swap; the state file is the script's to rewrite.
     pub upgrade_marker: Option<(String, String)>,
+    /// The launchd session and the `gh auth status` exit code that
+    /// `command/exec` answers with. Unset answers an error frame. Once the
+    /// upgrade marker exists, the server reads as reborn on the desktop.
+    pub login: Option<(String, i64)>,
     /// Close the connection on `turn/start` without answering: the ack-loss
     /// shape the seed lane must read as in-flight, never as a failed delivery.
     pub unacked_turn_start: bool,
+    /// Take `turn/start` and never answer it, on a connection that stays open.
+    pub silent_turn_start: bool,
     pub failed_turns: u32,
     /// Answer `thread/archive` with an error frame: the archive-refused
     /// shape a refusal arm must read as a thread that stays active.
     pub fail_archive: bool,
+    /// The params of the command approvals the fake raises. The first goes out
+    /// under the SAME id as the request it interrupts and before that request's
+    /// own answer: the collision the real server's small integer ids produce.
+    /// Later ones count up from 100. Raised at `turn/start`, and at
+    /// `thread/resume` the way a pending one is replayed. Each client answer
+    /// resolves one, and the last one completes the turn.
+    pub approvals: Vec<Value>,
     /// Every request frame this fake received, in arrival order.
     ///
     /// The fake models no sandbox and deliberately never will: whether the
@@ -137,14 +161,21 @@ impl Default for Behavior {
             thread_sandbox: None,
             fail_thread_resume: false,
             cold_thread: false,
+            loses_profile: false,
+            unsaved: None,
             resume_history_bytes: 0,
             server_version: "0.149.1-fake".to_string(),
             loaded_ids: vec!["thread-t".to_string()],
             thread_status: "idle".to_string(),
             upgrade_marker: None,
+            login: None,
             unacked_turn_start: false,
+            silent_turn_start: false,
+            outside_turn: None,
+            follow_turn: None,
             failed_turns: 0,
             fail_archive: false,
+            approvals: Vec::new(),
             received: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -228,9 +259,26 @@ impl Behavior {
         self
     }
 
+    pub fn with_login(mut self, manager: &str, gh_exit: i64) -> Self {
+        self.login = Some((manager.to_string(), gh_exit));
+        self
+    }
+
     /// Close the connection on `turn/start` without answering.
     pub fn with_unacked_turn_start(mut self) -> Self {
         self.unacked_turn_start = true;
+        self
+    }
+
+    /// Another client runs `turn_id` on the thread.
+    pub fn with_outside_turn(mut self, turn_id: &str) -> Self {
+        self.outside_turn = Some(turn_id.to_string());
+        self
+    }
+
+    /// `turn_id` starts while the outside turn is interrupted.
+    pub fn with_follow_turn(mut self, turn_id: &str) -> Self {
+        self.follow_turn = Some(turn_id.to_string());
         self
     }
 
@@ -358,10 +406,12 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
     let (mut sink, mut stream) = ws.split();
     let mut turn_n = 0u32;
     let mut pending: Option<(String, tokio::time::Instant)> = None;
+    let mut unanswered = 0usize;
     let mut stray: Option<tokio::time::Instant> = None;
     let mut steered = false;
     let mut loaded = !behavior.cold_thread;
     let mut archived = false;
+    let mut saved = behavior.unsaved.is_none();
     loop {
         let due = match (pending.as_ref(), stray) {
             (Some((_, turn_at)), Some(stray_at)) => Some(stray_at.min(*turn_at)),
@@ -413,6 +463,41 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
             received.push(msg.clone());
         }
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        if let Some(answer) = msg.pointer("/result") {
+            // The client answered the approval.
+            let resolved = json!({"method": "serverRequest/resolved", "params": {
+                "threadId": behavior.thread_id, "requestId": id
+            }});
+            if send(&mut sink, resolved).await.is_err() {
+                return;
+            }
+            unanswered = unanswered.saturating_sub(1);
+            if unanswered > 0 {
+                continue;
+            }
+            if let Some((turn_id, _)) = pending.take() {
+                let done = completed(&turn_id, "completed", &answer.to_string());
+                if send(&mut sink, done).await.is_err() {
+                    return;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            msg.pointer("/method").and_then(Value::as_str),
+            Some("turn/start" | "thread/resume")
+        ) {
+            unanswered = behavior.approvals.len();
+            for (n, params) in behavior.approvals.iter().enumerate() {
+                let ask_id = if n == 0 { id.clone() } else { json!(99 + n) };
+                let ask = json!({
+                    "method": "item/commandExecution/requestApproval", "id": ask_id, "params": params
+                });
+                if send(&mut sink, ask).await.is_err() {
+                    return;
+                }
+            }
+        }
         let reply = match msg.get("method").and_then(Value::as_str) {
             Some("initialize") if behavior.refuse_initialize => json!({"id": id, "error": {
                 "message": "initialize refused: client protocol newer than daemon"
@@ -424,19 +509,60 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => behavior.server_version.clone(),
                 };
-                json!({"id": id, "result": {"serverInfo": {
-                    "name": "codex", "version": version
-                }}})
+                json!({"id": id, "result": {
+                    "serverInfo": {"name": "codex", "version": version},
+                    "userAgent": format!("fake/{version} (fake)"),
+                }})
             }
             Some("initialized") => continue,
+            Some("command/exec") => {
+                let reborn = behavior
+                    .upgrade_marker
+                    .as_ref()
+                    .is_some_and(|(marker, _)| home.join(marker).exists());
+                let login = if reborn {
+                    behavior.login.as_ref().map(|_| ("Aqua".to_string(), 0))
+                } else {
+                    behavior.login.clone()
+                };
+                let asks_manager =
+                    msg.pointer("/params/command/0").and_then(Value::as_str) == Some("launchctl");
+                match login {
+                    None => json!({"id": id, "error": {"message": "failed to spawn command"}}),
+                    Some((manager, _)) if asks_manager => json!({"id": id, "result": {
+                        "exitCode": 0, "stdout": format!("{manager}\n"), "stderr": ""
+                    }}),
+                    Some((_, gh_exit)) => json!({"id": id, "result": {
+                        "exitCode": gh_exit, "stdout": "", "stderr": ""
+                    }}),
+                }
+            }
+            // A reborn server lists no thread on its first answer.
+            Some("thread/loaded/list")
+                if behavior.login.is_some()
+                    && behavior
+                        .upgrade_marker
+                        .as_ref()
+                        .is_some_and(|(marker, _)| home.join(marker).exists())
+                    && std::fs::create_dir(home.join("recovering")).is_ok() =>
+            {
+                json!({"id": id, "result": {"data": [], "nextCursor": null}})
+            }
             Some("thread/loaded/list") => json!({"id": id, "result": {
                 "data": loaded_ids_now(&behavior.loaded_ids, &behavior.thread_id, archived),
                 "nextCursor": null
             }}),
-            Some("thread/read") => json!({"id": id, "result": {"thread": {
-                "id": behavior.thread_id, "cwd": behavior.thread_cwd,
-                "status": {"type": behavior.thread_status}
-            }}}),
+            Some("thread/read") => {
+                let status = if loaded {
+                    behavior.thread_status.as_str()
+                } else {
+                    "notLoaded"
+                };
+                json!({"id": id, "result": {"thread": {
+                    "id": behavior.thread_id, "cwd": behavior.thread_cwd,
+                    "status": {"type": status}
+                }}})
+            }
             Some("thread/archive") => {
                 if behavior.fail_archive {
                     json!({"id": id, "error": {"message": "thread/archive refused"}})
@@ -445,11 +571,25 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     json!({"id": id, "result": {}})
                 }
             }
+            Some("thread/name/set") => {
+                saved = true;
+                json!({"id": id, "result": {}})
+            }
+            Some("thread/resume") if !saved => json!({"id": id, "error": {
+                "message": format!("no rollout found for thread id {}", behavior.thread_id)
+            }}),
             Some("thread/start") | Some("thread/resume") => {
                 if behavior.fail_thread_resume
                     && msg.get("method").and_then(Value::as_str) == Some("thread/resume")
                 {
                     json!({"id": id, "error": {"message": "thread/resume refused"}})
+                } else if msg.pointer("/params/config/permissions").is_some()
+                    && msg.pointer("/params/config/default_permissions").is_none()
+                {
+                    // The real server takes this frame. It then fails each turn
+                    // after a change of its config file.
+                    json!({"id": id, "error": {"message":
+                        "the config has a profile table but no default_permissions"}})
                 } else {
                     loaded = true;
                     let mut result = json!({
@@ -460,6 +600,14 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     {
                         result["thread"]["turns"] =
                             json!([{"text": "x".repeat(behavior.resume_history_bytes)}]);
+                    }
+                    let held = behavior.unsaved.map(|profile| json!(profile));
+                    let profile = msg
+                        .pointer("/params/permissions")
+                        .or(msg.pointer("/params/config/default_permissions"))
+                        .or(held.as_ref());
+                    if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
+                        reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }
                     if let Some(sandbox) = &behavior.thread_sandbox {
                         result["sandbox"] = sandbox.clone();
@@ -483,6 +631,9 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 if behavior.unacked_turn_start {
                     return;
                 }
+                if behavior.silent_turn_start {
+                    continue;
+                }
                 turn_n += 1;
                 steered = false;
                 let turn_id = format!("turn-{turn_n}");
@@ -496,6 +647,13 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 .await
                 .is_err()
                 {
+                    return;
+                }
+                let changed = json!({"method": "thread/settings/updated", "params": {
+                    "threadId": behavior.thread_id,
+                    "threadSettings": {"activePermissionProfile": null},
+                }});
+                if behavior.loses_profile && send(&mut sink, changed).await.is_err() {
                     return;
                 }
                 for seq in 0..behavior.event_frames {
@@ -529,6 +687,39 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => continue,
                 }
+            }
+            Some("thread/turns/list") => {
+                let interrupted = behavior.received.lock().is_ok_and(|frames| {
+                    frames.iter().any(|frame| {
+                        frame.pointer("/method").and_then(Value::as_str) == Some("turn/interrupt")
+                    })
+                });
+                let running = match &behavior.follow_turn {
+                    Some(next) if interrupted => Some(next),
+                    _ => behavior.outside_turn.as_ref(),
+                };
+                let data = match running {
+                    Some(turn) => json!([{"id": turn, "status": "inProgress", "items": []}]),
+                    None => json!([]),
+                };
+                json!({"id": id, "result": {"data": data, "nextCursor": null}})
+            }
+            Some("turn/interrupt")
+                if behavior.outside_turn.as_deref()
+                    == msg.pointer("/params/turnId").and_then(Value::as_str)
+                    && behavior.outside_turn.is_some() =>
+            {
+                if send(&mut sink, json!({"id": id, "result": {}}))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                completed(
+                    behavior.outside_turn.as_deref().unwrap_or(""),
+                    "interrupted",
+                    "",
+                )
             }
             Some("turn/interrupt") => match (pending.is_some(), behavior.interrupt) {
                 (true, Interrupt::AckThenComplete(delay)) => {

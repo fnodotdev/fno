@@ -172,10 +172,13 @@ const STUDIO_DECL: &str = "[model_routing.providers.studio64]\n\
     [model_routing.providers.studio64.models.\"qwen\"]\n\
     context = 1000\n";
 
+/// A project whose `.fno/config.toml` declares studio64, pinned as the
+/// machine config: only that file may define a provider.
 fn declared_project(dir: &Path) -> PathBuf {
     let project = dir.join("project");
     std::fs::create_dir_all(project.join(".fno")).unwrap();
     std::fs::write(project.join(".fno/config.toml"), STUDIO_DECL).unwrap();
+    std::env::set_var("FNO_CONFIG", project.join(".fno/config.toml"));
     project
 }
 
@@ -212,6 +215,7 @@ fn a_serve_that_carries_the_provider_is_reused_not_restarted() {
     let seen = fake.requests.lock().unwrap().join("\n");
     assert!(!seen.contains("/session/status"), "{seen}");
     assert!(serve_state_path(&h).exists());
+    std::env::remove_var("FNO_CONFIG");
 }
 
 #[test]
@@ -236,13 +240,14 @@ fn a_missing_provider_on_a_serve_with_live_sessions_refuses_and_keeps_the_serve(
     .unwrap_err()
     .to_string();
     assert!(
-        err.contains("studio64") && err.contains("fno agents restart"),
+        err.contains("studio64") && err.contains("fno restart"),
         "{err}"
     );
     assert!(
         serve_state_path(&h).exists(),
         "the serve must stay recorded"
     );
+    std::env::remove_var("FNO_CONFIG");
 }
 
 #[test]
@@ -314,14 +319,21 @@ fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
         receipt["permission_posture"],
         "user grants; fno answers asks (thread_permission)"
     );
+    // No model named: the receipt names no model, and the basis stays the
+    // lane-default posture.
+    assert!(
+        receipt.get("model").is_none(),
+        "an unnamed launch names no model: {receipt}"
+    );
+    assert_eq!(receipt.pointer("/model_basis").unwrap(), "lane-default");
     let reg = load_registry(&h.registry_json()).unwrap();
     assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
     let pending =
-        crate::launch_record::pending_for_provider(h.root(), "zai", crate::claims::now_ms());
+        crate::launch_record::pending_for_provider(h.root(), "opencode", crate::claims::now_ms());
     assert_eq!(
         pending,
         vec!["wk-serve".to_string()],
-        "the record holds the model vendor's lane"
+        "an unnamed launch holds no vendor lane: the record falls to the harness name"
     );
 
     // The create body carries the worker rules: three denies and one
@@ -376,7 +388,9 @@ fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
     assert_eq!(spec.session_id, "ses_dispatchtest1");
     assert_eq!(spec.worker.as_deref(), Some("wk-serve"));
     assert!(spec.message.contains("hello there"));
-    assert_eq!(spec.model.as_deref(), Some(OPENCODE_DEFAULT_MODEL));
+    // No model named: the driver runs the session's own model, whatever
+    // the user's opencode config picks at turn time.
+    assert_eq!(spec.model, None);
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(lines[5]).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "the spec holds the token: owner-only");
@@ -488,6 +502,81 @@ fn a_2x_dispatch_launches_over_http_and_names_the_session() {
     assert!(spec.v2, "the 2.x driver answers only");
 }
 
+// No model named on 2.x: the create body carries NO model key (the user's
+// own config decides), the turn driver runs the session's own model, and
+// the receipt names the lane-default posture instead of a guess.
+#[test]
+#[allow(clippy::indexing_slicing)] // asserts index the receipt and the create body
+fn an_unnamed_2x_dispatch_carries_no_model_key_and_names_lane_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = home(dir.path());
+    let fake = FakeServe::start("ses_v2named0");
+    let record = serde_json::json!({
+        "base_url": fake.base_url(),
+        "pid": 4242,
+        "pid_start": 1,
+        "token": "test-token",
+        "api": "2.x",
+    });
+    std::fs::write(serve_state_path(&h), record.to_string()).unwrap();
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "driver-stub",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.txt\n",
+    );
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let outcome = dispatch_opencode_serve_inner(
+        &h,
+        "wk-v2u",
+        "hello there",
+        "op",
+        &cwd,
+        None,
+        None,
+        Some("x-aaaa"),
+        &["/state/root".to_string()],
+        &stub.to_string_lossy(),
+    );
+
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    let receipt: serde_json::Value = serde_json::from_str(outcome.stdout.trim()).unwrap();
+    assert_eq!(receipt.pointer("/session_id").unwrap(), "ses_v2named0");
+    assert_eq!(receipt.pointer("/contract").unwrap(), "2.x");
+    assert!(
+        receipt.get("model").is_none(),
+        "an unnamed launch names no model: {receipt}"
+    );
+    assert_eq!(receipt.pointer("/model_basis").unwrap(), "lane-default");
+    let pending =
+        crate::launch_record::pending_for_provider(h.root(), "opencode", crate::claims::now_ms());
+    assert_eq!(
+        pending,
+        vec!["wk-v2u".to_string()],
+        "no vendor rides an unnamed launch: the record falls to the harness name"
+    );
+    let requests = fake.requests.lock().unwrap().clone();
+    let create = requests
+        .iter()
+        .find(|r| r.starts_with("POST /api/session "))
+        .unwrap_or_else(|| panic!("no session create: {requests:?}"));
+    let create: serde_json::Value =
+        serde_json::from_str(create.split_once('\t').unwrap().1).unwrap();
+    assert_eq!(create.pointer("/title").unwrap(), "wk-v2u");
+    assert!(
+        create.get("model").is_none(),
+        "the body names no model: the user's config decides: {create}"
+    );
+    let rules = create.pointer("/permissions").unwrap().as_array().unwrap();
+    assert!(
+        rules.contains(&serde_json::json!(
+            {"action": "external_directory", "resource": "/state/root/*", "effect": "allow"}
+        )),
+        "{rules:?}"
+    );
+}
+
 #[test]
 fn dispatch_refuses_name_collision() {
     let dir = tempfile::tempdir().unwrap();
@@ -528,20 +617,20 @@ fn an_agent_caller_is_refused_on_allow_and_a_human_falls_through() {
     let dir = tempfile::tempdir().unwrap();
     let h = home(dir.path());
     let agent = crate::spawn_gate_admission::AnswerCaller::agent("w-fix");
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &agent);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &agent);
     assert_eq!(out.exit_code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("only the user"), "{}", out.stderr);
     // The admit arms: a human caller and a deny answer pass the gate and
     // fail later on the registry read (empty home), never on the gate.
     let human = crate::spawn_gate_admission::AnswerCaller::human();
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &human);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &human);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
     assert!(out.stderr.contains("has no registry row"), "{}", out.stderr);
     // An unproven caller reads the same as an agent: no positive proof,
     // no grant.
     let unproven = crate::spawn_gate_admission::AnswerCaller::unproven();
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &unproven);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &unproven);
     assert_eq!(out.exit_code, 2, "{}", out.stderr);
-    let out = answer_registered_session_with_caller(&h, "oc", "deny", &agent);
+    let out = answer_registered_session_with_caller(&h, "oc", "deny", None, &agent);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
 }

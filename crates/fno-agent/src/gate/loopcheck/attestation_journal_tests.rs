@@ -28,4 +28,53 @@ fn global_journal_rows_are_repo_scoped_and_deduped_against_the_project_log() {
     assert_eq!(merged, String::new());
     // No repo identity resolved: the global arm contributes nothing.
     assert_eq!(missing_global_attestations(&global, "", ""), String::new());
+
+    // The store narrows the same way before the merge sees a row: no
+    // coverage row and no foreign repo. A live line it has not ingested has
+    // no columns to narrow on and still answers.
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("events.jsonl");
+    let repo = "github.com/o/r";
+    let ts = |minute: u32| format!("2026-12-01T00:{minute:02}:00Z");
+    let stored = [
+        global_attest_line(&ts(1), "aaaaaaaaaa", "feature/x", repo),
+        global_attest_line(&ts(2), "bbbbbbbbbb", "feature/x", "github.com/o/other"),
+        format!(
+            "{{\"ts\":\"{}\",\"type\":\"review_coverage\",\"source\":\"target\",\"data\":{{\"repo\":\"{repo}\"}}}}",
+            ts(3)
+        ),
+    ];
+    let mut text = stored.join("\n") + "\n";
+    std::fs::write(&journal, &text).unwrap();
+    crate::event_store::import_all(&journal).unwrap();
+    text.push_str(&global_attest_line(&ts(4), "dddddddddd", "feature/x", repo));
+    text.push('\n');
+    std::fs::write(&journal, &text).unwrap();
+    let narrowed = crate::event_store::repo_attestation_text(&journal, repo, &[]);
+    let rows: Vec<&str> = narrowed.lines().collect();
+    assert!(
+        matches!(rows.as_slice(), [stored, live]
+            if stored.contains("aaaaaaaaaa") && live.contains("dddddddddd")),
+        "{narrowed}"
+    );
+    // Named texts narrow the stored rows byte for byte. The live line still
+    // answers, and after the caller's own check nothing is lost or added.
+    let kept = |text: &str, name: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.contains(name));
+        lines.map(str::to_string).collect()
+    };
+    let whole = crate::event_store::review_text(&journal);
+    for (name, stored) in [
+        ("bbbbbbbbbb", 1),
+        ("feature/x", 2),
+        ("feature_x", 0),
+        ("FEATURE", 0),
+    ] {
+        let named = crate::event_store::review_text_naming(&journal, name);
+        assert_eq!(named.lines().count(), stored + 1, "{name}: {named}");
+        assert_eq!(kept(&named, name), kept(&whole, name), "{name}");
+    }
+    let names = ["nothing", "aaaaaaaaaa"];
+    let named = crate::event_store::repo_attestation_text(&journal, repo, &names);
+    assert_eq!(named, narrowed);
 }

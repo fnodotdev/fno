@@ -237,6 +237,95 @@ fn handover_witness_reads_the_recorded_beneficiary_not_the_reused_name() {
     );
 }
 
+/// The read (`status`) and the take (`acquire`) give one answer for one
+/// stored record, and a worker parked on a person keeps its claim.
+#[test]
+fn read_and_take_give_one_answer() {
+    use crate::claims::ClaimState::{self, Live, Stale, Suspect};
+    const HOUR: i64 = 3_600_000;
+    let seed = |case: &str, session: &str, lease_left: i64| {
+        let mut rec = witness_rec(&format!("target-session:{session}"), session);
+        rec.key = format!("node:x-{case}");
+        rec.host = crate::claims::hostname();
+        rec.machine_id = Some(crate::claims::machine_id());
+        rec.expires_at = Some(crate::claims::now_ms() + lease_left);
+        rec.pid_unavailable = true;
+        rec.schema_version = 2;
+        if case == "elsewhere" {
+            rec.host = "other-host".into();
+            rec.machine_id = Some("other-machine".into());
+        }
+        let path = crate::claims::claim_path(&rec.key, None).unwrap();
+        crate::claim_store::seed_at_path(&path, &rec);
+        (path, rec)
+    };
+    let check = |case: &str, session: &str, lease_left: i64, want: ClaimState| {
+        let (_, rec) = seed(case, session, lease_left);
+        assert_eq!(crate::claims::status(&rec.key, None).0, want, "{case} read");
+        let take = crate::claims::acquire(
+            &rec.key,
+            "target-session:next",
+            crate::claims::AcquireOpts::default(),
+        );
+        let held = matches!(take, crate::claims::AcquireOutcome::HeldByOther { .. });
+        assert_eq!(held, want != Stale, "{case} take: {take:?}");
+    };
+    let exited = "9550b352-0000-4000-8000-000000000000";
+    let rows = serde_json::json!([
+        {
+            "name": "w-live", "status": "live", "harness": "claude", "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z", "harness_session_id": "s-live",
+            "pid": std::process::id(), "pid_start_time": own_pid_start(),
+        },
+        {
+            "name": "w-parked", "status": "orphaned", "harness": "claude", "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z", "harness_session_id": "s-parked",
+            "liveness": "alive", "liveness_measured_at": z_stamp(10),
+        },
+        {
+            "name": "w-exited", "status": "exited", "harness": "claude", "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z", "harness_session_id": exited,
+        },
+    ]);
+    with_registry(rows, || {
+        check("live", "s-live", HOUR, Live);
+        check("parked", "s-parked", -60_000, Live);
+        // Control: the probe itself reads this session unreachable.
+        let probe = crate::truth_probe::family1_truth_probe(exited).expect("probe answers");
+        assert_eq!(probe.reachability.as_deref(), Some("unreachable"));
+        check("unreachable", exited, HOUR, Suspect);
+        check("norow", "s-norow", HOUR, Suspect);
+        check("elsewhere", exited, HOUR, Suspect);
+        check(
+            "ended",
+            "s-ended",
+            -crate::claims::UNRESOLVED_GRACE_MS - 60_000,
+            Stale,
+        );
+        // A record that changes under the witness stays held.
+        let (path, rec) = seed("changed", "s-before", HOUR);
+        let witness = |_: &crate::claims::ClaimRecord| {
+            let mut moved = rec.clone();
+            moved.session_id = Some("s-after".into());
+            crate::claim_store::seed_at_path(&path, &moved);
+            crate::claims::SessionLiveness::Absent
+        };
+        let take = crate::claims::acquire_with_session_witness(
+            &rec.key,
+            "target-session:next",
+            crate::claims::AcquireOpts::default(),
+            Some(&witness),
+        );
+        assert!(
+            matches!(take, crate::claims::AcquireOutcome::HeldByOther { .. }),
+            "{take:?}"
+        );
+    });
+    with_registry(serde_json::json!("unreadable"), || {
+        check("unreadable", "s-unreadable", HOUR, Suspect);
+    });
+}
+
 // ---- the served-liveness tier ------------------------------------------
 
 /// The 20-byte Z stamp `rfc3339_like_to_secs` accepts, generated at test
@@ -538,4 +627,198 @@ fn opencode_session_rung_answers_from_the_session_record() {
         }
     }
     let _ = std::fs::remove_dir_all(db.parent().unwrap());
+}
+
+#[test]
+fn idle_shared_host_witness_preserves_only_unexpired_leases() {
+    with_claims_root(tempfile::tempdir().unwrap().path(), || {
+        let root = tempfile::tempdir().unwrap();
+        let now = crate::claims::now_ms();
+        let _boot = crate::claims::EnvVarGuard::set("FNO_TEST_BOOT_EPOCH_MS", "1");
+        let at = chrono::DateTime::from_timestamp(now / 1000 - 3 * 86400, 0)
+            .unwrap()
+            .to_rfc3339();
+        std::fs::write(root.path().join("rollout-idle-session.jsonl"), format!("{}\n", serde_json::json!({"type":"response_item", "timestamp":at, "payload":{"type":"message"}}))).unwrap();
+        let mut rec = witness_rec("target-session:idle-session", "idle-session");
+        rec.harness = Some("codex".into());
+        rec.pid = Some(std::process::id() as i32);
+        rec.host = crate::claims::hostname();
+        rec.machine_id = Some(crate::claims::machine_id());
+        let index = rung_index(Default::default());
+        index.borrow_mut().as_mut().unwrap().served.insert(
+            "idle-session".into(),
+            (Some("alive".into()), Some(chrono::Utc::now().to_rfc3339())),
+        );
+        for (name, expiry, expected) in [
+            (
+                "expired",
+                now - 2 * 3600 * 1000,
+                crate::claims::ClaimState::Stale,
+            ),
+            (
+                "parked",
+                now + 20 * 3600 * 1000,
+                crate::claims::ClaimState::Suspect,
+            ),
+        ] {
+            rec.expires_at = Some(expiry);
+            let memo = std::cell::RefCell::new(std::collections::HashMap::from([(
+                "idle-session".into(),
+                crate::claims::SessionLiveness::Live(REGISTRY_SERVED_LIVE),
+            )]));
+            let roster = std::cell::RefCell::new(None);
+            let witness = |rec: &crate::claims::ClaimRecord| {
+                session_liveness_answer(rec, &index, &memo, None, true, Some(root.path()), &roster)
+            };
+            assert!(
+                matches!(witness(&rec), crate::claims::SessionLiveness::Unresolved),
+                "{name}"
+            );
+            let (state, _) = crate::claims::classify_with_basis_and_exclusivity(
+                &rec,
+                Some(now),
+                &|_| crate::claims::probe_pid(std::process::id() as i32),
+                None,
+                Some(&witness),
+            );
+            assert_eq!(state, expected, "{name}");
+            let path = crate::claims::claim_path(&rec.key, None).unwrap();
+            crate::claim_store::seed_at_path(&path, &rec);
+            let outcome = crate::claims::acquire_with_session_witness(
+                &rec.key,
+                "peer",
+                crate::claims::AcquireOpts {
+                    pid: Some(std::process::id()),
+                    ..Default::default()
+                },
+                Some(&witness),
+            );
+            if name == "parked" {
+                assert!(
+                    matches!(outcome, crate::claims::AcquireOutcome::HeldByOther { .. }),
+                    "{outcome:?}"
+                );
+            } else {
+                assert!(
+                    matches!(outcome, crate::claims::AcquireOutcome::Acquired(_)),
+                    "{outcome:?}"
+                );
+            }
+        }
+    });
+}
+
+/// A claim dies with its process only when nothing else runs the session.
+#[test]
+fn crash_death_refuses_whatever_could_still_be_running() {
+    let registry = |live_row: bool| {
+        let mine = std::process::id();
+        SessionRegistryIndex {
+            known: true,
+            by_session: live_row
+                .then(|| ("s-crash".to_string(), (mine, own_pid_start())))
+                .into_iter()
+                .collect(),
+            by_name: Default::default(),
+            by_fno_id: Default::default(),
+            served: Default::default(),
+            rows: Default::default(),
+        }
+    };
+    let nothing = |_: &str| None;
+    let mut rec = witness_rec("target-session:s-crash", "s-crash");
+    rec.pid = Some(dead_child_pid() as i32);
+    rec.machine_id = Some(crate::claims::machine_id());
+    assert!(crash_death(&rec, "s-crash", &registry(false), &nothing));
+    assert!(!crash_death(&rec, "s-crash", &registry(true), &nothing));
+    let mut unread = registry(false);
+    unread.known = false;
+    assert!(!crash_death(&rec, "s-crash", &unread, &nothing));
+    assert!(!crash_death(&rec, "s-crash", &registry(false), &|_| Some(
+        "held".into()
+    )));
+    // A parked job holds; a finished or unlisted one lets go.
+    let listed = |state: &str| {
+        let mut job = crate::claude_roster::ClaudeAgentRow::new("436aaa74", Some(state));
+        job.session_id = Some("s-crash-parked".into());
+        crate::claude_roster::ClaudeAgentsSnapshot::known(vec![job])
+    };
+    assert!(roster_hold(&listed("blocked"), "s-crash-parked").is_some());
+    assert!(roster_hold(&listed("done"), "s-crash-parked").is_none());
+    let unread = crate::claude_roster::ClaudeAgentsSnapshot::unknown("timed out");
+    assert!(roster_hold(&unread, "s-crash-parked").is_some());
+    let mut codex = rec.clone();
+    codex.harness = Some("codex".into());
+    assert!(!crash_death(&codex, "s-crash", &registry(false), &nothing));
+    let mut elsewhere = rec.clone();
+    elsewhere.host = "other-host".into();
+    elsewhere.machine_id = Some("other-machine".into());
+    assert!(!crash_death(
+        &elsewhere,
+        "s-crash",
+        &registry(false),
+        &nothing
+    ));
+    let mut running = rec.clone();
+    running.pid = Some(std::process::id() as i32);
+    assert!(!crash_death(
+        &running,
+        "s-crash",
+        &registry(false),
+        &nothing
+    ));
+}
+
+/// A dead holder's claim inside its lease is taken only on proof that the
+/// session ended: the start path's acquire asks the same witness as `status`.
+#[test]
+fn acquire_takes_a_dead_holders_claim_only_on_proof() {
+    with_registry(serde_json::json!([]), || {
+        let _path = crate::path_test_guard();
+        let temp = tempfile::TempDir::new().unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let old_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", &bin);
+        let take = |holder: &str, pid: u32| {
+            let opts = crate::claims::AcquireOpts {
+                pid: Some(pid),
+                ttl_ms: Some(3_600_000),
+                root: Some(temp.path().to_path_buf()),
+                events_dir: Some(temp.path().to_path_buf()),
+                identity: Some(("5c0f1e2d-dead".into(), "claude".into())),
+                ..Default::default()
+            };
+            crate::claims::acquire("node:x-t", holder, opts)
+        };
+        let taken = |outcome: crate::claims::AcquireOutcome| {
+            matches!(outcome, crate::claims::AcquireOutcome::Acquired(_))
+        };
+        assert!(taken(take(
+            "target-session:5c0f1e2d-dead",
+            dead_child_pid()
+        )));
+        crate::write_exec_stub(&bin, "claude", "#!/bin/sh\nexit 1\n");
+        assert!(
+            !taken(take("target-session:next", std::process::id())),
+            "unread roster"
+        );
+        crate::write_exec_stub(
+            &bin,
+            "claude",
+            "#!/bin/sh\nprintf '%s' '{\"agents\":[{\"kind\":\"background\",\"short_id\":\"5c0f1e2d\",\"session_id\":\"5c0f1e2d-dead\",\"state\":\"done\"}]}'\n",
+        );
+        assert!(
+            taken(take("target-session:next", std::process::id())),
+            "finished job"
+        );
+        assert!(
+            !taken(take("target-session:third", std::process::id())),
+            "live holder"
+        );
+        match old_path {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+    });
 }

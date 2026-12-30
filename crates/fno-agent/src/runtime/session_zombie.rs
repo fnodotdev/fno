@@ -75,7 +75,9 @@ pub fn sweep(home: &AgentsHome, emitter: &EventEmitter, cwd: &Path) {
     let store = signal::Store::for_home(home);
     for e in candidates {
         let truth = truths.get(&registry_truth_handle(e));
-        let served = rendered_status_from_truth(truth);
+        // The reap judges on the awake clock: after a reboot the time a
+        // session sat powered off is not silence it chose.
+        let served = rendered_status_from_truth(truth, crate::truth_probe::AgeClock::Awake);
         let served = match synthetic_tail_row(e, &listing) {
             Some(tail) => crate::synthetic_tail::status_override(served, tail.why),
             None => served,

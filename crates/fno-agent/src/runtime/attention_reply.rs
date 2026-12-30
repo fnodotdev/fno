@@ -300,9 +300,9 @@ pub fn tick_answers(
                 // file lane): the delivery row decides whether that lane also
                 // delivered, not the close itself.
                 state.cleared = true;
-                if delivered_row_exists(item_id) {
+                if let Some(outcome) = delivered_outcome(item_id) {
                     state.rung = "mail".into();
-                    state.outcome = "landed".into();
+                    state.outcome = outcome;
                     state.evidence =
                         "question closed by another lane; its clear mailed the asker".into();
                     acted += 1;
@@ -324,9 +324,9 @@ pub fn tick_answers(
         // rung: the fold is seconds stale, so the rung door re-reads the
         // journal before any send. A resume typed in that gap is the second
         // copy the one-copy rule refuses.
-        if delivered_row_exists(item_id) {
+        if let Some(outcome) = delivered_outcome(item_id) {
             state.rung = "mail".into();
-            state.outcome = "landed".into();
+            state.outcome = outcome;
             state.evidence = "the answer endpoint's own mail already delivered".into();
             acted += 1;
             emit_delivery(state);
@@ -474,7 +474,8 @@ fn run_resume(
         .unwrap_or_default();
     let argv = vec![
         "fno".into(),
-        "agents".into(),
+        "agent".into(),
+        "session".into(),
         "resume".into(),
         sid.clone(),
         "--message".into(),
@@ -482,7 +483,7 @@ fn run_resume(
         "--from-name".into(),
         "fno/questions".into(),
     ];
-    // The offset is the PRE-resume transcript length: `fno agent resume`
+    // The offset is the PRE-resume transcript length: `fno agent session resume`
     // delivers synchronously, so a marker injected before this runner returns
     // must sit after the offset the confirm scan reads from, not before it.
     let pre_len =
@@ -496,8 +497,12 @@ fn run_resume(
 /// The resume message: the answer plus the question id, so the asker can
 /// dedupe a double delivery and the ladder can confirm the landing.
 fn resume_message(state: &ReplyState) -> String {
+    let graph = crate::graph_get::default_graph_path();
+    let note = crate::question_clear::answer_caveat(&graph, &state.item_id)
+        .map(|caveat| format!(" {}", caveat.note()))
+        .unwrap_or_default();
     format!(
-        "Answer to your question {}: {}. If you already have this answer, ignore this copy.",
+        "Answer to your question {}: {}. If you already have this answer, ignore this copy.{note}",
         crate::numbers::display(&state.item_id),
         state.answer
     )
@@ -516,7 +521,7 @@ fn delegate_message(state: &ReplyState, item: &AttentionItem) -> String {
         .unwrap_or("<node>");
     format!(
         "The user handed question {id} ({title}), asked by {asker}, to you. Reversible: {rev}. \
-         Decide it yourself and record it with fno backlog decide {node} if it is reversible \
+         Decide it yourself and record it with fno inbox decide {node} if it is reversible \
          (yes or costly); if you judge it irreversible after all, ask the user again with \
          fno inbox outstanding ask --question-file, carrying the same options and naming {id} \
          in the question.",
@@ -538,7 +543,6 @@ fn mail_note(
     };
     let argv = vec![
         "fno".into(),
-        "agents".into(),
         "mail".into(),
         "send".into(),
         asker.clone(),
@@ -569,7 +573,6 @@ fn mail_team(
 ) {
     let argv = vec![
         "fno".into(),
-        "agents".into(),
         "mail".into(),
         "send".into(),
         holder.to_string(),
@@ -657,9 +660,36 @@ fn transcript_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
+pub(crate) fn render_answer_text(
+    item: Option<&AttentionItem>,
+    option: Option<u64>,
+    words: &str,
+    done: bool,
+) -> String {
+    if let Some(n) = option {
+        let text = item
+            .and_then(|item| item.options.iter().find(|option| option.n as u64 == n))
+            .map(|option| option.text.clone())
+            .unwrap_or_else(|| format!("option {n}"));
+        return if words.is_empty() {
+            text
+        } else {
+            format!("{text} - notes: {words}")
+        };
+    }
+    if !words.is_empty() {
+        words.to_string()
+    } else if done {
+        "done".to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// Fold the unsuperseded `attention_answer` rows: id -> (sink, answer text,
 /// delegate). The answer text maps the row's option onto the item's option
-/// text when the projection has the item; words and done stand alone.
+/// text when the projection has the item, with the row's notes after it;
+/// words and done stand alone.
 fn fold_answer_rows(
     items: &[AttentionItem],
 ) -> Result<
@@ -717,21 +747,13 @@ fn fold_answer_rows(
                 .unwrap_or("")
                 .to_string()
         };
-        let text = match (
+        let item = items.iter().find(|item| item.id == id);
+        let text = render_answer_text(
+            item,
             data.get("option").and_then(Value::as_u64),
-            field("words"),
-            data.get("done").and_then(Value::as_bool),
-        ) {
-            (Some(n), _, _) => items
-                .iter()
-                .find(|i| i.id == id)
-                .and_then(|i| i.options.iter().find(|o| o.n as u64 == n))
-                .map(|o| o.text.clone())
-                .unwrap_or_else(|| format!("option {n}")),
-            (_, w, _) if !w.is_empty() => w,
-            (_, _, Some(true)) => "done".to_string(),
-            _ => String::new(),
-        };
+            &field("words"),
+            data.get("done").and_then(Value::as_bool) == Some(true),
+        );
         let delegate = data.get("delegate").and_then(Value::as_bool) == Some(true);
         out.push((id.to_string(), sink, text, delegate));
     }
@@ -803,8 +825,13 @@ fn emit_delivery(state: &mut ReplyState) {
 /// The answer endpoint's accepted send, recorded as the ladder's terminal
 /// delivery row: the answer is on its way exactly once through that send,
 /// so the ladder never adds its resume copy on top.
-pub(crate) fn mark_endpoint_delivery(item_id: &str, evidence: &str, session_id: Option<&str>) {
-    let mut fields = endpoint_delivery_fields(item_id, evidence, session_id);
+pub(crate) fn mark_endpoint_delivery(
+    item_id: &str,
+    outcome: &str,
+    evidence: &str,
+    session_id: Option<&str>,
+) {
+    let mut fields = endpoint_delivery_fields(item_id, outcome, evidence, session_id);
     fields.insert(
         "at".into(),
         serde_json::Value::from(chrono::Utc::now().to_rfc3339()),
@@ -818,40 +845,51 @@ pub(crate) fn mark_endpoint_delivery(item_id: &str, evidence: &str, session_id: 
 /// The fields of the endpoint's delivery row, minus the timestamp.
 fn endpoint_delivery_fields(
     item_id: &str,
+    outcome: &str,
     evidence: &str,
     session_id: Option<&str>,
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut fields = serde_json::Map::new();
     fields.insert("item_id".into(), serde_json::Value::from(item_id));
     fields.insert("rung".into(), serde_json::Value::from("mail"));
-    fields.insert("outcome".into(), serde_json::Value::from("landed"));
+    fields.insert("outcome".into(), serde_json::Value::from(outcome));
     fields.insert("evidence".into(), serde_json::Value::from(evidence));
     fields.insert("session_id".into(), session_id.map(str::to_string).into());
     fields.insert("holder".into(), Option::<String>::None.into());
     fields
 }
 
-/// Whether the journal holds an `attention_delivery` row for `item_id`.
+/// The outcome of the journal's `attention_delivery` row for `item_id`: the
+/// ladder repeats it, so a held answer never reads as landed.
 /// The tick's fold happens once at the top; the endpoint's row can land
 /// seconds later, so the rung door re-reads before it sends.
-fn delivered_row_exists(item_id: &str) -> bool {
+fn delivered_outcome(item_id: &str) -> Option<String> {
     let home = crate::paths::AgentsHome::from_env();
     let path = crate::provider_cap::questions_path(&home);
     let Ok(raw) = crate::event_store::journal_text_checked(
         &path,
         &crate::event_store::EventQuery::of_types(&[]),
     ) else {
-        return false;
+        return None;
     };
-    crate::event_store::activity_text(&raw).lines().any(|line| {
-        serde_json::from_str::<Value>(line).is_ok_and(|v| {
-            v.get("type").and_then(Value::as_str) == Some("attention_delivery")
-                && v.get("data")
-                    .and_then(|d| d.get("item_id"))
-                    .and_then(Value::as_str)
-                    == Some(item_id)
-        })
-    })
+    crate::event_store::activity_text(&raw)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<DeliveryLine>(line).ok())
+        .find(|row| row.kind == "attention_delivery" && row.data.item_id == item_id)
+        .map(|row| row.data.outcome)
+}
+
+#[derive(serde::Deserialize)]
+struct DeliveryLine {
+    #[serde(rename = "type")]
+    kind: String,
+    data: DeliveryLineData,
+}
+
+#[derive(serde::Deserialize)]
+struct DeliveryLineData {
+    item_id: String,
+    outcome: String,
 }
 
 /// The bounded `fno` shellout the effects run through: stdin closed, 30 s

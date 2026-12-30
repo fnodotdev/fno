@@ -1,6 +1,6 @@
 # fno overhead measurement and the deferred daemon
 
-**Status:** Decision recorded 2026-05-14. Daemon feature deferred. Re-measure quarterly or whenever the fno call surface changes materially.
+**Status:** Decision recorded 2026-05-14. This page is a dated record of the Python command line. The Rust binaries replaced that code, and the measurement script is gone. To measure fno today, use `fno doctor footprint`.
 
 This document records the strategic decision made by the fno-daemon plan's Phase 0 measurement gate, the methodology used, and the conditions under which the decision should be revisited.
 
@@ -12,7 +12,7 @@ Per the plan's decision rule:
 
 | Aggregate ratio | Decision | Action |
 |---|---|---|
-| `< 0.15` | `abort_daemon` | Switch focus to lazy-imports refactor in `cli/src/fno/cli.py` |
+| `< 0.15` | `abort_daemon` | Switch focus to a lazy-imports refactor of the Python command line |
 | `0.15 <= ratio < 0.30` | `reads_only_v1` | Ship daemon with 8 read handlers; skip the 4 write handlers |
 | `>= 0.30` | `full_v1` | Ship full daemon (8 reads + 4 writes) per the original spec |
 
@@ -22,7 +22,7 @@ The decision is `abort_daemon`. The backlog node is marked `status: deferred` wi
 
 The daemon was a 2-4 week scope. The `/think panel` pass that preceded the plan demanded measurement-first rather than implementation-first because the same latency wins (subprocess startup cost) can be achieved by a lazy-imports refactor in `cli.py` at 2-3 days of work. The strategic gate exists to detect this case quickly.
 
-Phase 0 took roughly one target iteration. The measurement harness lives at `cli/benchmarks/measure_fno_in_target.py` and is re-runnable.
+Phase 0 took roughly one target iteration. A Python script took the measurement. It left with the Python runtime.
 
 ## Methodology
 
@@ -32,7 +32,7 @@ There were no `fno_invoked` or `fno_completed` events in `.fno/events.jsonl` to 
 
 2. **Probe hardening.** Each subprocess invocation runs with `timeout=10s`. Probes that return non-zero, time out, or signal-kill (negative returncode) are dropped from the sample rather than averaged in as fast 0ms runs. If more than 25% of probes fail the run aborts with a clear `RuntimeError`. This guard was added after sigma-review caught the silent-failure mode.
 
-3. **Per-session estimation.** The harness multiplies the median per-call latency by the per-command expected count per phase, tallied by grepping `skills/target/`, `skills/operator/`, `hooks/`, and the do/check-pr/sigma-review skill bodies for `fno <command>` invocations.
+3. **Per-session estimation.** The harness multiplied the median call time by the expected number of calls per phase. A search of the skills and hooks gave that number.
 
 4. **Session sample.** Sampled sessions come from `.fno/ledger.json`, filtered to those with the `do` phase and duration greater than 3 minutes. Eight sessions met the criteria, ranging from 3.4 min to 121 min total wall time.
 
@@ -40,30 +40,14 @@ There were no `fno_invoked` or `fno_completed` events in `.fno/events.jsonl` to 
 
 6. **Conservative bounding.** The 19-calls-per-session estimate from the skill grep is a lower bound. Doubling it still yields a ratio of ~0.004 — 37x below the 15% threshold. The decision is robust to a substantial undercount.
 
-The raw per-session timings are committed at `cli/benchmarks/fno_in_target_results.json`. The decision artifact at `.fno/measurements/2026-05-14-fno-daemon-baseline.md` lists sampled session IDs and provides the full table.
+The raw per-session timings left with the script. The decision artifact at `.fno/measurements/2026-05-14-fno-daemon-baseline.md` lists sampled session IDs and provides the full table.
 
-## When to re-measure
+## Limits of this result
 
-The decision should be revisited if any of the following change materially:
+The measurement priced the start of a Python process. That cost does not exist in the Rust binaries, so the ratio does not describe the current `fno`. Do not use 0.22% as a current figure. If someone proposes a daemon for speed again, take a new measurement first.
 
-- The `fno` CLI gains many new commands or one or more commands become substantially slower (e.g., a new command that does heavy IO becomes hot-path).
-- Target's call mix shifts toward more `fno` invocations per phase.
-- Python subprocess startup cost increases (e.g., the lazy-imports refactor lands and the baseline per-call latency changes).
-- The wall-time denominator shifts because target phases get faster overall (the ratio matters in proportion to phase work, not absolute call time).
+## What the work left behind
 
-To re-measure, follow the operational guide at `docs/guides/measuring-fno-overhead.md`.
+The decision artifact at `.fno/measurements/2026-05-14-fno-daemon-baseline.md` was written on the machine that ran the measurement. Git does not track it.
 
-## What this work delivers
-
-Even though the daemon was not built, this work is durable:
-
-1. **The decision artifact** at `.fno/measurements/2026-05-14-fno-daemon-baseline.md` is a written, auditable record that the team considered the daemon, measured carefully, and chose the lazy-imports path instead. Future contributors who think "we should build a daemon" can find this record and either accept the rationale or re-measure.
-
-2. **The measurement harness** at `cli/benchmarks/measure_fno_in_target.py` is reusable. It will re-run any time conditions warrant.
-
-3. **A canonical `phase_0_decision()` event builder** in `cli/src/fno/events/__init__.py` for future measurement-gated plans, so they emit schema-valid events rather than reproducing the envelope-shape bug found here.
-
-## Related decisions
-
-- The proposed alternative — lazy imports in `cli/src/fno/cli.py` — has no current backlog node. When opened, it should reference this decision in its motivation section so the chain of reasoning is preserved.
-- ~~The `fno doctor event emit` command used the legacy `events/log.py` path. That path produced a `payload` envelope incompatible with schema validation. The new builder bypassed the bug only for `phase_0_decision`. A separate fix still needed to align every event type.~~ Follow-up work fixed this. `fno doctor event emit` now uses `events._build` plus `append_event` for every event type. `--data` is canonical. `--payload` remains a deprecated alias and prints a stderr warning.
+This decision preferred a lazy-imports refactor. The Rust port later removed the Python command line, so that refactor has nothing left to change.

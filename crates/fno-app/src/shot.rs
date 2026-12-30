@@ -15,14 +15,24 @@ use crate::{MainView, ShotOptions};
 const THEME_DARK: &str = "footnote-superscript";
 const THEME_LIGHT: &str = "footnote-paper";
 
-/// The shot window's frame in points.
-const SHOT_SIZE: (f32, f32) = (1280.0, 800.0);
+/// The shot window's frame in points, set once from the options.
+static SHOT_SIZE: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+
+fn shot_size() -> (f32, f32) {
+    // The default window's size, so a shot shows what a user sees at launch.
+    *SHOT_SIZE.get_or_init(|| (1360.0, 840.0))
+}
 
 /// How long the shot waits for the board feeds to settle. The questions
 /// read alone may take its own 30 s timeout on a busy machine, so the
 /// budget sits above it: a frame is never captured while a section still
 /// reads "reading…".
 const SETTLE_BUDGET: Duration = Duration::from_secs(45);
+/// The demo repo's branch name. Long on purpose: the session panel's
+/// environment card reads the pane repo's real branch, so an overlong name
+/// is what makes the baseline shot show a card line clipped without an
+/// ellipsis. demo_seat pins the same name into the header.
+pub(super) const DEMO_BRANCH: &str = "feat/session-panel-overlong-branch-name-clip-demo";
 
 /// The poll cadence while the feeds settle.
 const SETTLE_POLL: Duration = Duration::from_millis(150);
@@ -44,6 +54,8 @@ const RAISE_SETTLE: Duration = Duration::from_millis(50);
 
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
+    SHOT_SIZE.get_or_init(|| opts.size);
+    let (hq, agents) = (opts.hq, opts.agents);
     // The PR-row demo stamp: the shot frames paint one agent row's PR
     // tokens and can open its sheet without a world that has PR rows.
     crate::pr_sheet::enable_demo();
@@ -55,6 +67,13 @@ pub fn run(opts: ShotOptions) -> i32 {
         return 2;
     };
     let mode = opts.mode.unwrap_or(MainView::Orchestration);
+    let mods_state = (mode == MainView::Mods).then(|| {
+        opts.out
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
     let find = opts.find;
     let out = opts.out.clone();
     let family = opts.font.clone();
@@ -69,6 +88,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
     let diff = opts.diff;
+    let mail = opts.mail;
     // Pre-warm before gpui starts: connect and drain to the world's
     // first layout on plain sockets, so the one frame the window paints
     // synchronously at open carries the world's data. gpui draws once at
@@ -90,8 +110,7 @@ pub fn run(opts: ShotOptions) -> i32 {
         // below never becomes key (focus: false), so the user's key
         // window is untouched through the whole run.
         // SAFETY: plain read on this process's own NSApplication.
-        let app: *mut AnyObject =
-            unsafe { msg_send![class!(NSApplication), sharedApplication] };
+        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
         // SAFETY: plain setter on this process's own NSApplication; the
         // value 1 is NSApplicationActivationPolicyAccessory, so the
         // process never activates and no Dock icon appears.
@@ -99,9 +118,14 @@ pub fn run(opts: ShotOptions) -> i32 {
         let out = out.clone();
         let family = family.clone();
         let open = cx.open_window(shot_window_options(), move |window, cx| {
-            crate::window::root_for_shot(
+            configure_shot_window(cx);
+            let root = crate::window::root_for_shot(
                 &session,
-                mode,
+                if mods_state.is_some() {
+                    MainView::Terminal
+                } else {
+                    mode
+                },
                 pinned,
                 warmed,
                 family,
@@ -117,91 +141,104 @@ pub fn run(opts: ShotOptions) -> i32 {
                 harness,
                 first_run,
                 diff,
+                agents,
+                mail,
                 window,
                 cx,
-            )
+            );
+            if let Some(state) = mods_state {
+                let state = [
+                    "connectors",
+                    "skills",
+                    "confirm",
+                    "failed",
+                    "sign-in",
+                    "layout",
+                    "shipped",
+                    "fno",
+                ]
+                .into_iter()
+                .find(|s| state.contains(s))
+                .unwrap_or("plugins");
+                root.update(cx, |root, _| {
+                    crate::mods::seed_claude_shot(&mut root.ext, state);
+                    root.main = MainView::Mods;
+                });
+            }
+            root
         });
-        let Ok(handle) = open else {
-            eprintln!("fno-app --shot: the window did not open");
-            quit_shot(cx, 1);
-            return;
-        };
-        // The fade lands in the same run-loop turn as the open, before
-        // the window server's first composite: alpha one percent, mouse
-        // events pass through, floating level. The user's screen shows
-        // no frame of the birth. The tile color-precision lock does not
-        // need a full-alpha birth: the lock re-arms on any full-alpha
-        // present (measured: a window faded at open captures 244k
-        // distinct colors after the capture phase's raise, identical to
-        // an always-full-alpha control), so the birth composite's alpha
-        // is irrelevant. What the capture needs is a composited window
-        // at visible occlusion, which the floating level keeps true
-        // under covering windows. Off-screen birth is not an option:
-        // an off-screen window never composites (gpui's display link
-        // gates on the occlusion visible bit) and the capture tool
-        // cannot image it at all (both measured).
-        // SAFETY: NSApp enumeration over this process's own windows only.
-        let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
-            eprintln!("fno-app --shot: the shot window did not open");
-            quit_shot(cx, 1);
-            return;
-        };
-        // SAFETY: setter on the window this process owns; the floating
-        // level keeps occlusion visible under covering windows.
-        let _: () = unsafe { msg_send![w, setLevel: 3isize] };
-        // SAFETY: setter on the window this process owns; mouse events
-        // pass through, so nothing the user clicks reaches the window.
-        let _: () = unsafe { msg_send![w, setIgnoresMouseEvents: true] };
-        // SAFETY: setter on the window this process owns; sharing stays
-        // read-only, the spelling the capture service accepts.
-        let _: () = unsafe { msg_send![w, setSharingType: 1usize] };
-        // SAFETY: setter on the window this process owns; one-percent
-        // alpha composites the window without showing it.
-        let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
-        // The read-back shows what the window itself claims, so a
-        // reverted setter never hides behind the server-side read.
-        // SAFETY: plain read of the window's own level claim.
-        let level_after: isize = unsafe { msg_send![w, level] };
-        // SAFETY: plain read of the window's own alpha claim.
-        let alpha_after: f64 = unsafe { msg_send![w, alphaValue] };
-        eprintln!(
-            "fno-app --shot: window birth at one percent: level={level_after} alpha={alpha_after} occlusion={occl}"
-        );
         cx.spawn(async move |cx| {
-            // The board feeds land after the first paint. Poll the
-            // board's settled flag, refresh once the feeds land, then
-            // capture. The display link keeps running (the window stays
-            // composited at visible occlusion), so the refresh presents
-            // for real. The optional tap posts after the settle so the
-            // fold it opens presents before the capture.
-            if !settle_then_tap(cx, &handle, w, tap, ui, keys.as_deref()).await {
-                eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
-                remove_pin_dir(&pin_dir());
-                cx.update(|app| app.quit());
-                std::process::exit(1);
-            }
-            // Hold mode: leave the near-invisible composited window up
-            // for a foreign capturer, skip the raise and the capture.
-            // A foreign capture during hold reads one-percent precision
-            // (the raise is skipped): enough for layout, never for a
-            // color proof. Diagnostics only; the shot door never sets it.
-            let code = if hold {
-                eprintln!("fno-app --shot: hold mode: the capture is skipped");
-                std::thread::sleep(std::time::Duration::from_secs(8));
-                0
-            } else {
-                // This instant is the shot's only visible window, a few
-                // frames longer than the capture tool's runtime.
-                capture_raised(cx, &handle, w, &out).await
-            };
-            if code != 0 {
-                eprintln!("fno-app --shot: the capture failed");
-            }
-            cx.update(|app| quit_shot(app, code));
+            finish_shot(cx, open, hold, hq, tap, ui, keys.as_deref(), &out).await;
         })
         .detach();
     });
     0
+}
+
+async fn finish_shot(
+    cx: &mut gpui::AsyncApp,
+    open: gpui::Task<gpui::Result<gpui::WindowHandle<crate::window::Root>>>,
+    hold: bool,
+    hq: Option<crate::HqShot>,
+    tap: Option<(f64, f64)>,
+    ui: Option<crate::UiShot>,
+    keys: Option<&str>,
+    out: &std::path::Path,
+) {
+    let handle = match open.await {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("fno-app --shot: the window did not open: {error}");
+            cx.update(|cx| quit_shot(cx, 1));
+            return;
+        }
+    };
+    let w = cx.update(|cx| {
+        // SAFETY: NSApp enumeration over this process's own windows only.
+        let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
+            eprintln!("fno-app --shot: the shot window did not open");
+            remove_pin_dir(&pin_dir());
+            cx.quit();
+            std::process::exit(1);
+        };
+        // SAFETY: plain read of the window's own alpha claim.
+        let alpha_after: f64 = unsafe { msg_send![w, alphaValue] };
+        eprintln!("fno-app --shot: window birth alpha={alpha_after} occlusion={occl}");
+        if (alpha_after - 0.01).abs() > 0.001 {
+            eprintln!(
+                "fno-app --shot: window alpha read back as {alpha_after}, expected about 0.01"
+            );
+            remove_pin_dir(&pin_dir());
+            cx.quit();
+            std::process::exit(1);
+        }
+        w
+    });
+    // The board feeds land after the first paint. Poll the board's settled flag,
+    // refresh once the feeds land, then capture. The display link keeps running
+    // at visible occlusion so the refresh presents for real. The optional tap
+    // posts after the settle so the fold it opens presents before the capture.
+    if !settle_then_tap(cx, &handle, w, hq, tap, ui, keys).await {
+        eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
+        remove_pin_dir(&pin_dir());
+        cx.update(|app| app.quit());
+        std::process::exit(1);
+    }
+    // Hold mode leaves the near-invisible composited window up for a foreign
+    // capturer, skips the raise and capture, and reads one-percent precision.
+    let code = if hold {
+        eprintln!("fno-app --shot: hold mode: the capture is skipped");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        0
+    } else {
+        // This is the shot's only visible window, a few frames longer than the
+        // capture tool's runtime.
+        capture_raised(cx, &handle, w, out).await
+    };
+    if code != 0 {
+        eprintln!("fno-app --shot: the capture failed");
+    }
+    cx.update(|app| quit_shot(app, code));
 }
 
 /// End the shot with `code`: the pin dir goes first. A quit ends the
@@ -215,12 +252,40 @@ fn quit_shot(cx: &mut App, code: i32) {
     }
 }
 
-/// The shot window: a fixed, undecorated 1280x800 tile at (60, 60).
+/// Hide the shot before its first draw so no full-alpha frame reaches the screen.
+fn configure_shot_window(cx: &mut App) {
+    // SAFETY: NSApp enumeration over this process's own windows only.
+    let Some((_, _, _, w)) = (unsafe { shot_window_id() }) else {
+        eprintln!("fno-app --shot: the shot window is missing during root creation");
+        remove_pin_dir(&pin_dir());
+        cx.quit();
+        std::process::exit(1);
+    };
+    // The tile's precision lock re-arms on a full-alpha present. Measured:
+    // fading at birth and raising for capture yields the same 244k colors as
+    // an always-full-alpha control.
+    // Off-screen windows never composite because GPUI gates its display link
+    // on visible occlusion, and the capture tool cannot image them.
+    // SAFETY: setter on the window this process owns; the floating
+    // level keeps occlusion visible under covering windows.
+    let _: () = unsafe { msg_send![w, setLevel: 3isize] };
+    // SAFETY: setter on the window this process owns; mouse events
+    // pass through, so nothing the user clicks reaches the window.
+    let _: () = unsafe { msg_send![w, setIgnoresMouseEvents: true] };
+    // SAFETY: setter on the window this process owns; sharing stays
+    // read-only, the spelling the capture service accepts.
+    let _: () = unsafe { msg_send![w, setSharingType: 1usize] };
+    // SAFETY: setter on the window this process owns; one-percent
+    // alpha composites the window without showing it.
+    let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
+}
+
+/// The shot window: a fixed, undecorated tile at (60, 60).
 fn shot_window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(60.0), px(60.0)),
-            size(px(SHOT_SIZE.0), px(SHOT_SIZE.1)),
+            size(px(shot_size().0), px(shot_size().1)),
         ))),
         titlebar: None,
         focus: false,
@@ -278,9 +343,7 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
 fn seed_repo(dir: &std::path::Path) {
     let git = |args: &[&str]| {
         fno::process_admission::std_output(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
+            fno_proto::git::git_at(dir)
                 .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
                 .args(["-c", "user.email=demo@example.invalid"])
                 .args(args)
@@ -290,16 +353,32 @@ fn seed_repo(dir: &std::path::Path) {
         .is_ok_and(|o| o.status.success())
     };
     let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).is_ok();
-    let seeded = git(&["init", "-q", "-b", "feat/session-panel"])
+    let seeded = git(&["init", "-q", "-b", DEMO_BRANCH])
         && write("panel.rs", "fn panel() {}\n")
         && write("README.md", "# demo\n")
-        && git(&["add", "panel.rs", "README.md"])
+        && write(
+            // Long on purpose, like DEMO_BRANCH: the Changes card renders
+            // real numstat paths, so the overlong name exercises the path
+            // line's clamp.
+            "session-panel-environment-card-overlong-filename-demo.rs",
+            "fn demo() {}\n",
+        )
+        && git(&[
+            "add",
+            "panel.rs",
+            "README.md",
+            "session-panel-environment-card-overlong-filename-demo.rs",
+        ])
         && git(&["commit", "-q", "-m", "demo"])
         && write(
             "panel.rs",
             "fn panel() {\n    cards();\n}\n\nfn cards() {}\n",
         )
-        && write("README.md", "# demo\n\nThe session panel.\n");
+        && write("README.md", "# demo\n\nThe session panel.\n")
+        && write(
+            "session-panel-environment-card-overlong-filename-demo.rs",
+            "fn demo() {\n    cards();\n}\n",
+        );
     if !seeded {
         eprintln!("fno-app --shot: the demo repo seed failed; Changes reads no repo");
     }
@@ -444,12 +523,24 @@ async fn settle_then_tap(
     cx: &mut gpui::AsyncApp,
     handle: &gpui::WindowHandle<crate::window::Root>,
     w: *mut AnyObject,
+    hq: Option<crate::HqShot>,
     tap: Option<(f64, f64)>,
     ui: Option<crate::UiShot>,
     keys: Option<&str>,
 ) -> bool {
     if !wait_settled(cx, handle).await {
         return false;
+    }
+    // The HQ state opens after the settle, because it opens a row of the
+    // board, and repaints twice: the legend reads the map's last paint.
+    if let Some(hq) = hq {
+        handle.update(cx, |root, _, cx| root.shot_hq(hq, cx)).ok();
+        for _ in 0..2 {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            handle.update(cx, |_, window, _| window.refresh()).ok();
+        }
     }
     // The keys land after the settle, so the pane already holds the
     // window's full width (the first render sent the Resize); the capture
@@ -928,10 +1019,8 @@ unsafe fn tap_window_point(w: *mut AnyObject, tx: f64, ty: f64) {
 /// The app's one window and its backing scale, found through
 /// NSApplication's own list: the process is single-window, so the first
 /// entry with a positive window number is the shot. This read only
-/// enumerates; the visibility setters (floating level, mouse-events
-/// pass-through, read-only sharing, one-percent alpha) live in run(),
-/// applied in the same run-loop turn as the open so the birth never
-/// shows.
+/// enumerates; the visibility setters run in the root-view closure
+/// before the window's first draw.
 unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
     let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
     let windows: *mut AnyObject = msg_send![app, windows];
@@ -949,7 +1038,7 @@ unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
         );
         let is_shot =
-            frame.size.width == SHOT_SIZE.0 as f64 && frame.size.height == SHOT_SIZE.1 as f64;
+            frame.size.width == shot_size().0 as f64 && frame.size.height == shot_size().1 as f64;
         if is_shot && chosen.is_none() {
             chosen = Some((w, num));
         }
@@ -981,6 +1070,59 @@ impl crate::window::Root {
         cx: &mut gpui::Context<Self>,
     ) {
         match ui {
+            crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteCode
+            | crate::UiShot::RemoteChat
+            | crate::UiShot::RemoteTerminal
+            | crate::UiShot::RemoteOldServer
+            | crate::UiShot::RemoteReconnect => {
+                self.board = fno::app_api::web_hq::Board::default();
+                self.target = crate::link::Target::Remote {
+                    host: fno::app_api::gateway_dial::PairedHost {
+                        name: "demo-host".into(),
+                        host: "demo-host".into(),
+                        port: 443,
+                        path: "/gateway".into(),
+                        gateway_public: [0; 32],
+                        device_private: [0; 32],
+                        session: "demo".into(),
+                        paired_at: 0,
+                    },
+                    session: "demo".into(),
+                };
+                self.main = if ui == crate::UiShot::RemoteTerminal {
+                    crate::MainView::Terminal
+                } else {
+                    crate::MainView::Chat
+                };
+                match ui {
+                    crate::UiShot::RemoteHosts | crate::UiShot::RemoteCode => {
+                        self.open_hosts(cx);
+                        if ui == crate::UiShot::RemoteCode {
+                            if let Some(state) = self.hosts.as_mut() {
+                                state.pairing = true;
+                                state.code = Some("123456".into());
+                                state.note = None;
+                            }
+                        }
+                    }
+                    crate::UiShot::RemoteOldServer => {
+                        self.closed = Some(
+                            crate::link::ServerTooOld {
+                                session: "demo-host".into(),
+                                found: Some(130),
+                                need: 131,
+                            }
+                            .to_string(),
+                        )
+                    }
+                    crate::UiShot::RemoteReconnect => {
+                        self.closed = Some("demo-host disconnected. Reconnecting…".into());
+                        self._retry = Some(gpui::Task::ready(()));
+                    }
+                    _ => {}
+                }
+            }
             crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
                 // The row with a session id offers the full menu.
                 let name = self

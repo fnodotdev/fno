@@ -29,6 +29,9 @@ mod lifecycle_tests;
 // The (v72) re-seat test family, same treatment.
 #[path = "server/tests/reseat_tests.rs"]
 mod reseat_tests;
+// The stored worker-member test family, same treatment.
+#[path = "server/tests/worker_member_tests.rs"]
+mod worker_member_tests;
 // The link gate family, same treatment.
 #[path = "server/tests/link_gate_tests.rs"]
 mod link_gate_tests;
@@ -376,6 +379,17 @@ fn pane_label_rows() {
     let (mut core2, _, q1, _, _) = seen_test_core();
     core2.name_attached_pane(q1, "no-such-worker", None);
     assert_eq!(core2.panes.get(&q1).unwrap().name, None);
+    // A lookup that missed is filled by the next registry rows.
+    core2.attached.insert("deadbee3".into(), q1);
+    let rows = vec![bg_row("late", "/tmp", Some("deadbee3"))];
+    core2.apply_agent_rows(
+        rows,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        true,
+    );
+    assert_eq!(core2.panes.get(&q1).unwrap().name.as_deref(), Some("late"));
 }
 
 // -- Rerun idle guard (x-38c4) ---------------------------------------------
@@ -3694,9 +3708,8 @@ fn picker_attach_spawn_failure_persists_no_member() {
 }
 // ---- (x-d285) mux gestures through the canonical re-entry plan -------
 
-/// A verdict shaped like the resolver's output for a routed claude row.
-/// `FNO_ACCOUNT` is the positive marker: only the verdict's env prefix
-/// sets it on an attach pane.
+/// A verdict shaped like the resolver's output for a routed claude row. Only
+/// its env prefix sets `FNO_ACCOUNT`, the positive marker, on an attach pane.
 fn staged_reentry_verdict() -> ReentryVerdict {
     ReentryVerdict {
         argv: vec!["/bin/cat".into(), "deadbee1".into()],
@@ -3706,6 +3719,7 @@ fn staged_reentry_verdict() -> ReentryVerdict {
         ],
         config_dir: Some("/acct/makers/cfg".into()),
         plan_ms: 0,
+        peak_until: None,
     }
 }
 
@@ -4084,112 +4098,6 @@ fn dismiss_member_removes_a_tombstone_and_refuses_unknown() {
             attach_id: "c19cd2c3".into(),
         },
     );
-}
-#[test]
-fn record_worker_member_keeps_repeated_names_as_distinct_members() {
-    let _s = StoreScratch::new("record-worker-repeated-name");
-    let mut core = empty_core();
-    core.session.add_squad(
-        7,
-        vec!["/repo".into()],
-        Some("workers".into()),
-        leaf_tab(7, 100),
-    );
-    let mut first = bg_row("reused-name", "/repo", None);
-    first.harness = Some("codex".into());
-    first.harness_session_id = Some("session-one".into());
-    let mut second = first.clone();
-    second.harness = Some("claude".into());
-    second.harness_session_id = Some("session-two".into());
-    core.agents = vec![first, second];
-
-    core.record_worker_member(7, "reused-name", 100, "/repo", Some("session-one"));
-    core.record_worker_member(7, "reused-name", 101, "/repo", Some("session-two"));
-
-    let members = &core.squad_members[&7];
-    assert_eq!(members.len(), 2);
-    assert!(members.iter().any(|member| {
-        member.harness.as_deref() == Some("codex")
-            && member.harness_session_id.as_deref() == Some("session-one")
-    }));
-    assert!(members.iter().any(|member| {
-        member.harness.as_deref() == Some("claude")
-            && member.harness_session_id.as_deref() == Some("session-two")
-    }));
-}
-
-#[test]
-fn record_worker_member_does_not_collapse_ambiguous_registry_names() {
-    let _s = StoreScratch::new("record-worker-ambiguous-name");
-    let mut core = empty_core();
-    core.session.add_squad(
-        7,
-        vec!["/repo".into()],
-        Some("workers".into()),
-        leaf_tab(7, 100),
-    );
-    let first = bg_row("reused-name", "/repo", None);
-    let mut second = first.clone();
-    second.harness = Some("claude".into());
-    second.harness_session_id = Some("session-two".into());
-    core.agents = vec![first, second];
-
-    core.record_worker_member(7, "reused-name", 100, "/repo", None);
-    core.record_worker_member(7, "reused-name", 101, "/repo", None);
-
-    assert_eq!(core.squad_members[&7].len(), 2);
-}
-
-#[test]
-fn persist_squad_does_not_copy_one_identity_to_repeated_name_members() {
-    let _s = StoreScratch::new("persist-worker-repeated-name");
-    let mut core = empty_core();
-    core.session.add_squad(
-        7,
-        vec!["/repo".into()],
-        Some("workers".into()),
-        leaf_tab(7, 100),
-    );
-    core.squad_members.insert(
-        7,
-        vec![
-            crate::squad_store::StoredMember {
-                attach_id: String::new(),
-                tombstone: false,
-                tombstone_reason: None,
-                detached: false,
-                tab_name: None,
-                cwd: None,
-                worker: Some("reused-name".into()),
-                harness: None,
-                harness_session_id: None,
-                pane_id: None,
-            },
-            crate::squad_store::StoredMember {
-                attach_id: String::new(),
-                tombstone: false,
-                tombstone_reason: None,
-                detached: false,
-                tab_name: None,
-                cwd: None,
-                worker: Some("reused-name".into()),
-                harness: None,
-                harness_session_id: None,
-                pane_id: None,
-            },
-        ],
-    );
-    let mut row = bg_row("reused-name", "/repo", None);
-    row.harness = Some("codex".into());
-    row.harness_session_id = Some("session-one".into());
-    core.agents = vec![row];
-
-    core.persist_squad(7);
-
-    let members = &crate::squad_store::load().squads[0].members;
-    assert!(members
-        .iter()
-        .all(|member| member.harness.is_none() && member.harness_session_id.is_none()));
 }
 #[test]
 fn resumed_pane_resolves_fno_id_from_its_resume_birthright() {
@@ -4948,24 +4856,6 @@ fn evict_is_per_pane_not_per_focus() {
     );
     assert!(!core.seen.contains(&p2), "p2 never reached Done");
 }
-// The freshness contract: a fingerprint over the daemon-side region verifies
-// against the server's re-hash of the same grid (else every answer would
-// fail closed as stale - a false negative that breaks the feature), and a
-// grid that advanced hashes differently (the true-positive stale that keeps
-// an answer off a moved-on pane).
-#[test]
-fn answer_fingerprint_matches_unchanged_grid_and_rejects_advanced() {
-    let grid = "scrollback\n\nDo you want to proceed?\n  ❯ 1. Yes\n  2. No\n";
-    let daemon_fp = *blake3::hash(bottom_non_empty_lines(grid, 8).as_bytes()).as_bytes();
-    // Server re-reads the identical grid -> same fingerprint (answer lands).
-    let server_fp = *blake3::hash(bottom_non_empty_lines(grid, 8).as_bytes()).as_bytes();
-    assert_eq!(daemon_fp, server_fp, "unchanged grid must verify");
-    // The pane advanced (a new line appended) -> different fingerprint.
-    let advanced = format!("{grid}Running the tool now...\n");
-    let advanced_fp = *blake3::hash(bottom_non_empty_lines(&advanced, 8).as_bytes()).as_bytes();
-    assert_ne!(daemon_fp, advanced_fp, "advanced grid must read stale");
-}
-
 fn block(complete: bool, truncated: bool, implicit: bool, text: &str) -> vt::BlockRead {
     vt::BlockRead {
         seq: Some(0),

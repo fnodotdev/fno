@@ -109,6 +109,130 @@ fn exec_request_with_home(
     (out.status.code().unwrap_or(-1), reply)
 }
 
+/// The board read serves named fields as text beside the board facts. Each
+/// field, each derived status and the whole order must equal what the
+/// whole-row reads answer. The graph holds an orphan mark, an epic, a rank, a
+/// vote and a superseded blocker.
+#[test]
+fn the_board_read_answers_named_fields_as_the_whole_reads_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let node = |id: &str, more: Value| {
+        let mut row = json!({"id": id, "slug": format!("s-{id}"), "title": format!("T {id}"),
+            "type": "feature", "status": "ready", "priority": "p2", "project": "fno",
+            "created_at": "2026-09-01T00:00:00Z"});
+        row.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        row
+    };
+    fno_agent::graph_store::seed_rows(
+        &graph,
+        &[
+            node(
+                "x-orphan",
+                json!({"details": "says <b> \"hi\"\n", "tags": ["area:web"]}),
+            ),
+            // Later than the orphan, so only its `orphan_ok` puts it first.
+            node(
+                "x-settled",
+                json!({"orphan_ok": "a reason", "created_at": "2026-09-02T00:00:00Z"}),
+            ),
+            node("x-epic", json!({"type": "epic", "priority": "p1"})),
+            node(
+                "x-child",
+                json!({"parent": "x-epic", "priority": "p3", "sessions": [
+                {"phase": "do", "harness": "codex", "session_id": "s-1"}]}),
+            ),
+            node(
+                "x-waits",
+                json!({"blocked_by": ["x-old"], "encounters": [
+                {"voter_key": "v1", "session_id": "s-2", "evidence": "cost me an hour"}]}),
+            ),
+            node(
+                "x-old",
+                json!({"status": "superseded", "superseded_by": "x-new"}),
+            ),
+            node("x-new", json!({"rank": 3.0, "audience": "customers"})),
+            node(
+                "x-done",
+                json!({"status": "done", "completed_at": "2026-09-03T00:00:00Z",
+                "pr_number": 7, "pr_url": "https://example.test/pull/7"}),
+            ),
+        ],
+    )
+    .unwrap();
+    let fields = json!([
+        "id",
+        "slug",
+        "title",
+        "type",
+        "status",
+        "priority",
+        "rank",
+        "project",
+        "parent",
+        "blocked_by",
+        "tags",
+        "audience",
+        "details",
+        "sessions",
+        "encounters",
+        "created_at",
+        "completed_at",
+        "superseded_by",
+        "pr_number",
+        "pr_url",
+        "progress_notes",
+        "_number"
+    ]);
+    let ask = |method: &str, params: Value| {
+        let body = json!({"id": 21, "method": method, "params": params}).to_string();
+        let (code, reply) = exec_request(&graph, &body);
+        assert_eq!(code, 0, "{reply:?}");
+        reply.unwrap().pointer("/result").unwrap().clone()
+    };
+    let rows_of = |reply: &Value| reply.pointer("/rows").unwrap().as_array().unwrap().clone();
+    let whole = ask("api", json!({"op": "rows"}));
+    let order = ask("ready", json!({"board": true, "claimed": ["x-child"]}));
+    let board = ask(
+        "api",
+        json!({"op": "rows", "board_claimed": ["x-child"], "fields": fields}),
+    );
+
+    let served = rows_of(&board);
+    assert_eq!(served.len(), 8);
+    for (row, full) in served.iter().zip(&rows_of(&whole)) {
+        let expected: serde_json::Map<String, Value> = full
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, value)| {
+                !value.is_null() && fields.as_array().unwrap().iter().any(|f| f == *key)
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert_eq!(row, &Value::Object(expected), "a named field drifted");
+    }
+    let status = served
+        .iter()
+        .find(|row| row.pointer("/id") == Some(&json!("x-waits")))
+        .and_then(|row| row.pointer("/status"));
+    assert_eq!(
+        status,
+        Some(&json!("blocked")),
+        "the overlay reaches the text"
+    );
+    assert_eq!(
+        board.pointer("/board"),
+        Some(&order),
+        "the order reads fields nobody asked for"
+    );
+    let version = board.pointer("/version");
+    assert!(version.is_some());
+    assert_eq!(version, whole.pointer("/version"));
+}
+
 #[test]
 fn store_exec_serves_read_begin_commit_across_processes() {
     let dir = tempfile::tempdir().unwrap();

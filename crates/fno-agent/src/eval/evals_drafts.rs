@@ -73,6 +73,7 @@ fn draft_body(
             "ts_turn": row.get("ts_turn"),
             "node": row.pointer("/node/value"),
             "head_sha": row.pointer("/head_sha/value"),
+            "repo": row.pointer("/repo"),
         },
     });
     if let Some(l) = labels {
@@ -251,7 +252,11 @@ pub struct Arm {
 
 /// The fleet tick's entry: once a day, one pass in flight, off the core loop.
 /// A daemon restart runs one extra pass, which the watermark makes harmless.
-pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
+pub fn maybe_tick(
+    arm: &Arm,
+    home: crate::paths::AgentsHome,
+    _allowed: crate::own_conversations::Allowed,
+) {
     {
         let mut last = arm.last.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < DAILY) || arm.in_flight.swap(true, Ordering::SeqCst) {
@@ -261,14 +266,17 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "evals_drafts", DAILY);
         let Some(state) = home.root().parent().map(Path::to_path_buf) else {
             return;
         };
         let journal = state.join("events.jsonl");
         let dir = drafts_dir(&state);
         match pass(&journal, &dir, SystemTime::now()) {
-            Ok(_) => crate::golden_drafter::daily(&dir),
+            Ok(_) => match crate::evals::daemon_repo_root() {
+                Ok(repo) => crate::golden_drafter::daily(&dir, &repo),
+                Err(error) => eprintln!("golden drafts: {error}"),
+            },
             Err(e) => eprintln!("golden drafts: {e}"),
         }
     });

@@ -12,6 +12,7 @@
 //! can convert the row first. The second answer is the one that acts.
 
 use super::*;
+use crate::bounded_cmd::OutputBounded;
 use crate::convert::{ConvertPlan, ConvertRefusal, KeeperSighting, PaneRead};
 use std::time::Duration;
 
@@ -319,7 +320,7 @@ async fn run_server_resume(ctx: &Arc<Ctx>, req: &Request, plan: &ConvertPlan) ->
             // Put the row back on its pane shape. The pane itself is gone,
             // so the receipt names the one command that brings it back: a
             // row restored to a shape with no process is the state a later
-            // `fno agent resume` knows how to repair.
+            // `fno agent session resume` knows how to repair.
             let name = plan.name.clone();
             let restore = snapshot.clone();
             let registry_path = registry_path.clone();
@@ -348,13 +349,13 @@ async fn run_server_resume(ctx: &Arc<Ctx>, req: &Request, plan: &ConvertPlan) ->
                 None => refuse(format!(
                     "convert {}: the pane stopped and the resume refused ({resume_error}). The \
                      row is back on its pane shape and reads exited. Bring the session back \
-                     with: fno agent resume {}",
+                     with: fno agent session resume {}",
                     plan.name, plan.name
                 )),
                 Some(restore_error) => refuse(format!(
                     "convert {}: the resume refused ({resume_error}) AND the rollback failed \
                      ({restore_error}). The session is stopped. Bring it back with: fno agent \
-                     resume {}",
+                     session resume {}",
                     plan.name, plan.name
                 )),
             }
@@ -462,7 +463,7 @@ fn run_client_resume(ctx: &Ctx, req: &Request, plan: &ConvertPlan, allow_new_id:
     // and then reports "never appeared on the roster" - which names the
     // symptom and hides the cause.
     let config_dir = match crate::claude_roster::removal_config_dir(
-        &crate::claude_roster::read_all_agents_union(),
+        &crate::claude_roster::read_all_agents_union_fresh(),
         &snapshot.short_id,
         entry.launch_account.as_deref(),
     ) {
@@ -522,7 +523,7 @@ fn run_client_resume(ctx: &Ctx, req: &Request, plan: &ConvertPlan, allow_new_id:
                 Ok(()) => reason.clone(),
                 Err(error) => format!(
                     "{reason}. The session it started ({}) could not be stopped ({error}); stop \
-                     it with: fno agent stop {}",
+                     it with: fno agent session stop {}",
                     row.short_id, row.short_id
                 ),
             };
@@ -622,12 +623,12 @@ fn rolled_back(
     match restore_error {
         None => format!(
             "convert {}: {reason}. The row is back on its pane shape and reads exited. Bring the \
-             session back with: fno agent resume {}",
+             session back with: fno agent session resume {}",
             plan.name, plan.name
         ),
         Some(restore_error) => format!(
             "convert {}: {reason} AND the rollback failed ({restore_error}). The session is \
-             stopped. Bring it back with: fno agent resume {}",
+             stopped. Bring it back with: fno agent session resume {}",
             plan.name, plan.name
         ),
     }
@@ -637,7 +638,7 @@ fn rolled_back(
 /// answers EMPTY, which makes every row look new and so makes the relaunch
 /// identifiable only by its own session id - strictly the safer error.
 fn roster_short_ids() -> Vec<String> {
-    match crate::claude_roster::read_all_agents_union() {
+    match crate::claude_roster::read_all_agents_union_fresh() {
         crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, .. } => {
             rows.into_iter().map(|row| row.short_id).collect()
         }
@@ -653,7 +654,7 @@ fn settle_roster(
 ) -> Option<crate::claude_roster::ClaudeAgentRow> {
     let deadline = std::time::Instant::now() + ROSTER_SETTLE;
     loop {
-        let snapshot = crate::claude_roster::read_all_agents_union();
+        let snapshot = crate::claude_roster::read_all_agents_union_fresh();
         let rows = match &snapshot {
             crate::claude_roster::ClaudeAgentsSnapshot::Known { rows, .. }
             | crate::claude_roster::ClaudeAgentsSnapshot::Unknown { rows, .. } => rows.as_slice(),
@@ -682,49 +683,31 @@ fn launch_background_claude(
     config_dir: Option<&std::path::Path>,
 ) -> Result<(), String> {
     let mut command = std::process::Command::new("claude");
-    command
-        .args(argv)
-        .current_dir(cwd)
-        // The daemon's stdin is not this launch's stdin. Inheriting it lets
-        // a prompt block forever while the agent lock is held and the pane
-        // child is already dead.
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    // The bounded read gives the launch a null stdin: inheriting the
+    // daemon's lets a prompt block while the agent lock is held.
+    command.args(argv).current_dir(cwd);
     if let Some(dir) = config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("claude --bg failed to start: {error}"))?;
-    // Bounded like every other wait on this path. `--bg` returns as soon as
-    // it has forked, so this deadline is slack, not a race.
-    let deadline = std::time::Instant::now() + LAUNCH_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => {
-                let stderr = child
-                    .wait_with_output()
-                    .ok()
-                    .map(|output| String::from_utf8_lossy(&output.stderr).trim().to_string())
-                    .unwrap_or_default();
-                return Err(format!("claude --bg exited {status}: {stderr}"));
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "claude --bg did not return within {}s and was stopped",
-                    LAUNCH_TIMEOUT.as_secs()
-                ));
-            }
-            Err(error) => return Err(format!("claude --bg could not be waited on: {error}")),
-        }
+    // `--bg` returns as soon as it has forked, so the deadline is slack. The
+    // forked session may keep the pipes, so they get one second after the
+    // exit, and the exit status still says whether the launch worked.
+    let started = std::time::Instant::now();
+    let output = fno_proto::capture::settled(
+        command.output_bounded_after(LAUNCH_TIMEOUT.as_secs(), Duration::from_secs(1)),
+    )
+    .map_err(|error| format!("claude --bg failed to start: {error}"))?;
+    if output.status.success() {
+        return Ok(());
     }
+    if started.elapsed() >= LAUNCH_TIMEOUT {
+        return Err(format!(
+            "claude --bg did not return within {}s and was stopped",
+            LAUNCH_TIMEOUT.as_secs()
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(format!("claude --bg exited {}: {stderr}", output.status))
 }
 
 /// Stop the background session a rollback is undoing, through the ONE

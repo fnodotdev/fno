@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 /// `(prefix, reason)` matched against the reminder-stripped turn text, in
 /// order. Every prefix is a harness-injected envelope a person cannot type.
+/// A rule change here or in `classify_text` bumps `YOU_CACHE_VERSION`
+/// (`backlog/you_threads.rs`): the You store caches classified turns.
 pub(crate) const SKIP_RULES: &[(&str, &str)] = &[
     ("<command-name>", "command_invocation"),
     ("<command-message>", "command_invocation"),
@@ -30,6 +32,12 @@ pub(crate) const SKIP_RULES: &[(&str, &str)] = &[
     ("<task-notification>", "task_notification"),
     ("<bash-input>", "bash_echo"),
     ("<bash-stdout>", "bash_echo"),
+    // Codex writes its stop-hook feedback, an invoked skill's body and a
+    // `!` shell echo as user rows. Measured 2026-12-27 over a 30-day reach:
+    // 5,607 hook rows, 283 skill bodies and 3 echoes walked as asks.
+    ("<hook_prompt", "stop_hook"),
+    ("<skill>", "skill_body"),
+    ("<user_shell_command", "bash_echo"),
     ("[Request interrupted by user", "interrupt_marker"),
     (
         "This session is being continued from a previous conversation",
@@ -247,16 +255,13 @@ pub(crate) fn classify_text(text: &str, bus: Option<(&BusIndex, &str)>) -> Verdi
     if cleaned.is_empty() {
         return Verdict::Injected("no_user_text");
     }
-    // A whole turn that is one pasted block of mail hides its header behind
-    // the wrapper. Unwrap it and read the header on the paste's first line.
-    if let Some(inner) = sole_pasted_block(&cleaned) {
-        let first = inner.trim_start().lines().next().unwrap_or("");
-        if crate::mail_header::is_header_line(first)
-            || first.starts_with("<fno_mail")
-            || first.starts_with("<cross-session-message")
-        {
-            return Verdict::Injected("pasted_mail");
-        }
+    // A turn of pasted blocks with no typed words around them: pasted mail
+    // hides its header behind the wrapper, and an empty block is no text.
+    if let Some(reason) = paste_verdict(&cleaned) {
+        return Verdict::Injected(reason);
+    }
+    if is_fno_relay(&cleaned) {
+        return Verdict::Injected("relay_envelope");
     }
     for (prefix, reason) in SKIP_RULES {
         if cleaned.starts_with(prefix) {
@@ -274,20 +279,122 @@ pub(crate) fn classify_text(text: &str, bus: Option<(&BusIndex, &str)>) -> Verdi
     Verdict::Operator(cleaned)
 }
 
-/// The inner text of a turn that is exactly one `<pasted_content>` block.
-/// Operator words around the block, or a second block, make it not sole.
-fn sole_pasted_block(text: &str) -> Option<&str> {
-    const OPEN: &str = "<pasted_content";
-    const CLOSE: &str = "</pasted_content>";
-    if !text.starts_with(OPEN) || !text.ends_with(CLOSE) {
+const PASTE_OPEN: &str = "<pasted_content";
+const PASTE_CLOSE: &str = "</pasted_content";
+const MAIL_CLOSES: [&str; 2] = ["</cross-session-message>", "</fno_mail>"];
+
+/// A turn's pasted blocks and the text typed around them: `typed[i + 1]`
+/// follows `pastes[i]`. The mux closes a block with its id
+/// (`</pasted_content id="..">`), and an unclosed block runs to the end.
+fn split_pastes(text: &str) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
+    let (mut pastes, mut typed, mut opens) = (Vec::new(), Vec::new(), Vec::new());
+    let mut rest = text;
+    while let Some(open) = rest.find(PASTE_OPEN) {
+        typed.push(rest.get(..open).unwrap_or(""));
+        let tag = rest.get(open..).unwrap_or("");
+        let Some(body) = tag.find('>').and_then(|i| tag.get(i + 1..)) else {
+            pastes.push("");
+            opens.push("");
+            return (pastes, typed, opens);
+        };
+        opens.push(
+            tag.get(PASTE_OPEN.len()..tag.len() - body.len() - 1)
+                .unwrap_or("")
+                .trim(),
+        );
+        let Some(close) = body.find(PASTE_CLOSE) else {
+            pastes.push(body);
+            return (pastes, typed, opens);
+        };
+        pastes.push(body.get(..close).unwrap_or(""));
+        let tail = body.get(close..).unwrap_or("");
+        rest = tail.find('>').and_then(|i| tail.get(i + 1..)).unwrap_or("");
+    }
+    typed.push(rest);
+    (pastes, typed, opens)
+}
+
+const MAIL_REPLY_LEAD: &str = "reply: fno mail reply --to ";
+
+/// A header-format mail the mux split into several pastes of one id: the
+/// last part sits outside any block and ends on the reply line that names
+/// the header's own mail id.
+fn is_split_header_mail(pastes: &[&str], opens: &[&str], tail: &str) -> bool {
+    let Some(first) = pastes.first().map(|p| p.trim_start()) else {
+        return false;
+    };
+    let head = first.lines().next().unwrap_or("");
+    let same_id = opens
+        .first()
+        .is_some_and(|o| o.contains("id=") && opens.iter().all(|x| x == o));
+    let reply_id = tail
+        .trim_end()
+        .lines()
+        .next_back()
+        .and_then(|l| l.trim().strip_prefix(MAIL_REPLY_LEAD))
+        .map(str::trim);
+    pastes.len() >= 2
+        && same_id
+        && crate::mail_header::is_header_line(head)
+        && reply_id.is_some_and(|id| !id.is_empty() && head.contains(id))
+}
+
+fn is_pasted_mail(paste: &str) -> bool {
+    let first = paste.trim_start().lines().next().unwrap_or("");
+    crate::mail_header::is_header_line(first)
+        || first.starts_with("<fno_mail")
+        || first.starts_with("<cross-session-message")
+}
+
+/// Text after a mail paste the mux cut short (it caps a paste near 1 KiB):
+/// the rest of the mail, ending on its close tag or a tail of it.
+fn is_mail_overflow(typed: &str, paste: &str) -> bool {
+    let typed = typed.trim_end();
+    is_pasted_mail(paste)
+        && MAIL_CLOSES.iter().any(|tag| {
+            !paste.contains(tag)
+                && (3..=tag.len()).any(|n| {
+                    tag.get(tag.len() - n..)
+                        .is_some_and(|end| typed.ends_with(end))
+                })
+        })
+}
+
+/// The skip reason for a turn of pasted blocks the operator typed no words
+/// around: `pasted_mail` when a block is mail, `no_user_text` when every
+/// block is empty. Typed words around any paste keep the turn.
+fn paste_verdict(text: &str) -> Option<&'static str> {
+    if !text.contains(PASTE_OPEN) {
         return None;
     }
-    let open_end = text.find('>')? + 1;
-    let inner = &text[open_end..text.len() - CLOSE.len()];
-    if inner.contains(OPEN) || inner.contains(CLOSE) {
-        return None;
+    let (pastes, typed, opens) = split_pastes(text);
+    let words = typed.iter().enumerate().any(|(i, t)| {
+        let before = i.checked_sub(1).and_then(|p| pastes.get(p));
+        let split_tail = i + 1 == typed.len() && is_split_header_mail(&pastes, &opens, t);
+        !t.trim().is_empty()
+            && !split_tail
+            && !before.is_some_and(|paste| is_mail_overflow(t, paste))
+    });
+    if words {
+        None
+    } else if pastes.iter().any(|p| is_pasted_mail(p)) {
+        Some("pasted_mail")
+    } else if pastes.iter().all(|p| p.trim().is_empty()) {
+        Some("no_user_text")
+    } else {
+        None
     }
-    Some(inner)
+}
+
+/// fno's own words typed into a pane: a daemon arm's notice or retry
+/// ("Automatic retry from the fno daemon pr-nudge arm, ...") and a lead's
+/// `control:` handoff.
+fn is_fno_relay(text: &str) -> bool {
+    static DAEMON: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let daemon = DAEMON.get_or_init(|| {
+        regex::Regex::new(r"^Automatic [a-z -]+ from the fno daemon\b").expect("valid pattern")
+    });
+    text.starts_with("control:") || daemon.is_match(text)
 }
 
 /// The queue-shaped verdict: the operator-shaped text of a turn, or its named
@@ -456,6 +563,7 @@ fn kind_from_reason(reason: &str) -> Provenance {
         "bash_echo" => Provenance::Harness(HarnessKind::BashEcho),
         "interrupt_marker" => Provenance::Harness(HarnessKind::InterruptMarker),
         "stop_hook" => Provenance::Harness(HarnessKind::StopHook),
+        "skill_body" => Provenance::Harness(HarnessKind::SkillBody),
         // synthetic, no_user_text, and any future reason: machine-shaped.
         _ => Provenance::Harness(HarnessKind::Synthetic),
     }

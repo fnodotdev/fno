@@ -31,21 +31,25 @@ fn an_answer_mints_the_operator_law_row_once() {
             "options": [{"n": 1, "text": "Merge as painted"}, {"n": 2, "text": "Hold for changes"}]}});
     crate::event_store::append_envelope(&index, &row.to_string(), None).unwrap();
     let answer = crate::attention_file::FileAnswer::Option(1);
-    let (receipt, superseded) = append_answer_row(
+    let (receipt, superseded) = append_answer_row_stamped(
         &home,
         "q-law",
         "mux",
         &answer,
+        None,
         "mux_board",
         "arm",
         "mux-board",
+        None,
+        Lane::Proven,
     )
     .unwrap();
     assert!(receipt.contains("option 1"), "{receipt}");
     assert!(!superseded);
     // The in-append mint is silent on failure, so the direct call names
     // any mint error this fixture can hit.
-    mint_answer_law_row(&home, "q-law", &answer, "mux-board", None).expect("direct mint failed");
+    mint_answer_law_row(&home, "q-law", &answer, None, "mux-board", None, true)
+        .expect("direct mint failed");
     let decisions_path = crate::decision_index::default_state_path("decisions.jsonl");
     // The mirror commits through the store twin, so read the same layer
     // the door's own tests read, never the raw bytes.
@@ -62,14 +66,17 @@ fn an_answer_mints_the_operator_law_row_once() {
     assert_eq!(law["data"]["subject"], "x-law");
     assert_eq!(law["data"]["decision"], "Merge as painted");
     assert_eq!(law["data"]["trace"]["parent_span_id"], "q-law");
-    let (_, again_won) = append_answer_row(
+    let (_, again_won) = append_answer_row_stamped(
         &home,
         "q-law",
         "mux",
         &answer,
+        None,
         "mux_board",
         "arm",
         "mux-board",
+        None,
+        Lane::Proven,
     )
     .unwrap();
     assert!(again_won, "a second append reads superseded");
@@ -86,6 +93,37 @@ fn an_answer_mints_the_operator_law_row_once() {
         law_count, before_count,
         "no second law row on a superseded append"
     );
+    // Notes ride beside the option pick: the ruling text renders both.
+    let row2 = serde_json::json!({"ts": "2026-11-06T10:05:00Z", "type": "operator_question", "source": "test",
+            "data": {"question_id": "q-law-notes", "question": "PR 81 paint approval: merge as painted?",
+            "cwd": repo.display().to_string(), "node": "x-law",
+            "options": [{"n": 1, "text": "Merge as painted"}, {"n": 2, "text": "Hold for changes"}]}});
+    crate::event_store::append_envelope(&index, &row2.to_string(), None).unwrap();
+    let notes_answer = crate::attention_file::FileAnswer::Option(2);
+    let (_, notes_won) = append_answer_row_stamped(
+        &home,
+        "q-law-notes",
+        "mux",
+        &notes_answer,
+        Some("keep the paint"),
+        "mux_board",
+        "arm",
+        "mux-board",
+        None,
+        Lane::Proven,
+    )
+    .unwrap();
+    assert!(!notes_won);
+    let with_notes = crate::event_store::journal_text(&decisions_path, &["operator_decision"]);
+    let notes_law = with_notes
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|r| r.pointer("/data/question_id").and_then(Value::as_str) == Some("q-law-notes"))
+        .unwrap_or_else(|| panic!("no notes law row: {with_notes}"));
+    assert_eq!(
+        notes_law.pointer("/data/decision").and_then(Value::as_str),
+        Some("Hold for changes - notes: keep the paint")
+    );
     match saved_home {
         Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
         None => std::env::remove_var("FNO_AGENT_HOME"),
@@ -96,6 +134,72 @@ fn an_answer_mints_the_operator_law_row_once() {
     }
     drop(lock);
     std::fs::remove_dir_all(&tmp).ok();
+}
+
+/// The two steps the daemon takes over a page a worker can edit: record the
+/// tick, then replay it through the clear door.
+#[test]
+fn a_replayed_page_edit_closes_the_question_as_unproven() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let root = crate::paths::DeclaredRoot::declare_held("arm-page-");
+    let home = crate::paths::AgentsHome::from_env();
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let index = crate::provider_cap::questions_path(&home);
+    let data = serde_json::json!({"question_id": "q-page", "question": "Merge it?",
+        "asker": "w1", "cwd": repo.display().to_string(),
+        "subject": "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf",
+        "options": [{"n": 1, "text": "Merge it now"}, {"n": 2, "text": "Hold"}]});
+    let row = serde_json::json!({"ts": "2026-12-23T10:00:00Z", "type": "operator_question",
+        "source": "test", "data": data.clone()});
+    crate::event_store::append_envelope(&index, &row.to_string(), None).unwrap();
+    let item = crate::attention::question_item(&data, "").unwrap();
+    RealIo::new(&repo)
+        .record(&item, "questions", &FileAnswer::Option(1))
+        .unwrap();
+    let graph = crate::graph_get::default_graph_path();
+
+    let result = crate::question_clear::run_clear(&crate::question_clear::ClearRequest {
+        ids: vec!["q-page".into()],
+        answer: Some("Merge it now".into()),
+        cap: crate::question_intake::QUESTION_CAP,
+        provenance: serde_json::json!({"decided_by": "operator", "authority_source": "operator"}),
+        closed_by: None,
+        closed_via_succession: None,
+        ground: None,
+        caller: Some(crate::question_clear::ClearCaller::default()),
+        home: Some(home),
+        proven: false,
+        journal_path: crate::paths::events_path(&repo),
+        index_path: index,
+        decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),
+        graph: graph.clone(),
+        repo_root: repo,
+    });
+
+    assert_eq!(result.closed.len(), 1, "{:?}", result.lines);
+    let told = result.deliveries.first().expect("the asker is told");
+    assert_eq!(
+        told.caveat,
+        Some(crate::question_clear::Caveat::Unproven),
+        "{:?}",
+        result.lines
+    );
+    let store = crate::backlog::api::Store::new(&graph);
+    let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    let row = decisions.first().unwrap();
+    assert!(crate::decision_index::is_unproven(row), "{row}");
+    assert_ne!(
+        row.pointer("/decided_by").and_then(Value::as_str),
+        Some("operator")
+    );
+    assert_eq!(
+        row.pointer("/subject").and_then(Value::as_str),
+        Some("question:q-page"),
+        "no grant"
+    );
+    assert!(!env.0.path().join("trust/trust.db").exists());
 }
 
 #[test]
@@ -134,11 +238,12 @@ fn an_applied_peer_answer_records_no_law_row() {
         "q-peer",
         "peer:hostb",
         &crate::attention_file::FileAnswer::Option(1),
+        None,
         "sink",
         "question_bus",
         "m-B",
         None,
-        false,
+        Lane::Elsewhere,
     )
     .unwrap();
     assert!(!superseded);
@@ -212,6 +317,9 @@ fn the_bounce_names_the_amend_door_that_works() {
     assert_eq!(deferred, 0);
     assert_eq!(bodies.len(), 1);
     let body = bodies.pop().expect("one bounce body");
+    let args = bounce_args("worker-1", &body);
+    let automatic = args.windows(2).any(|w| w == ["--origin", "scheduler"]);
+    assert!(automatic, "a pause must hold it: {args:?}");
     assert!(
         body.contains("amends the open question in place"),
         "the mail names the amend door: {}",

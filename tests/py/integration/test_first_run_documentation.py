@@ -138,7 +138,7 @@ def _schema_rows():
     # installed fno renders its own baked-in table, and `config schema` now
     # refuses that mismatch instead of writing the wrong rows.
     run = subprocess.run(
-        [_fno_on_path(), "config", "schema", "--markdown"],
+        [_fno_on_path(), "doctor", "schema", "--markdown"],
         capture_output=True, text=True, timeout=60,
     )
     assert run.returncode == 0, f"config schema --markdown failed: {run.stderr[:200]}"

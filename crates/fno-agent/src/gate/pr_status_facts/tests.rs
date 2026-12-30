@@ -303,3 +303,47 @@ fn fan_in_gate_names_the_failed_need_not_teardown() {
         "{quiet}"
     );
 }
+
+/// Each batched read waits for the other, so only a batch that overlaps and
+/// reaches this probe through its wrapper answers "together".
+struct Pair(std::sync::Barrier);
+
+impl GhProbe for Pair {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> GhReply {
+        Ok((true, "alone".into(), String::new()))
+    }
+    fn run_gh_batch(&self, _cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        overlapped(calls, |args| {
+            self.0.wait();
+            Ok((true, format!("together {}", args.concat()), String::new()))
+        })
+    }
+}
+
+#[test]
+fn a_counted_batch_overlaps_and_asks_a_spent_token_once() {
+    let probe = crate::gate::pr_status::cache::CountingProbe {
+        inner: Pair(std::sync::Barrier::new(2)),
+        calls: Default::default(),
+    };
+    let replies = probe.run_gh_batch(Path::new("/"), &[vec!["a".into()], vec!["b".into()]]);
+    let texts: Vec<String> = replies.into_iter().map(|r| r.unwrap().1).collect();
+    assert_eq!(texts, ["together a", "together b"]);
+    assert_eq!(probe.calls.into_inner(), 2);
+
+    // The reads of one batch share what a refusal taught one of them.
+    let limited = || Ok((false, Vec::new(), "HTTP 403: rate limit".to_string()));
+    let answered = || Ok((true, b"{}".to_vec(), String::new()));
+    let missing = || Ok((false, Vec::new(), "HTTP 404".to_string()));
+    let refusals = Refusals::default();
+    assert_eq!(
+        refusals.route(missing, || panic!("a 404 is an answer")),
+        missing()
+    );
+    assert_eq!(refusals.route(limited, answered), answered());
+    // The own token is spent, so the next read starts at the other one.
+    assert_eq!(refusals.route(|| panic!("asked again"), missing), missing());
+    assert_eq!(refusals.route(|| panic!("asked again"), limited), limited());
+    let spent = refusals.route(|| panic!("asked again"), || panic!("asked again"));
+    assert_eq!(spent, limited());
+}

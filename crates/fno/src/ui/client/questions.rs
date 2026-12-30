@@ -170,7 +170,7 @@ fn section(s: &mut String, heading: &str, body: Option<&str>) {
     }
 }
 
-/// The label before the first dot (`imac2d2.GT-AXE16000` reads `imac2d2`):
+/// The label before the first dot (`studio-a.lan` reads `studio-a`):
 /// a router's DNS suffix tells the reader nothing; the stored host stays whole.
 fn short_host(host: &str) -> &str {
     host.split_once('.').map_or(host, |(head, _)| head)
@@ -1388,16 +1388,8 @@ fn submit(d: &mut Detail) -> Submit {
         } else {
             format!("none of these - {notes}")
         })
-    } else if notes.is_empty() {
-        crate::needs_overlay::AnswerPick::Option(n)
     } else {
-        let text = item
-            .options
-            .iter()
-            .find(|o| o.n == n)
-            .map(|o| o.text.clone())
-            .unwrap_or_default();
-        crate::needs_overlay::AnswerPick::Words(format!("{n}. {text} - notes: {notes}"))
+        crate::needs_overlay::AnswerPick::Option(n, (!notes.is_empty()).then_some(notes))
     };
     Submit::Queued((item.id, pick))
 }
@@ -1710,8 +1702,8 @@ mod tests {
     #[test]
     fn short_host_takes_the_label_before_the_first_dot() {
         for (host, want) in [
-            ("imac2d2.GT-AXE16000", "imac2d2"),
-            ("imac2d2", "imac2d2"),
+            ("studio-a.lan", "studio-a"),
+            ("studio-a", "studio-a"),
             ("", ""),
         ] {
             assert_eq!(short_host(host), want, "short_host({host:?})");
@@ -2031,7 +2023,10 @@ mod tests {
         detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
         assert_eq!(
             v.question_action,
-            Some(("q-1".into(), crate::needs_overlay::AnswerPick::Option(2)))
+            Some((
+                "q-1".into(),
+                crate::needs_overlay::AnswerPick::Option(2, None)
+            ))
         );
         // None of these composes the words answer.
         v.question_action = None;
@@ -2043,6 +2038,22 @@ mod tests {
             Some((
                 "q-1".into(),
                 crate::needs_overlay::AnswerPick::Words("none of these".into())
+            ))
+        );
+        // None of these with notes typed stays a words answer (AC4-ERR).
+        v.question_action = None;
+        v.question_acting = false;
+        {
+            let d = v.question_detail.as_mut().unwrap();
+            d.sel = Some(0);
+            d.notes = Some("check legal".to_string());
+        }
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert_eq!(
+            v.question_action,
+            Some((
+                "q-1".into(),
+                crate::needs_overlay::AnswerPick::Words("none of these - check legal".into())
             ))
         );
 
@@ -2059,14 +2070,14 @@ mod tests {
         let d = v.question_detail.as_ref().unwrap();
         assert!(d.free.is_none(), "the input closed");
         assert_eq!(d.notes.as_deref(), Some("check legal"));
-        // Submitting composes option + notes into one words answer; the
-        // page still holds focus, so Enter sends.
+        // Submitting queues the option with the notes beside it; the page
+        // still holds focus, so Enter sends.
         detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
         assert_eq!(
             v.question_action,
             Some((
                 "q-1".into(),
-                crate::needs_overlay::AnswerPick::Words("1. narrow - notes: check legal".into())
+                crate::needs_overlay::AnswerPick::Option(1, Some("check legal".into()))
             ))
         );
 

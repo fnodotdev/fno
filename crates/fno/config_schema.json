@@ -551,6 +551,9 @@
      },
      "remote": {
       "$ref": "#/$defs/AgentRemoteBlock"
+     },
+     "thread_permission": {
+      "$ref": "#/$defs/ThreadPermissionBlock"
      }
     },
     "title": "AgentsBlock",
@@ -1058,6 +1061,11 @@
       },
       "title": "Artifacts",
       "type": "object"
+     },
+     "repeat_rules": {
+      "default": false,
+      "title": "Repeat Rules",
+      "type": "boolean"
      }
     },
     "title": "ContextBlock",
@@ -1261,6 +1269,12 @@
       "default": 28,
       "title": "Scratch Window Days",
       "type": "integer"
+     },
+     "drafter": {
+      "$ref": "#/$defs/EvalsDrafterBlock"
+     },
+     "labels": {
+      "$ref": "#/$defs/EvalsLabelsBlock"
      }
     },
     "title": "EvalsBlock",
@@ -1546,7 +1560,7 @@
       "type": "integer"
      },
      "orphan_feature_rate": {
-      "default": 1.0,
+      "default": 0.3,
       "title": "Orphan Feature Rate",
       "type": "number"
      }
@@ -1623,7 +1637,7 @@
     "type": "object"
    },
    "LeadBlock": {
-    "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno config schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
+    "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno doctor schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
     "properties": {
      "enabled": {
       "default": false,
@@ -1682,6 +1696,13 @@
       "default": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. ",
       "title": "Checkin Text",
       "type": "string"
+     },
+     "quiet_worker_minutes": {
+      "type": "integer",
+      "default": 30,
+      "description": "Minutes a worker may go without a turn before the lead's answer read calls it quiet.",
+      "title": "Quiet Worker Minutes",
+      "minimum": 0
      }
     },
     "title": "LeadBlock",
@@ -1749,6 +1770,13 @@
    "ModelProvider": {
     "description": "One secondary model provider for role-based routing (z.ai, DeepSeek, ...).\n\nAnthropic-protocol only for the claude lane (the vendor's compatible\nendpoint, not its OpenAI ``/v4`` path); the key comes from\n``api_key_env`` / ``api_key_file``, never settings.yaml. ``zai`` is built\nin; list a provider here to override it or add another.",
     "properties": {
+     "extra_env": {
+      "additionalProperties": {"type": "string"},
+      "default": {},
+      "description": "Provider environment overrides applied after built-in defaults and model_routing.extra_env.",
+      "title": "Extra Env",
+      "type": "object"
+     },
      "protocol": {
       "default": "anthropic",
       "title": "Protocol",
@@ -1916,6 +1944,37 @@
       ],
       "default": null,
       "title": "Lifecycle"
+     },
+     "peak": {
+      "anyOf": [
+       {
+        "items": {
+         "additionalProperties": {},
+         "type": "object"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Peak"
+     },
+     "billed_by": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Billed By"
      }
     },
     "title": "ModelProvider",
@@ -2393,6 +2452,13 @@
       },
       "title": "Remote Hosts",
       "type": "array"
+     },
+     "themes": {
+      "type": "object",
+      "default": {},
+      "description": "Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.",
+      "title": "Themes",
+      "additionalProperties": true
      }
     },
     "title": "MuxBlock",
@@ -3965,6 +4031,19 @@
       "default": null,
       "title": "Url Env"
      },
+     "scope": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "lead-mail only: the team scope the sink mails, the string fno mail send --to-lead takes.",
+      "title": "Scope"
+     },
      "template": {
       "anyOf": [
        {
@@ -4306,10 +4385,20 @@
       "title": "Favorite Skills",
       "type": "array"
      },
+     "learn_from_conversations": {
+      "default": false,
+      "title": "Learn From Conversations",
+      "type": "boolean"
+     },
      "name": {
       "default": "",
       "title": "Name",
       "type": "string"
+     },
+     "save_conversations": {
+      "default": false,
+      "title": "Save Conversations",
+      "type": "boolean"
      },
      "timezone": {
       "default": "",
@@ -4564,6 +4653,7 @@
      "routes": {
       "default": [
        "claude-opus-5-5",
+       "claude-opus-5-6",
        "claude-opus",
        "codex-sol"
       ],
@@ -4595,6 +4685,7 @@
        "diff_chars": 80000,
        "routes": [
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-opus",
         "codex-sol"
        ],
@@ -4816,6 +4907,32 @@
       ],
       "default": null,
       "title": "Owner"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.",
+      "title": "Name"
+     },
+     "role": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.",
+      "title": "Role"
      }
     },
     "title": "FleetBlock",
@@ -4828,6 +4945,18 @@
       "default": true,
       "title": "File Nodes",
       "type": "boolean"
+     },
+     "parent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Parent"
      }
     },
     "title": "FrictionRefusalFoldBlock",
@@ -4899,6 +5028,178 @@
      }
     },
     "title": "ReclaimBlock",
+    "type": "object"
+   },
+   "FnodBlock": {
+    "properties": {
+     "url": {
+      "type": "string",
+      "default": "http://127.0.0.1:8008",
+      "description": "URL of the fnod service. An empty value disables scoring.",
+      "title": "Url"
+     },
+     "timeout_ms": {
+      "type": "integer",
+      "default": 500,
+      "description": "Timeout in milliseconds for fnod scoring.",
+      "title": "Timeout Ms",
+      "minimum": 0
+     },
+     "questions": {
+      "type": "object",
+      "default": {},
+      "description": "Question overrides keyed by question id.",
+      "title": "Questions",
+      "additionalProperties": true
+     },
+     "judge": {
+      "$ref": "#/$defs/FnodJudgeBlock"
+     }
+    },
+    "title": "FnodBlock",
+    "type": "object"
+   },
+   "FnodJudgeBlock": {
+    "properties": {
+     "tags_file": {
+      "type": "string",
+      "default": "",
+      "description": "Path to the judge decision tags file.",
+      "title": "Tags File"
+     }
+    },
+    "title": "FnodJudgeBlock",
+    "type": "object"
+   },
+   "ThreadPermissionBlock": {
+    "properties": {
+     "hold_minutes": {
+      "type": "integer",
+      "default": 30,
+      "description": "Minutes an opencode thread's permission ask waits for an answer before it is rejected.",
+      "title": "Hold Minutes",
+      "minimum": 0
+     }
+    },
+    "title": "ThreadPermissionBlock",
+    "type": "object"
+   },
+   "EvalsDrafterBlock": {
+    "properties": {
+     "max_per_day": {
+      "type": "integer",
+      "default": 5,
+      "description": "Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+      "title": "Max Per Day",
+      "minimum": 0
+     }
+    },
+    "title": "EvalsDrafterBlock",
+    "type": "object"
+   },
+   "EvalsLabelsBlock": {
+    "properties": {
+     "go_parent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Backlog node the label pass files its go findings under. Unset files them with no parent.",
+      "title": "Go Parent"
+     },
+     "max_sessions_per_day": {
+      "type": "integer",
+      "default": 40,
+      "description": "Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+      "title": "Max Sessions Per Day",
+      "minimum": 0
+     }
+    },
+    "title": "EvalsLabelsBlock",
+    "type": "object"
+   },
+   "NotifyBlock": {
+    "properties": {
+     "signals": {
+      "type": "array",
+      "default": [],
+      "description": "Signals the notify_watch arm samples. Default empty: the arm samples nothing.",
+      "title": "Signals",
+      "items": {
+       "type": "string"
+      }
+     },
+     "min_interval_s": {
+      "type": "integer",
+      "default": 300,
+      "description": "Seconds a changed token waits before the same change may notify again.",
+      "title": "Min Interval S",
+      "minimum": 0
+     },
+     "arm_failing_after_s": {
+      "type": "integer",
+      "default": 1800,
+      "description": "Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.",
+      "title": "Arm Failing After S",
+      "minimum": 0
+     },
+     "arm_starved_after_s": {
+      "type": "integer",
+      "default": 604800,
+      "description": "Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.",
+      "title": "Arm Starved After S",
+      "minimum": 0
+     }
+    },
+    "title": "NotifyBlock",
+    "type": "object"
+   },
+   "ExecutorsBlock": {
+    "properties": {
+     "impeccable": {
+      "$ref": "#/$defs/ImpeccableBlock"
+     }
+    },
+    "title": "ExecutorsBlock",
+    "type": "object"
+   },
+   "ImpeccableBlock": {
+    "properties": {
+     "critique_target": {
+      "type": "integer",
+      "default": 35,
+      "description": "Critique score the frontend executor works toward. Read from the project file only: set it with -l.",
+      "title": "Critique Target",
+      "minimum": 0
+     },
+     "critique_floor": {
+      "type": "integer",
+      "default": 25,
+      "description": "Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.",
+      "title": "Critique Floor",
+      "minimum": 0
+     },
+     "max_iterations_per_task": {
+      "type": "integer",
+      "default": 8,
+      "description": "Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.",
+      "title": "Max Iterations Per Task",
+      "minimum": 0
+     },
+     "backlog_filings_per_iteration": {
+      "type": "integer",
+      "default": 3,
+      "description": "Most backlog nodes one critique pass files. Read from the project file only: set it with -l.",
+      "title": "Backlog Filings Per Iteration",
+      "minimum": 0
+     }
+    },
+    "title": "ImpeccableBlock",
     "type": "object"
    }
   },
@@ -5176,6 +5477,15 @@
    },
    "reclaim": {
     "$ref": "#/$defs/ReclaimBlock"
+   },
+   "fnod": {
+    "$ref": "#/$defs/FnodBlock"
+   },
+   "notify": {
+    "$ref": "#/$defs/NotifyBlock"
+   },
+   "executors": {
+    "$ref": "#/$defs/ExecutorsBlock"
    }
   },
   "title": "SettingsModel",
@@ -5575,7 +5885,7 @@
    "wizard": "never",
    "question": "Which of the shipped skills are your favorites?",
    "default_source": "",
-   "doc": "The do-wizard interview records the person's favorite skills here. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The person's favorite skills. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -5608,7 +5918,29 @@
    "wizard": "never",
    "question": "",
    "default_source": "default",
-   "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in an interactive terminal. A command with no terminal cannot set it. That check slows an agent down and does not stop one with a Bash tool, so the Bash permission is the real guard.",
+   "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in your own terminal or mux pane. Config set refuses turning it on from a call that runs inside an agent session or has no terminal. Turning it off is open to any caller. That check does not cover every route an agent has, so the Bash permission is the real guard.",
+   "edit": "toggle"
+  },
+  {
+   "path": "user.learn_from_conversations",
+   "label": "Learn from conversations",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Let fno learn from your own agent conversations. Off by default. While on, the background service reads the conversation files of every agent CLI on this machine, older ones too, and keeps short quotes of the messages where you correct an agent. The You view and the Requests list then cover every session. If a registered project holds evals/bank, fno sends quotes to a model that labels them, and drafts eval cases from the quotes of that repository into a pull request there. While off, fno does none of this in a session it did not start and where no fno command or skill ran. PRIVACY.md lists what is read and kept. Read from the global config only. Only you turn it on, with `fno config set user.learn_from_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes nothing already kept.",
+   "edit": "toggle"
+  },
+  {
+   "path": "user.save_conversations",
+   "label": "Save conversations",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Keep a readable copy of each Claude Code or pi session in ~/.fno/db/saved-sessions, written at compaction and at the end. Off by default, for every session. Both keep their own file of the conversation, so this is a second copy. It stays after they clean up their files, and fno never deletes it. Read from the global config only. Only you turn it on, with `fno config set user.save_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes no copy.",
    "edit": "toggle"
   },
   {
@@ -6002,7 +6334,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno doctor update && fno agent session restart`). Unset = off.",
+   "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno update && fno restart`). Unset = off.",
    "edit": "editor"
   },
   {
@@ -6266,7 +6598,7 @@
    "wizard": "always",
    "question": "How much review must a code PR have before it can merge? (default: self_review)",
    "default_source": "",
-   "doc": "How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent.",
+   "doc": "How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent. target's review step also reads the rung: on independent_review it runs its review round in one fresh reviewer instead of inline, and the coverage gate counts only a fresh-context reviewer toward the rung.",
    "edit": "editor"
   },
   {
@@ -6622,6 +6954,17 @@
    "edit": "editor"
   },
   {
+   "path": "context.repeat_rules",
+   "label": "Repeat rules on every prompt",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Print an inform rule on every prompt and skill call. Off: a rule prints once per session, and again after a compaction, a project switch or a change to its text. Warnings, blocks and unread notices always print.",
+   "edit": "toggle"
+  },
+  {
    "path": "done_probes",
    "label": "Ship-gate checks",
    "type": "list[str]",
@@ -6761,7 +7104,7 @@
    "wizard": "never",
    "question": "Which skills should the target loop reach for by name?",
    "default_source": "",
-   "doc": "The do-wizard interview records the skills the person expects the target loop to reach for. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The skills the person expects the target loop to use. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -7702,7 +8045,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "The routing inventory: {name, harness, model, route, account, band, effort, cost_per_mtok_in, context, context_measured_at, context_source} rows. A row OVERRIDES the built-in of the same name per field; a new name EXTENDS the set. A row's context counts as a measured window only beside a context_measured_at date; an unmeasured model falls back to the id-based default. Declare none and the grid records no-inventory-declared; the fallback only keeps tier requests answerable. The labelled sample ships inside the binary (`fno config route init` appends it).",
+   "doc": "The routing inventory: {name, harness, model, route, account, band, effort, cost_per_mtok_in, context, context_measured_at, context_source} rows. A row OVERRIDES the built-in of the same name per field; a new name EXTENDS the set. A row's context counts as a measured window only beside a context_measured_at date; an unmeasured model falls back to the id-based default. Declare none and the grid records no-inventory-declared; the fallback only keeps tier requests answerable. The labelled sample ships inside the binary (`fno config accounts route init` appends it).",
    "edit": "editor"
   },
   {
@@ -8287,7 +8630,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off.",
+   "doc": "Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off. Config set and config unset refuse a raised cap, or a lowered or removed lane price, from a call that runs inside an agent session. A tighter cap is open to any caller.",
    "edit": "editor"
   },
   {
@@ -8419,7 +8762,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus resume positively stalled sessions) | handoff (also permit a proved cross-provider outage transaction). Reroute never fires from a tick; it needs a manual `fno agent fleet watchdog --apply-all`.",
+   "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus restart a session that is stuck on a 429 or signed out) | handoff (also permit a proved cross-provider outage transaction). A quiet session is woken only by hand, with `fno agent fleet watchdog --apply --session-id`.",
    "edit": "page",
    "choices": [
     {
@@ -8428,7 +8771,7 @@
     },
     {
      "value": "wake",
-     "doc": "report, plus resume positively stalled sessions"
+     "doc": "report, plus restart a session that is stuck on a 429 or signed out"
     },
     {
      "value": "handoff",
@@ -8627,11 +8970,11 @@
    "path": "health_monitor.thresholds.orphan_feature_rate",
    "label": "Alarm: features with no mission",
    "type": "float",
-   "default": 1.0,
+   "default": 0.3,
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Breach threshold: fraction of open features with no mission edge (1.0 = off).",
+   "doc": "Breach threshold: fraction of open features with no mission edge (default 0.30).",
    "edit": "editor"
   },
   {
@@ -9031,7 +9374,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Per-role target map (role -> 'provider/model', e.g. tidy: 'zai/glm-4.7'; legacy 'provider,model' comma form also accepted); manage via `fno config route set/unset`. The opt-in 'build' lane routes delivery spawns (/target bg).",
+   "doc": "Per-role target map (role -> 'provider/model', e.g. tidy: 'zai/glm-4.7'; legacy 'provider,model' comma form also accepted); manage via `fno config accounts route set/unset`. The opt-in 'build' lane routes delivery spawns (/target bg).",
    "edit": "editor"
   },
   {
@@ -9613,7 +9956,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}.",
+   "doc": "Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress|lead-mail), events, match, url|url_env, template, field, cloudevents, enabled, scope}. scope names the team a lead-mail sink mails.",
    "edit": "editor"
   },
   {
@@ -10062,6 +10405,7 @@
    "type": "list[str]",
    "default": [
     "claude-opus-5-5",
+    "claude-opus-5-6",
     "claude-opus",
     "codex-sol"
    ],
@@ -10189,7 +10533,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Seconds one whole merge flow may spend before its next pre-effect stage boundary trips held, naming the stage. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.",
+   "doc": "Seconds of merge-flow work before its next pre-effect stage boundary trips held, naming the stage. Lock waiting and architect judgment time have separate bounds and do not spend this ceiling. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.",
    "edit": "editor"
   },
   {
@@ -10314,6 +10658,17 @@
    "edit": "toggle"
   },
   {
+   "path": "friction.refusal_fold.parent",
+   "label": "Refusal fold parent epic",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The epic id a filed node is parented under. Unset: a filed node carries no parent.",
+   "edit": "editor"
+  },
+  {
    "path": "mail.hold.answer_minutes",
    "label": "Mail hold answer window (min)",
    "type": "int",
@@ -10355,6 +10710,226 @@
    "question": "",
    "default_source": "",
    "doc": "Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.url",
+   "label": "fnod.url",
+   "type": "str",
+   "default": "http://127.0.0.1:8008",
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "URL of the fnod service. An empty value disables scoring.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.timeout_ms",
+   "label": "fnod.timeout_ms",
+   "type": "int",
+   "default": 500,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Timeout in milliseconds for fnod scoring.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.questions",
+   "label": "fnod.questions",
+   "type": "dict[str, Any]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Question overrides keyed by question id.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.judge.tags_file",
+   "label": "fnod.judge.tags_file",
+   "type": "str",
+   "default": "",
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Path to the judge decision tags file.",
+   "edit": "editor"
+  },
+  {
+   "path": "fleet.name",
+   "label": "fleet.name",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.",
+   "edit": "editor"
+  },
+  {
+   "path": "fleet.role",
+   "label": "fleet.role",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.",
+   "edit": "editor"
+  },
+  {
+   "path": "evals.drafter.max_per_day",
+   "label": "evals.drafter.max_per_day",
+   "type": "int",
+   "default": 5,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+   "edit": "editor"
+  },
+  {
+   "path": "evals.labels.go_parent",
+   "label": "evals.labels.go_parent",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Backlog node the label pass files its go findings under. Unset files them with no parent.",
+   "edit": "editor"
+  },
+  {
+   "path": "evals.labels.max_sessions_per_day",
+   "label": "evals.labels.max_sessions_per_day",
+   "type": "int",
+   "default": 40,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+   "edit": "editor"
+  },
+  {
+   "path": "lead.quiet_worker_minutes",
+   "label": "lead.quiet_worker_minutes",
+   "type": "int",
+   "default": 30,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Minutes a worker may go without a turn before the lead's answer read calls it quiet.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.thread_permission.hold_minutes",
+   "label": "agents.thread_permission.hold_minutes",
+   "type": "int",
+   "default": 30,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Minutes an opencode thread's permission ask waits for an answer before it is rejected.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.signals",
+   "label": "notify.signals",
+   "type": "list[str]",
+   "default": [],
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Signals the notify_watch arm samples. Default empty: the arm samples nothing.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.min_interval_s",
+   "label": "notify.min_interval_s",
+   "type": "int",
+   "default": 300,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Seconds a changed token waits before the same change may notify again.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.arm_failing_after_s",
+   "label": "notify.arm_failing_after_s",
+   "type": "int",
+   "default": 1800,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.arm_starved_after_s",
+   "label": "notify.arm_starved_after_s",
+   "type": "int",
+   "default": 604800,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.",
+   "edit": "editor"
+  },
+  {
+   "path": "mux.themes",
+   "label": "mux.themes",
+   "type": "dict[str, Any]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.critique_target",
+   "label": "executors.impeccable.critique_target",
+   "type": "int",
+   "default": 35,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Critique score the frontend executor works toward. Read from the project file only: set it with -l.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.critique_floor",
+   "label": "executors.impeccable.critique_floor",
+   "type": "int",
+   "default": 25,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.max_iterations_per_task",
+   "label": "executors.impeccable.max_iterations_per_task",
+   "type": "int",
+   "default": 8,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.backlog_filings_per_iteration",
+   "label": "executors.impeccable.backlog_filings_per_iteration",
+   "type": "int",
+   "default": 3,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most backlog nodes one critique pass files. Read from the project file only: set it with -l.",
    "edit": "editor"
   }
  ]

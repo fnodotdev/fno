@@ -1,0 +1,50 @@
+name: Published crate semver
+
+on:
+  pull_request:
+    paths:
+      - crates/fno-mail/**
+      - crates/fno-proto/**
+      - .github/workflows/crate-semver.yml
+
+permissions:
+  contents: read
+
+jobs:
+  semver:
+    name: API compatibility (${{ matrix.crate }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: fno-mail
+            manifest: crates/fno-mail/Cargo.toml
+          - crate: fno-proto
+            manifest: crates/fno-proto/Cargo.toml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: Resolve latest published baseline
+        id: baseline
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: |
+          version="$(curl --fail --silent --show-error \
+            -A 'fno-ci (https://github.com/fnodotdev/fno)' \
+            "https://crates.io/api/v1/crates/${CRATE}" \
+            | jq -er '.crate.max_stable_version')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check published API compatibility
+        run: cargo semver-checks --manifest-path "${{ matrix.manifest }}" --baseline-version "${{ steps.baseline.outputs.version }}"

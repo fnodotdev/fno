@@ -80,13 +80,7 @@ commit, making post-hoc investigation harder. See PR #141 for the history behind
 
 ## Conflict Resolution
 
-When a rebase conflict is detected during the pre-ship phase:
-
-- A specialized `conflict-resolver` agent (Opus-class) handles conflicts automatically
-- **Refuses to resolve:** migrations, secrets/credentials, lockfiles (`package-lock.json`, `yarn.lock`, `Gemfile.lock`, etc.)
-- **Bails out** if the conflict spans more than 3 hunks (too risky for automated resolution)
-- On refusal or bail-out: sets `status: BLOCKED` and reports which files need manual intervention
-- On success: appends entry to `conflicts_resolved` in state file and continues to PR creation
+If GitHub reports a conflict, follow the merge procedure and guard list in [ship-phase.md](ship-phase.md). Leave a mergeable PR at its reviewed head.
 
 ## Failure Modes
 

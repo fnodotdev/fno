@@ -1,4 +1,4 @@
-Usage: fno agent roles context [OPTIONS]
-Try 'fno agent roles context --help' for help.
+Usage: fno agent hq roles context [OPTIONS]
+Try 'fno agent hq roles context --help' for help.
 
 Error: Got unexpected extra argument (extra)

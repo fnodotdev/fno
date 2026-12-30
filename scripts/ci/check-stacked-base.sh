@@ -31,7 +31,8 @@ if [ -z "$bin" ]; then
   bin="$(command -v fno-agent || true)"
 fi
 if [ -n "$bin" ] && [ -x "$bin" ]; then
-  out="$("$bin" do pr base-lineage-check "$PR" 2>&1)"
+  # The job builds fno-agent alone, so this script stands for the front door.
+  out="$(FNO_FRONT_DOOR=1 "$bin" do pr base-lineage-check "$PR" 2>&1)"
   rc=$?
 else
   out="fno-agent binary not found (set FNO_AGENT_BIN or install fno)"
@@ -42,7 +43,7 @@ printf '%s\n' "$out"
 case "$rc" in
   0) state=success; desc="base still leads to the default branch" ;;
   3) state=failure; desc="base branch no longer leads to the default branch" ;;
-  127) state=failure; desc="fno-agent binary missing (the lineage command is native): run fno doctor update --rust" ;;
+  127) state=failure; desc="fno-agent binary missing (the lineage command is native): run fno update --rust" ;;
   *) state=failure; desc="lineage check could not evaluate (exit $rc)" ;;
 esac
 

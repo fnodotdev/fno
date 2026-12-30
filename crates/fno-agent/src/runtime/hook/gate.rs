@@ -91,6 +91,7 @@ fn chain(tool: &str, mux: bool) -> Vec<(&'static str, Entry)> {
     let mut out: Vec<(&'static str, Entry)> = Vec::new();
     if is(&["Edit", "Write", "Bash"]) {
         out.push(("write-gate", super::write_gate::run));
+        out.push(("worktree-owner-guard", super::worktree_owner_guard::run));
     }
     if is(&["Edit", "Write"]) {
         out.push(("join-partition-guard", join_partition));
@@ -192,10 +193,7 @@ fn premises_notice(_args: &[String]) -> i32 {
     if !owes || std::path::Path::new(target) == plan {
         return super::emit_allow();
     }
-    let root = crate::decision_index::default_state_path("rules-seen")
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let root = super::rules::seen_root();
     let mut first = false;
     crate::announce::update_cursor(&root, "rules-seen", session, |seen| {
         first = seen.insert("premises-notice".to_string());

@@ -26,7 +26,7 @@ fn base_team() -> Value {
 }
 
 fn base_org(teams: Value) -> Value {
-    json!({"teams": teams, "conflicts": [], "registry_readable": true,
+    json!({"roles": teams, "conflicts": [], "registry_readable": true,
                "graph_readable": true,
                "summary": {"total": 1, "manifest_only": 0, "sweep_ran": true,
                            "disagreements": 0, "unknowns": 0, "splits": 0}})

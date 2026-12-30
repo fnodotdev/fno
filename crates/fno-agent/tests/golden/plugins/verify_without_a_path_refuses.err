@@ -1,4 +1,4 @@
-Usage: fno config plugins verify [OPTIONS] PATH
-Try 'fno config plugins verify --help' for help.
+Usage: fno config plugin verify [OPTIONS] PATH
+Try 'fno config plugin verify --help' for help.
 
 Error: Missing argument 'PATH'.

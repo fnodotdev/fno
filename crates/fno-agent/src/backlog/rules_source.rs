@@ -10,6 +10,10 @@ use crate::rules::{parse_file, Rule};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use super::decisions_cache::StoreKey;
 
 /// The shipped default table, beside `event_rules.toml`. Project-neutral
 /// rows every install gets; the shape follows how codex and opencode define
@@ -37,7 +41,7 @@ pub struct RuleSet {
 pub fn rule_set_fast(cwd: &Path) -> ServedRules {
     let graph = crate::graph_get::default_graph_path();
     if RESIDENT.load(std::sync::atomic::Ordering::Relaxed) {
-        return cached_rules(&graph, cwd);
+        return ServedRules::clone(&cached_rules(&graph, cwd));
     }
     if let Some(served) = ask_daemon(&graph, cwd) {
         return served;
@@ -118,7 +122,7 @@ pub(crate) fn rule_set_rpc<C>(
         .map(PathBuf::from)
         .unwrap_or_else(crate::graph_get::default_graph_path);
     let served = cached_rules(&graph, Path::new(&params.cwd));
-    match serde_json::to_value(served) {
+    match serde_json::to_value(&*served) {
         Ok(v) => crate::protocol::Response::ok(req.id, v),
         Err(e) => crate::protocol::Response::err(
             req.id,
@@ -128,103 +132,83 @@ pub(crate) fn rule_set_rpc<C>(
     }
 }
 
-/// How long a cached set may serve with unchanged store stamps: config
-/// flips and project rule files carry no stamp in the key.
-const CACHE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long an assembled set serves over one law read: config flips and
+/// project rule files carry no stamp in the key.
+const CACHE_MAX_AGE: Duration = Duration::from_secs(5);
 const CACHE_CWDS: usize = 64;
 
 struct Cached {
-    stamps: Vec<Option<(u64, std::time::SystemTime)>>,
-    built: std::time::Instant,
-    rules: ServedRules,
+    dir: Option<(u64, std::time::SystemTime)>,
+    laws: Arc<Laws>,
+    built: Instant,
+    rules: Arc<ServedRules>,
 }
 
 type CacheKey = (PathBuf, PathBuf);
 
-static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<CacheKey, Cached>>> =
-    std::sync::OnceLock::new();
-
-/// Length and mtime of each file the set is built from. SQLite writes land
-/// in the WAL first, so the WAL rides the key beside the db.
-fn store_stamps(graph: &Path, cwd: &Path) -> Vec<Option<(u64, std::time::SystemTime)>> {
-    let mut stamps = graph_stamps(graph);
-    stamps.extend(project_rules_dir(cwd).iter().map(|p| file_stamp(p)));
-    stamps
-}
-
-fn graph_stamps(graph: &Path) -> Vec<Option<(u64, std::time::SystemTime)>> {
-    let mut wal = graph.as_os_str().to_os_string();
-    wal.push("-wal");
-    [
-        decision_index::graph_journal(graph),
-        PathBuf::from(wal),
-        graph.to_path_buf(),
-    ]
-    .iter()
-    .map(|p| file_stamp(p))
-    .collect()
-}
+static CACHE: OnceLock<Mutex<BTreeMap<CacheKey, Cached>>> = OnceLock::new();
 
 fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.len(), m.modified().ok()?))
 }
 
-/// The live laws, their imported triggers, and the sources that answered
-/// nothing.
-type Laws = (decision_index::Index, BTreeMap<String, Value>, Vec<String>);
-
-/// Why the decision store could not be read: the reason an `unread` line names.
-struct LawsUnread(String);
-
-/// The graph half of a set: the live laws and their triggers. Reading them
-/// costs a whole decision-store read, and it is the same for every cwd, so
-/// one build per store change serves them all, not one build per cwd.
-struct CachedLaws {
-    stamps: Vec<Option<(u64, std::time::SystemTime)>>,
-    built: std::time::Instant,
+/// The graph half of a set: the live laws, their imported triggers, and the
+/// sources that answered nothing. Reading them costs a whole decision-store
+/// read, and it is the same for every cwd, so one build per decision written
+/// serves them all.
+struct Laws {
     rows: Vec<Value>,
     damaged: usize,
     triggers: BTreeMap<String, Value>,
     unread: Vec<String>,
 }
 
-static LAWS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedLaws>>> =
-    std::sync::OnceLock::new();
+/// Why a set could not be built: the reason an `unread` line names.
+struct LawsUnread(String);
 
-/// How long a law read serves even after the store moved. Every graph write
-/// moves the WAL stamp, and a busy fleet writes several times a second, so a
-/// stamp-only key rebuilt the laws on nearly every hook fire. A law ruled now
-/// binds within this window. At 2s the daemon still rebuilt about 30 times a
-/// minute under a full fleet, about 12% of its CPU.
-const LAW_FLOOR: std::time::Duration = std::time::Duration::from_secs(10);
+struct CachedLaws {
+    /// None when the store's version could not be read: such an entry serves
+    /// its floor and is then rebuilt.
+    key: Option<StoreKey>,
+    built: Instant,
+    /// When `key` last matched the store.
+    checked: Instant,
+    laws: Arc<Laws>,
+}
+
+static LAWS: OnceLock<Mutex<BTreeMap<PathBuf, CachedLaws>>> = OnceLock::new();
+
+/// How long a law read serves with no look at the store. The look reads the
+/// decision rows' version, and a fleet's hook fires come many times a second.
+/// A law ruled now binds within this window.
+const LAW_FLOOR: Duration = Duration::from_secs(10);
+
+/// How long a law read serves over unchanged decisions. A dated law expires
+/// by the clock and a node-bound law by its node's close: neither writes a
+/// decision, so this bounds how long such a law outlives its expiry.
+const LAW_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// One law build at a time. Under load a build takes seconds, and every hook
 /// RPC that found the cache stale used to start its own: a herd that kept the
 /// law read on top of the daemon profile with any floor.
-static LAW_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static LAW_BUILD: Mutex<()> = Mutex::new(());
 
 /// How old an answer may be when another thread is already rebuilding it.
-const LAW_STALE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+const LAW_STALE_MAX: Duration = Duration::from_secs(60);
 
 /// The cached laws for `graph` when the entry passes `fresh`.
-fn law_hit(graph: &Path, fresh: impl Fn(&CachedLaws) -> bool) -> Option<Laws> {
+fn law_hit(graph: &Path, fresh: impl Fn(&CachedLaws) -> bool) -> Option<Arc<Laws>> {
     let map = LAWS.get_or_init(Default::default).lock().ok()?;
-    let hit = map.get(graph).filter(|hit| fresh(*hit))?;
-    let laws = decision_index::Index {
-        rows: hit.rows.clone(),
-        damaged: hit.damaged,
-    };
-    Some((laws, hit.triggers.clone(), hit.unread.clone()))
+    map.get(graph)
+        .filter(|hit| fresh(*hit))
+        .map(|hit| Arc::clone(&hit.laws))
 }
 
-fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
-    let stamps = graph_stamps(graph);
-    let current = |hit: &CachedLaws| {
-        let age = hit.built.elapsed();
-        age < LAW_FLOOR || (hit.stamps == stamps && age < CACHE_MAX_AGE)
-    };
-    if let Some(laws) = law_hit(graph, &current) {
+fn cached_laws(graph: &Path) -> Result<Arc<Laws>, LawsUnread> {
+    let current =
+        |hit: &CachedLaws| hit.checked.elapsed() < LAW_FLOOR && hit.built.elapsed() < LAW_MAX_AGE;
+    if let Some(laws) = law_hit(graph, current) {
         return Ok(laws);
     }
     // Another thread is building: serve its predecessor instead of joining
@@ -240,10 +224,21 @@ fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         }
     };
-    if let Some(laws) = law_hit(graph, &current) {
+    if let Some(laws) = law_hit(graph, current) {
         return Ok(laws);
     }
-    let (laws, triggers, unread) = read_laws(graph)?;
+    // Taken before the read: a ruling landing mid-read leaves an old key.
+    let checked = Instant::now();
+    let key = super::decisions_cache::store_key(graph, &decision_index::graph_journal(graph));
+    if let Ok(mut map) = LAWS.get_or_init(Default::default).lock() {
+        if let Some(hit) = map.get_mut(graph) {
+            if key.is_some() && hit.key == key && hit.built.elapsed() < LAW_MAX_AGE {
+                hit.checked = checked;
+                return Ok(Arc::clone(&hit.laws));
+            }
+        }
+    }
+    let laws = Arc::new(read_laws(graph)?);
     if let Ok(mut map) = LAWS.get_or_init(Default::default).lock() {
         if map.len() >= CACHE_CWDS {
             map.clear();
@@ -251,39 +246,46 @@ fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
         map.insert(
             graph.to_path_buf(),
             CachedLaws {
-                stamps,
-                built: std::time::Instant::now(),
-                rows: laws.rows.clone(),
-                damaged: laws.damaged,
-                triggers: triggers.clone(),
-                unread: unread.clone(),
+                key,
+                built: checked,
+                checked,
+                laws: Arc::clone(&laws),
             },
         );
     }
-    Ok((laws, triggers, unread))
+    Ok(laws)
 }
 
-fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
-    let stamps = store_stamps(graph, cwd);
+fn cached_rules(graph: &Path, cwd: &Path) -> Arc<ServedRules> {
+    let laws = match cached_laws(graph) {
+        Ok(laws) => laws,
+        // Served, never cached: the next fire retries.
+        Err(LawsUnread(reason)) => return Arc::new(ServedRules::of(Err(reason))),
+    };
+    let dir = project_rules_dir(cwd).and_then(|dir| file_stamp(&dir));
     let key: CacheKey = (graph.to_path_buf(), cwd.to_path_buf());
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(map) = cache.lock() {
         if let Some(hit) = map.get(&key) {
-            if hit.stamps == stamps && hit.built.elapsed() < CACHE_MAX_AGE {
-                return hit.rules.clone();
+            if Arc::ptr_eq(&hit.laws, &laws)
+                && hit.dir == dir
+                && hit.built.elapsed() < CACHE_MAX_AGE
+            {
+                return Arc::clone(&hit.rules);
             }
         }
     }
-    let built = cached_laws(graph)
-        .map_err(|LawsUnread(reason)| reason)
-        .and_then(|(laws, triggers, unread)| assemble(cwd, laws, &triggers, unread));
+    let built = assemble_laws(cwd, &laws).map_err(|LawsUnread(reason)| reason);
     let failed = built.is_err();
-    let rules = ServedRules::of(built);
+    let rules = Arc::new(ServedRules::of(built));
     // A failed build is served, never cached: the next fire retries.
     if failed {
         return rules;
     }
     if let Ok(mut map) = cache.lock() {
+        // An entry past its age never serves again, yet it would pin its
+        // rule set and the law read it was built from.
+        map.retain(|_, held| held.built.elapsed() < CACHE_MAX_AGE);
         // A bound, not an LRU: past it the next builds refill the map.
         if map.len() >= CACHE_CWDS {
             map.clear();
@@ -291,13 +293,22 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
         map.insert(
             key,
             Cached {
-                stamps,
-                built: std::time::Instant::now(),
-                rules: rules.clone(),
+                dir,
+                laws,
+                built: Instant::now(),
+                rules: Arc::clone(&rules),
             },
         );
     }
     rules
+}
+
+fn assemble_laws(cwd: &Path, laws: &Laws) -> Result<RuleSet, LawsUnread> {
+    let index = decision_index::Index {
+        rows: laws.rows.clone(),
+        damaged: laws.damaged,
+    };
+    assemble(cwd, index, &laws.triggers, laws.unread.clone()).map_err(LawsUnread)
 }
 
 pub fn rule_set(cwd: &Path) -> Result<RuleSet, String> {
@@ -309,8 +320,9 @@ pub fn rule_set(cwd: &Path) -> Result<RuleSet, String> {
 /// derives from the graph path: the home journal would name another store's
 /// laws, and a bad graph path would answer ok with them missing.
 pub fn rule_set_in(graph: &Path, cwd: &Path) -> Result<RuleSet, String> {
-    let (laws, triggers, unread) = read_laws(graph).map_err(|LawsUnread(reason)| reason)?;
-    assemble(cwd, laws, &triggers, unread)
+    read_laws(graph)
+        .and_then(|laws| assemble_laws(cwd, &laws))
+        .map_err(|LawsUnread(reason)| reason)
 }
 
 /// The live laws and their imported triggers, read from one graph's store.
@@ -327,7 +339,12 @@ fn read_laws(graph: &Path) -> Result<Laws, LawsUnread> {
             vec![format!("the law_trigger journal ({reason})")],
         ),
     };
-    Ok((laws, triggers, unread))
+    Ok(Laws {
+        rows: laws.rows,
+        damaged: laws.damaged,
+        triggers,
+        unread,
+    })
 }
 
 /// The set from an already-read law index and its triggers: the shipped
@@ -667,13 +684,13 @@ fn rules_report_in(cwd: &Path, since: Option<&str>) -> Value {
     let window = since.unwrap_or("7d");
     let cutoff = report_cutoff(window);
     let mut fired: BTreeMap<String, Value> = BTreeMap::new();
-    let journal = crate::law_match::project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     let mut unread: Vec<String> = Vec::new();
     let query = crate::event_store::EventQuery {
         since_ms: Some(cutoff * 1000),
         ..crate::event_store::EventQuery::of_types(&["decision_span"])
     };
-    match crate::event_store::query_events(&journal, &query) {
+    match crate::law_match::project_rows_in(cwd, &query) {
         Ok(rows) => {
             for row in rows {
                 let Ok(row) = serde_json::from_str::<Value>(&row.line) else {
@@ -816,7 +833,7 @@ fn log_fires(cwd: &Path, ev: &crate::rules::Event, decision: &crate::rules::Deci
     // The caller's directory names the store, never `FNO_REPO_ROOT`: the
     // hook pins that to the plugin root, and the spans then landed where
     // no reader looks.
-    let journal = crate::law_match::project_events_journal_in(cwd);
+    let journal = crate::paths::project_journal(cwd);
     let is_door = ev.kind.starts_with("door:") || ev.kind == "plan-start";
     let trace_id = crate::decision_trace::new_span_id();
     if !is_door {
@@ -829,18 +846,20 @@ fn log_fires(cwd: &Path, ev: &crate::rules::Event, decision: &crate::rules::Deci
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    // Every prompt and tool call takes this lock, so the rows land after it.
+    let mut fresh = Vec::new();
     crate::announce::update_cursor(&root, "rules-seen", "doors", |seen| {
-        let mut dirty = false;
         for fire in &decision.fires {
             let key = format!("span:{}:{}:{}", fire.rule, ev.kind, ev.subjects.join(","));
-            if !seen.insert(key) {
-                continue;
+            if seen.insert(key) {
+                fresh.push(fire);
             }
-            dirty = true;
-            emit_fire_span(&journal, ev, fire, &trace_id);
         }
-        dirty
+        !fresh.is_empty()
     });
+    for fire in fresh {
+        emit_fire_span(&journal, ev, fire, &trace_id);
+    }
 }
 
 /// One `decision_span` per fire, `span_kind = "rule"`: the rows the rules
@@ -880,7 +899,9 @@ fn emit_fire_span(
 /// namespace `event_rules.rs` reads for the Stop rows.
 fn event_rule_flips(cwd: &Path) -> std::collections::HashMap<String, bool> {
     let mut out = std::collections::HashMap::new();
-    if let Some(table) = crate::agents_config::config_value_deep(cwd, &["event_rules"]) {
+    if let Some(table) =
+        crate::agents_config::authority(cwd, crate::trusted_config::TrustedKey::EventRules, None)
+    {
         if let Some(map) = table.as_table() {
             for (key, value) in map {
                 if let Some(flag) = value.as_bool() {

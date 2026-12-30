@@ -36,8 +36,6 @@ const SUSPICIOUS_PATHS: [(&str, &str); 8] = [
 
 const TEMP_PATTERNS: [&str; 3] = ["/tmp/", "/var/tmp/", "/private/tmp/"];
 
-const VALID_WORKTREE_POLICIES: [&str; 3] = ["never", "harness-native", "external"];
-
 fn test_mode() -> bool {
     std::env::var("FNO_TEST_MODE").as_deref() == Ok("1")
 }
@@ -169,38 +167,6 @@ fn check_wip_caps() -> Vec<String> {
     dedup(wip_cap_problems(&merged_from(&paths)))
 }
 
-/// An out-of-enum `worktree.policy` in one flat config tree.
-pub(crate) fn worktree_policy_problems(data: &Value) -> Vec<String> {
-    let policy = match data.get("worktree").and_then(|w| w.get("policy")) {
-        None | Some(Value::Null) => return Vec::new(),
-        Some(policy) => policy,
-    };
-    if policy
-        .as_str()
-        .map(|p| VALID_WORKTREE_POLICIES.contains(&p))
-        .unwrap_or(false)
-    {
-        return Vec::new();
-    }
-    vec![format!(
-        "config.worktree.policy = {} is not one of {}; worktree creation will refuse",
-        py_repr(policy),
-        VALID_WORKTREE_POLICIES.join(" | ")
-    )]
-}
-
-/// The global config and the invoking repo's own: a per-project override
-/// lives in either.
-fn check_worktree_policy() -> Vec<String> {
-    let mut paths = settings_pair(
-        &crate::config_cli::repo_root()
-            .join(".fno")
-            .join("settings.yaml"),
-    );
-    paths.extend(settings_pair(&crate::config_cli::global_settings_path()));
-    dedup(worktree_policy_problems(&merged_from(&paths)))
-}
-
 /// A checkout whose `internal/` is a real folder while `obsidian.vault` is
 /// named: vault writes there miss Obsidian. Git tracks no `internal/`, so a
 /// real one is never repo content.
@@ -262,11 +228,11 @@ fn detected_harness() -> &'static str {
 
 fn remedy(harness: &str) -> &'static str {
     match harness.as_harness() {
-        Harness::Claude => "add the state root to permissions.additionalDirectories in your ~/.claude/settings.json",
-        Harness::Codex => "add the state root to sandbox_workspace_write.writable_roots in your ~/.codex/config.toml, or run this session on a bypass posture",
-        Harness::Agy => "grant the state root write access in your agy settings",
+        Harness::Claude => "add ~/.fno/db to permissions.additionalDirectories in your ~/.claude/settings.json",
+        Harness::Codex => "add ~/.fno/db to sandbox_workspace_write.writable_roots in your ~/.codex/config.toml, or run this session on a bypass posture. Never add ~/.fno itself: it holds the config your gates read",
+        Harness::Agy => "grant ~/.fno/db write access in your agy settings",
         Harness::Opencode => "opencode's --dir SETS the working directory rather than adding one, so launch this session from a root that contains the state directory",
-        _ => "grant this session write access to the state root",
+        _ => "grant this session write access to ~/.fno/db",
     }
 }
 
@@ -286,7 +252,9 @@ fn check_state_root_writable() -> Vec<String> {
     if test_mode() {
         return Vec::new();
     }
-    let store = super::global_claims_dir();
+    // Claims live in the graph store. The old claims path is a marker file
+    // once its records moved, so a probe there fails on a healthy root.
+    let store = super::global_claims_dir().with_file_name("db");
     let probe = || -> std::io::Result<()> {
         std::fs::create_dir_all(&store)?;
         let path = store.join(format!(".doctor-probe-{}", std::process::id()));
@@ -571,15 +539,16 @@ fn layers() -> Vec<(String, Value)> {
         .collect()
 }
 
-fn check_values(settings: &Settings) -> Vec<String> {
+fn check_values(settings: &Settings, named: &[WordProblem]) -> Vec<String> {
     let schema = settings.json_schema();
     layers()
         .into_iter()
         .filter_map(|(path, parsed)| {
-            let refused = super::schema_walk::refusals(
+            let mut refused = super::schema_walk::refusals(
                 schema,
                 &crate::config_cli::unwrap_config_dict(&parsed),
             );
+            drop_named(&mut refused, named, Some(&path));
             if refused.is_empty() {
                 None
             } else {
@@ -587,6 +556,49 @@ fn check_values(settings: &Settings) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// One stored value outside its key's word list.
+struct WordProblem {
+    file: String,
+    key: String,
+    line: String,
+}
+
+/// Drop each schema refusal a word line already describes, in `file` or (for
+/// the merged settings) in any file, so one bad value prints once.
+pub(crate) fn drop_refusals_of(refused: &mut Vec<super::schema_walk::Refusal>, keys: &[&str]) {
+    refused.retain(|r| !keys.contains(&r.loc.join(".").as_str()));
+}
+
+fn drop_named(
+    refused: &mut Vec<super::schema_walk::Refusal>,
+    named: &[WordProblem],
+    file: Option<&str>,
+) {
+    let keys: Vec<&str> = named
+        .iter()
+        .filter(|p| file.is_none_or(|file| p.file == file))
+        .map(|p| p.key.as_str())
+        .collect();
+    drop_refusals_of(refused, &keys);
+}
+
+/// Stored values outside their key's word list, per file.
+fn check_words(layers: &[(String, Value)]) -> Vec<WordProblem> {
+    let mut out = Vec::new();
+    for (file, parsed) in layers {
+        let local = crate::config_cli::model::is_project_file(file);
+        let flat = crate::config_cli::unwrap_config_dict(parsed);
+        let mut found = Vec::new();
+        crate::config_cli::write::word_problems(file, "", &flat, local, &mut found);
+        out.extend(found.into_iter().map(|(key, line)| WordProblem {
+            file: file.clone(),
+            key,
+            line,
+        }));
+    }
+    out
 }
 
 /// A switch on with nothing that can satisfy it: cross-model review with no
@@ -699,13 +711,22 @@ pub fn run_doctor(out: &mut String) -> i32 {
 
     let settings = Settings::load();
     let layer_rows = layers();
-    let refused = super::schema_walk::refusals(settings.json_schema(), &settings.raw);
+    // Before the schema refusal below returns, so a bad word always gets its
+    // correcting command.
+    let wrong_words = check_words(&layer_rows);
+    for problem in &wrong_words {
+        out.push_str(&format!("[doctor] {}\n", problem.line));
+    }
+    let mut refused = super::schema_walk::refusals(settings.json_schema(), &settings.raw);
     if !refused.is_empty() {
-        let _ = writeln!(
-            out,
-            "[doctor] {}",
-            super::schema_walk::describe(&refused, &layer_rows)
-        );
+        drop_named(&mut refused, &wrong_words, None);
+        if !refused.is_empty() {
+            let _ = writeln!(
+                out,
+                "[doctor] {}",
+                super::schema_walk::describe(&refused, &layer_rows)
+            );
+        }
         return 1;
     }
 
@@ -725,7 +746,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
     for (key, raw) in degraded(&settings.raw) {
         let _ = writeln!(
             out,
-            "[doctor] {key}: bad value {raw} ignored; using the default"
+            "[doctor] {key}: bad value {raw} ignored; using the default; correct it with: fno config unset {key} (add --local for a project file)"
         );
     }
     let _ = writeln!(
@@ -740,30 +761,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
         super::worktree_space_dir(&settings).to_string_lossy()
     );
 
-    let accessors: [(&str, PathBuf); 7] = [
-        ("state_dir", super::state_dir(&settings)),
-        ("graph_json", super::graph_json(&settings)),
-        (
-            "briefs_dir",
-            super::state_child(&settings, "briefs_dir", "briefs"),
-        ),
-        (
-            "postmortems_dir",
-            super::state_child(&settings, "postmortems_dir", "db/postmortems"),
-        ),
-        (
-            "worktrees_base",
-            super::state_child(&settings, "worktrees_base", "spaces/worktrees"),
-        ),
-        (
-            "memory_dir",
-            super::state_child(&settings, "memory_dir", "memory"),
-        ),
-        (
-            "hook_logs_dir",
-            super::state_child(&settings, "hook_logs_dir", "hook-logs"),
-        ),
-    ];
+    let accessors = resolved_paths(&settings);
     let suspicious: Vec<(&str, &str)> = SUSPICIOUS_PATHS
         .iter()
         .filter(|(pattern, _)| !(test_mode() && TEMP_PATTERNS.contains(pattern)))
@@ -803,7 +801,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
 
     let schema = settings.json_schema();
     let leaves = settings.leaves();
-    let reports: [(&str, Vec<String>, &str); 10] = [
+    let reports: [(&str, Vec<String>, &str); 9] = [
         (
             "unreadable settings file(s)",
             check_config_files_read(),
@@ -816,7 +814,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
         ),
         (
             "config value(s) the schema refuses",
-            check_values(&settings),
+            check_values(&settings, &wrong_words),
             "Each line names its file, key, offending value and legal set.",
         ),
         (
@@ -828,11 +826,6 @@ pub fn run_doctor(out: &mut String) -> i32 {
             "malformed config.kanban.wip_caps entr(ies)",
             check_wip_caps(),
             "Each column expects a positive integer (e.g. `now = 20`).",
-        ),
-        (
-            "worktree-policy issue(s)",
-            check_worktree_policy(),
-            "Valid policy values: never | harness-native | external.",
         ),
         (
             "agent-profile issue(s)",
@@ -869,9 +862,36 @@ pub fn run_doctor(out: &mut String) -> i32 {
             let _ = writeln!(out, "\n{remedy}");
         }
     }
-    if !issues.is_empty() || reported {
+    if !issues.is_empty() || reported || !wrong_words.is_empty() {
         return 1;
     }
     out.push_str("\n[doctor] OK; no suspicious paths detected.\n");
     0
+}
+
+pub(super) fn resolved_paths(settings: &Settings) -> [(&'static str, PathBuf); 7] {
+    [
+        ("state_dir", super::state_dir(settings)),
+        ("graph_json", super::graph_json(settings)),
+        (
+            "briefs_dir",
+            super::state_child(settings, "briefs_dir", "briefs"),
+        ),
+        (
+            "postmortems_dir",
+            super::state_child(settings, "postmortems_dir", "db/postmortems"),
+        ),
+        (
+            "worktrees_base",
+            super::state_child(settings, "worktrees_base", "spaces/worktrees"),
+        ),
+        (
+            "memory_dir",
+            super::state_child(settings, "memory_dir", "memory"),
+        ),
+        (
+            "hook_logs_dir",
+            super::state_child(settings, "hook_logs_dir", "hook-logs"),
+        ),
+    ]
 }

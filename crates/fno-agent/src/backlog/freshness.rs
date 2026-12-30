@@ -11,7 +11,6 @@ use crate::events::EventEmitter;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 pub(crate) const EVENT_KIND: &str = "backlog_freshness_verdict";
 
@@ -72,9 +71,7 @@ fn backticked_tokens(text: &str) -> Vec<String> {
 }
 
 fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = fno_proto::git::git_at(repo)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -571,7 +568,7 @@ fn emit_verdict(events: Option<&Path>, report: &Value) {
     data.insert("premise".to_string(), report["premise"]["verdict"].clone());
     data.insert("plan".to_string(), report["plan"]["verdict"].clone());
     if let Err(e) = EventEmitter::new(path, "backlog").emit_fields(EVENT_KIND, data) {
-        eprintln!("fno-agent backlog freshness: WARNING: event emit failed: {e}");
+        eprintln!("fno backlog freshness: WARNING: event emit failed: {e}");
     }
 }
 
@@ -703,7 +700,7 @@ pub fn run_report(
 ) -> i32 {
     if crate::graph_get::external_backend_selected() {
         eprintln!(
-            "fno-agent backlog freshness: the graph store is not the authoritative \
+            "fno backlog freshness: the graph store is not the authoritative \
              backend under the selected external tracker"
         );
         return 2;
@@ -722,7 +719,7 @@ pub fn run_report(
             0
         }
         Err(e) => {
-            eprintln!("fno-agent backlog freshness: {e}");
+            eprintln!("fno backlog freshness: {e}");
             2
         }
     }
@@ -780,7 +777,7 @@ pub fn run(tail: &[String]) -> i32 {
         // The batch arm is a display read: no verdict event is emitted.
         if crate::graph_get::external_backend_selected() {
             eprintln!(
-                "fno-agent backlog freshness: the graph store is not the authoritative \
+                "fno backlog freshness: the graph store is not the authoritative \
                  backend under the selected external tracker"
             );
             return 2;

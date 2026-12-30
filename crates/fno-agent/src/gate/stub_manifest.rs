@@ -130,47 +130,22 @@ const CONTRACT_TEST_TIMEOUT_SECS: u64 = 600;
 /// trust boundary as a Makefile target), so it runs via the shell. Returns
 /// (passed, "exit N: tail").
 fn run_contract_test(cmd: &str, root: &str) -> (bool, String) {
-    let mut child = match Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(root)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => return (false, format!("contract-test did not complete: {e}")),
-    };
-    // Poll instead of `.output()`: a deadline needs try_wait, and the
-    // kill-plus-drain on expiry mirrors subprocess.TimeoutExpired.
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(CONTRACT_TEST_TIMEOUT_SECS);
-    let output = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break child.wait_with_output().ok(),
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return (
-                        false,
-                        format!(
-                            "contract-test did not complete: timed out after {}s",
-                            CONTRACT_TEST_TIMEOUT_SECS
-                        ),
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(cmd).current_dir(root);
+    let started = std::time::Instant::now();
+    let output =
+        match crate::bounded_cmd::output_with_timeout_result(sh, CONTRACT_TEST_TIMEOUT_SECS) {
+            Ok(output) => output,
             Err(e) => return (false, format!("contract-test did not complete: {e}")),
-        }
-    };
-    let output = match output {
-        Some(out) => out,
-        // The child was reaped by try_wait; wait_with_output only fails on a
-        // stdin/stdout race this one-shot pipe setup cannot produce.
-        None => return (false, "contract-test did not complete".to_string()),
-    };
+        };
+    if !output.status.success() && started.elapsed().as_secs() >= CONTRACT_TEST_TIMEOUT_SECS {
+        return (
+            false,
+            format!(
+                "contract-test did not complete: timed out after {CONTRACT_TEST_TIMEOUT_SECS}s"
+            ),
+        );
+    }
     let code = output.status.code().unwrap_or(-1);
     let raw = if output.stderr.is_empty() {
         String::from_utf8_lossy(&output.stdout)
@@ -350,29 +325,16 @@ fn fire_pending_reconcile(node: &str, root: &str) {
         "node_id": node,
         "root": root,
     });
-    let fired = Command::new(crate::target_gates::self_exe())
-        .arg("backlog")
-        .arg("advance")
-        .arg("--stdin")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-    let mut child = match fired {
-        Ok(child) => child,
-        Err(e) => {
-            eprintln!("stub-manifest: pending-reconcile re-fire skipped: {e}");
-            return;
-        }
-    };
-    {
-        use std::io::Write;
-        let _ = child
-            .stdin
-            .as_mut()
-            .and_then(|s| s.write_all(payload.to_string().as_bytes()).ok());
-    }
-    let out = match child.wait_with_output() {
+    let mut advance = Command::new(crate::target_gates::self_exe());
+    advance.args(["backlog", "advance", "--stdin"]);
+    // advance can dispatch a worker that keeps the pipes: the exit status
+    // still says whether the re-fire ran.
+    let fired = fno_proto::capture::settled(crate::bounded_cmd::output_with_timeout_stdin(
+        advance,
+        crate::bounded_cmd::NET_SECS,
+        &payload.to_string(),
+    ));
+    let out = match fired {
         Ok(out) => out,
         Err(e) => {
             eprintln!("stub-manifest: pending-reconcile re-fire skipped: {e}");

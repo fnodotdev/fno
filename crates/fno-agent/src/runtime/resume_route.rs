@@ -50,7 +50,7 @@ pub(crate) fn resume_route(
         Ok(conversion) => conversion,
         Err(_) => {
             return ResumeRoute::Refused(format!(
-                "fno agent resume: harness {} resume not supported by this fno version.",
+                "fno agent session resume: harness {} resume not supported by this fno version.",
                 crate::client_commands::py_repr_str(harness)
             ));
         }
@@ -60,9 +60,10 @@ pub(crate) fn resume_route(
         return match conversion.strategy.as_str() {
             "client-resume" => ResumeRoute::ClientResume,
             "server-resume" => ResumeRoute::ServerResume,
-            "unsupported" => {
-                ResumeRoute::Refused(format!("fno agent resume: {name}: {}", conversion.refusal))
-            }
+            "unsupported" => ResumeRoute::Refused(format!(
+                "fno agent session resume: {name}: {}",
+                conversion.refusal
+            )),
             "keeper-rebind" => {
                 let carries_revival = keeper_carries_revival(contract, harness);
                 if carries_revival {
@@ -73,14 +74,14 @@ pub(crate) fn resume_route(
                     .map(|argv| argv.join(" "))
                     .unwrap_or_else(|_| format!("{harness} interactive_resume"));
                 ResumeRoute::Refused(format!(
-                    "fno agent resume: {name}: the {harness} keeper lane has no proven \
+                    "fno agent session resume: {name}: the {harness} keeper lane has no proven \
                      same-id revival yet ([harness.{harness}.keeper] does not carry \
                      resume_session_id); from a terminal, {form} resumes it by hand"
                 ))
             }
             "host-resume" => ResumeRoute::MuseHostResume,
             strategy => ResumeRoute::Refused(format!(
-                "fno agent resume: {name}: unknown {harness} resume strategy {strategy:?}"
+                "fno agent session resume: {name}: unknown {harness} resume strategy {strategy:?}"
             )),
         };
     }
@@ -93,11 +94,11 @@ pub(crate) fn resume_route(
         ResumeRoute::ClientResume
     } else if has_mux_ref {
         ResumeRoute::Refused(format!(
-            "fno agent resume: {name}: this exited row still records a mux pane; run fno agent resume {name} from a terminal"
+            "fno agent session resume: {name}: this exited row still records a mux pane; run fno agent session resume {name} from a terminal"
         ))
     } else {
         ResumeRoute::Refused(format!(
-            "fno agent resume: {name}: the {harness} resume form is a terminal program and this caller has no terminal; run fno agent resume {name} from a terminal"
+            "fno agent session resume: {name}: the {harness} resume form is a terminal program and this caller has no terminal; run fno agent session resume {name} from a terminal"
         ))
     }
 }
@@ -117,6 +118,22 @@ pub(crate) fn interactive_resume_supported(provider: &str) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+/// The folder that a session without a client resume comes back in. For codex
+/// it is the sandbox's workspace, so the row alone does not name it.
+pub(crate) fn recorded_folder(harness: &str, entry: &Value, shown: &str) -> Result<String, i32> {
+    let session = crate::client_commands::resume_session_id(entry, harness);
+    if harness.as_harness() != Harness::Codex || session.is_empty() || shown.is_empty() {
+        return Ok(shown.to_string());
+    }
+    crate::launch_access::folder(session, shown).map_err(|why| {
+        eprintln!(
+            "fno agent session resume: the folder of codex session {session} is unread ({why}); \
+             name it with --cwd <path>"
+        );
+        13
+    })
 }
 
 pub(crate) fn print_resume_command(
@@ -147,7 +164,7 @@ pub(crate) fn print_resume_command(
     };
     if form_session_id.is_empty() {
         eprintln!(
-            "fno agent resume: agent {} has no recorded session_id for harness {}.",
+            "fno agent session resume: agent {} has no recorded session_id for harness {}.",
             crate::client_commands::py_repr_str(name),
             crate::client_commands::py_repr_str(harness)
         );
@@ -163,23 +180,26 @@ pub(crate) fn print_resume_command(
         .map(|conversion| conversion.strategy.as_str() == "client-resume")
         .unwrap_or(false);
     let recorded_cwd = entry.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let cwd = cwd_override.map(str::to_string).unwrap_or_else(|| {
-        if client_resume {
-            let claude_uuid = entry
-                .get("claude_session_uuid")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            crate::reentry::resolve_resume_cwd(
-                &crate::claude_ask::ClaudeHome::from_env(),
-                recorded_cwd,
-                claude_uuid,
-            )
-            .to_string_lossy()
-            .into_owned()
-        } else {
-            recorded_cwd.to_string()
+    let cwd = if let Some(asked) = cwd_override {
+        asked.to_string()
+    } else if client_resume {
+        let claude_uuid = entry
+            .get("claude_session_uuid")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        crate::reentry::resolve_resume_cwd(
+            &crate::claude_ask::ClaudeHome::from_env(),
+            recorded_cwd,
+            claude_uuid,
+        )
+        .to_string_lossy()
+        .into_owned()
+    } else {
+        match recorded_folder(harness, entry, recorded_cwd) {
+            Ok(folder) => folder,
+            Err(code) => return code,
         }
-    });
+    };
     if cwd.is_empty() {
         return crate::resume_gate::missing_cwd_refusal(name, form_session_id);
     }
@@ -200,7 +220,7 @@ pub(crate) fn print_resume_command(
             eprintln!("{line}");
         } else {
             eprintln!(
-                "fno agent resume: harness {} resume contract is invalid.",
+                "fno agent session resume: harness {} resume contract is invalid.",
                 crate::client_commands::py_repr_str(harness)
             );
         }
@@ -222,10 +242,10 @@ pub(crate) fn print_resume_command(
             crate::reentry::ReentryTransition::Resume,
             None,
             Some(&cwd),
+            None,
         ) {
             Ok(plan) => {
                 let plan = plan.carry_pins(&mut argv);
-                carry_recorded_mode(&mut argv, entry);
                 if let Some(path) = plan.route_settings_path.as_deref() {
                     if !path.is_empty() && !argv.iter().any(|token| token == "--settings") {
                         argv.splice(1..1, ["--settings".to_string(), path.to_string()]);
@@ -240,7 +260,7 @@ pub(crate) fn print_resume_command(
             Err(reason) => {
                 let reason = reason.lines().next().unwrap_or("re-entry plan unavailable");
                 eprintln!(
-                    "fno agent resume: {reason}; printing the declared contract command only."
+                    "fno agent session resume: {reason}; printing the declared contract command only."
                 );
             }
         }
@@ -253,7 +273,7 @@ pub(crate) fn print_resume_command(
         ) {
             Ok(identity) => identity,
             Err(reason) => {
-                eprintln!("fno agent resume: {reason}; refusing an unattributable resume");
+                eprintln!("fno agent session resume: {reason}; refusing an unattributable resume");
                 return 13;
             }
         }
@@ -275,7 +295,7 @@ pub(crate) fn print_resume_command(
             Ok(argv) => argv,
             Err(_) => {
                 eprintln!(
-                    "fno agent resume: harness {} resume contract is invalid.",
+                    "fno agent session resume: harness {} resume contract is invalid.",
                     crate::client_commands::py_repr_str(harness)
                 );
                 return 13;
@@ -286,22 +306,6 @@ pub(crate) fn print_resume_command(
     };
     crate::pane_relaunch::print_relaunch_command(None, &cwd, &printable, &[], row_name);
     0
-}
-
-/// A respawn plan's argv holds no mode to copy, yet the printed line is a
-/// `claude --resume` that starts on the ambient mode, so read the row itself.
-fn carry_recorded_mode(argv: &mut Vec<String>, entry: &Value) {
-    if argv.iter().any(|token| token == "--permission-mode") {
-        return;
-    }
-    let mode = entry
-        .get("requested_permission_mode")
-        .and_then(Value::as_str)
-        .filter(|mode| !mode.is_empty());
-    if let Some(mode) = mode {
-        argv.push("--permission-mode".to_string());
-        argv.push(mode.to_string());
-    }
 }
 
 #[cfg(test)]

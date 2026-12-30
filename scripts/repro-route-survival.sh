@@ -99,7 +99,7 @@ cat > "$scratch/.fno/agents/registry.json" <<EOF
 EOF
 
 fno_agent() {
-  cargo run --quiet --manifest-path "$root_dir/crates/fno-agent/Cargo.toml" \
+  FNO_FRONT_DOOR=1 cargo run --quiet --manifest-path "$root_dir/crates/fno-agent/Cargo.toml" \
     --bin fno-agent -- "$@"
 }
 

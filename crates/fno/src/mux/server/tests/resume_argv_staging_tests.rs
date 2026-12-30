@@ -137,7 +137,7 @@ async fn muse_row_tap_shells_the_resume_door_and_never_mints_a_pane() {
         &bin,
         "#!/bin/bash\n\
          printf '%s\\n' \"$*\" >> \"$FNO_AGENT_HOME/argv.log\"\n\
-         echo 'fno agent resume: t-muse-tap revived on a fresh muse host (pid 4242, socket /tmp/t-muse-tap.sock)'\n\
+         echo 'fno agent session resume: t-muse-tap revived on a fresh muse host (pid 4242, socket /tmp/t-muse-tap.sock)'\n\
          exit 0\n",
     );
     let _env = PinnedDoorEnv::set(&bin, &cwd);

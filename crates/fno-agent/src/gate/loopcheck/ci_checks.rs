@@ -44,6 +44,15 @@ pub(crate) fn classify_checks_payload(
         conclusion = CiConclusion::Pending;
     }
     let pending = emptied || ci_has_pending_checks(&filtered);
+    // The wait's own rule: an old ci-required failure is no verdict while a
+    // check it sums up still runs. These rows carry no run link, so a real
+    // failed row never reads old here.
+    let rows = filtered.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if matches!(conclusion, CiConclusion::Failure(_))
+        && crate::pr_status::wait::red_is_stale(rows, &[])
+    {
+        conclusion = CiConclusion::Pending;
+    }
     Ok((conclusion, failing_check_names(&filtered), pending))
 }
 
@@ -174,7 +183,8 @@ pub(super) fn failing_check_names(checks: &Value) -> Vec<String> {
 
 /// Whether every FAILED row (bucket fail) on the deduped payload names an
 /// outside hold (`outside_holds::CHECKS`), with at least one failure: the
-/// red is external and nothing on this head is debuggable. Cancels are not
+/// red is external and nothing on this head is debuggable. The ci-required
+/// aggregate fails with any row beside it, so it is not read. Cancels are not
 /// failures, so a cancelled own run beside a hold does not disqualify the
 /// wait - the same rule `compute_ci_conclusion` applies when a cancel reads
 /// Pending. Reads the same payload `classify_checks_payload` reads and
@@ -194,6 +204,7 @@ pub(crate) fn outside_hold_only(checks: &Value) -> bool {
                 == Some("fail")
         })
         .filter_map(|c| c.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .filter(|name| name != crate::pr_status::AGGREGATE_JOB)
         .collect();
     crate::outside_holds::all_outside_holds(&failed)
 }

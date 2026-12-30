@@ -342,3 +342,160 @@ fn spawn_rate_drops_the_table_readers_own_children() {
     assert_eq!(code, 0);
     assert_eq!(reading.new_processes, 0);
 }
+
+/// A row nobody can judge is neither a root nor dropped, and it does not
+/// cost the reading the rows beside it.
+#[test]
+fn an_unjudged_row_is_named_and_the_judged_rows_still_root() {
+    let me = std::process::id();
+    let my_start = crate::process_probe::process_start_time(me).expect("own start time");
+    let parent = std::os::unix::process::parent_id();
+    let row_of = |name: &str, status: &str, pid: u32, start: Option<u64>| {
+        Row::from_value(&json!({
+            "name": name, "harness": "claude", "status": status,
+            "pid": pid, "pid_start_time": start,
+        }))
+        .expect("a row with a status")
+    };
+    let rows = vec![
+        row_of("leftover", "exited", parent, None),
+        row_of("judged-live", "live", me, Some(my_start)),
+        row_of("judged-reused", "exited", me, Some(my_start + 1)),
+    ];
+    let snapshot = BTreeSet::from([me, parent]);
+    let got = live_root_pids(&rows, None, &snapshot, 0.0, &BTreeMap::new());
+    assert_eq!(got.pids, BTreeSet::from([me]));
+    assert_eq!(got.gap, None);
+    let named: Vec<(&str, u32)> = got
+        .unjudged
+        .iter()
+        .map(|r| (r.name.as_str(), r.pid))
+        .collect();
+    assert_eq!(named, vec![("leftover", parent)]);
+}
+
+/// The unjudged pid's own tree bounds what the row can hide, so a busy
+/// machine never turns one leftover row into an undecidable share.
+#[test]
+fn an_unjudged_row_widens_the_share_by_its_own_tree_only() {
+    let table = vec![
+        row(
+            100,
+            1,
+            3600,
+            20.0,
+            "fno agent internal runtime worker --run",
+        ),
+        row(200, 1, 3600, 30.0, "claude --bg"),
+        row(201, 200, 3600, 10.0, "node tool.js"),
+        row(300, 1, 3600, 900.0, "/Applications/Editor"),
+    ];
+    let none = BTreeSet::new();
+    let mut fp = parse_footprint(&table, &none, &none, &none, 30);
+    let unjudged = vec![UnjudgedRow {
+        name: "leftover".into(),
+        pid: 200,
+        reason: "no pid start token",
+    }];
+    fp.unjudged_cpu_cores = unjudged_cores(&table, &none, &none, &unjudged, fp.fleet_cpu_cores);
+    fp.unjudged_rows = unjudged;
+    assert!((fp.fleet_cpu_cores - 0.2).abs() < 1e-9, "never counted in");
+    assert!((fp.unjudged_cpu_cores - 0.4).abs() < 1e-9);
+    let a = cpu_admission(&fp, 10.0, 0.5);
+    assert_eq!(a.verdict, "admit", "{}", a.reason);
+    assert_eq!(a.bound, "upper");
+    assert!((a.share_low - 0.02).abs() < 1e-9);
+    assert!((a.share_high - 0.06).abs() < 1e-9);
+    let gap = a.gap.expect("the row is named");
+    assert!(
+        gap.contains("leftover (pid=200, no pid start token)"),
+        "{gap}"
+    );
+    // A gap with no pid to bound it still opens to the whole machine.
+    fp.attribution_gap = Some("1 pidless row(s) with no identity route".into());
+    assert_eq!(cpu_admission(&fp, 10.0, 0.5).verdict, "undecidable");
+}
+
+/// A person pastes this output into an issue: no argument of any row kind, and
+/// no folder of a spaced path, reaches the text or the JSON.
+#[test]
+fn no_output_carries_an_argument_of_any_row_kind() {
+    let args = "sk-planted-key planted@example.invalid planted prompt /x/worktrees/planted-tree";
+    let rows = vec![
+        // Direct and outside the roster: the leak list and the top list.
+        row(100, 4321, 3600, 90.0, &format!("/opt/bin/fno agent {args}")),
+        // A descendant: the top list.
+        row(101, 100, 3600, 80.0, &format!("bash -c {args}")),
+        // A fleet binary at parent pid 1.
+        row(200, 1, 3600, 10.0, &format!("claude -p {args}")),
+        // An orphaned rig binary.
+        row(300, 1, 3600, 10.0, &format!("/tmp/rig/footnote {args}")),
+        // An MCP parent under a spaced folder that names no file.
+        row(
+            400,
+            1,
+            3600,
+            10.0,
+            &format!("/home/PlantedFolder/My Apps/codex {args}"),
+        ),
+        row(401, 400, 3600, 5.0, &format!("npm exec {args} mcp")),
+    ];
+    let none = BTreeSet::new();
+    let reading = CauseReading {
+        footprint: parse_footprint(&rows, &none, &none, &none, 30),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut payload = cause_payload(&reading, false, Some(0), None, dir.path());
+    payload.as_object_mut().unwrap().insert(
+        "ppid1_fleet_processes".to_string(),
+        Value::Array(ppid1_fleet_processes(&rows)),
+    );
+    let text = human_text(&HumanInputs {
+        reading: &reading,
+        payload: &payload,
+        fseventsd: None,
+        launch_lines: Vec::new(),
+        degraded: None,
+        cause_only: false,
+    })
+    .join("\n");
+    let bounded = cause_payload(&reading, true, None, None, dir.path());
+    let (spawns, _) = spawn_rate_reading(&[], &rows, Duration::from_secs(3), 20.0);
+    let all = [
+        text.clone(),
+        sorted_json(&payload),
+        sorted_json(&bounded),
+        sorted_json(&spawns.payload()),
+    ]
+    .join("\n");
+    for planted in [
+        "sk-planted-key",
+        "planted@example.invalid",
+        "planted prompt",
+        "planted-tree",
+        "PlantedFolder",
+    ] {
+        assert!(!all.contains(planted), "{planted} leaked: {all}");
+    }
+    for kept in [
+        "pid 100 ppid 4321",
+        "parent-pid-1 fleet processes: 1",
+        "orphan rig binary: pid 300",
+        "top fleet consumers:",
+        COMMAND_NOTE,
+    ] {
+        assert!(text.contains(kept), "{kept} missing: {text}");
+    }
+
+    // A real program under a spaced folder is named; a second word comes
+    // only from the fixed lists.
+    let bin = dir.path().join("My Folder").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("codex"), b"").unwrap();
+    let spaced = format!("{}/codex app-server --remote", bin.display());
+    assert_eq!(program_label(&spaced), "codex app-server");
+    assert_eq!(program_label("fno doctor footprint"), "fno doctor");
+    assert_eq!(program_label("claude hello there"), "claude");
+    assert_eq!(program_label("cargo test -p fno"), "cargo");
+}

@@ -33,8 +33,9 @@ pub struct RoutingBlock {
 
 impl RoutingBlock {
     pub fn read(cwd: &Path) -> Self {
-        let block =
+        let merged =
             crate::agents_config::config_table_merged(cwd, &["model_routing"]).unwrap_or_default();
+        let block = crate::agents_config::with_trusted_routing(cwd, merged);
         let enabled = block
             .get("enabled")
             .and_then(toml::Value::as_bool)
@@ -197,6 +198,9 @@ fn resolve_with(
             notices.extend(n);
             Ok(None)
         }
+        // The role named a provider only a project file defined: stop the
+        // spawn rather than run the role on the primary model.
+        ClaudeRoute::Refused { notices: n } => Err(n.join("; ")),
     }
 }
 

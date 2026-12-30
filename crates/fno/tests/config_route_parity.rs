@@ -62,7 +62,7 @@ fn route_front_replays_table_and_init_goldens() {
                 .env("FNO_AGENT_HOME", tmp.path().join("agents"))
                 .env("FNO_NO_CANONICAL_CONFIG", "1")
                 .env_remove("ZAI_API_KEY")
-                .args(["config", "route"])
+                .args(["config", "accounts", "route"])
                 .args(
                     case["args"]
                         .as_array()

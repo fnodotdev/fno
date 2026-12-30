@@ -64,7 +64,7 @@ pub(crate) fn stream_child_argv(uuid: &str, registry: &Registry) -> Result<Vec<S
         {
             return Err(format!(
                 "{} runs on a recorded route that the adopt lane cannot carry; \
-                 resume it with fno agent resume {}, which restores the route",
+                 resume it with fno agent session resume {}, which restores the route",
                 row.name, row.name
             ));
         }
@@ -75,7 +75,7 @@ pub(crate) fn stream_child_argv(uuid: &str, registry: &Registry) -> Result<Vec<S
         {
             return Err(format!(
                 "{} launched on account {}, which the adopt lane cannot carry; \
-                 resume it with fno agent resume {}",
+                 resume it with fno agent session resume {}",
                 row.name, account, row.name
             ));
         }

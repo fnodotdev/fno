@@ -36,8 +36,8 @@ use super::{
     EXIT_REFUSAL,
 };
 use crate::claude_ask::{
-    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, merge_authority_tokens, py_repr,
-    BLANK_SLATE_ENV,
+    blank_slate_tokens, claude_plugin_root_noted, mcp_config_tokens, merge_authority_tokens,
+    py_repr, BLANK_SLATE_ENV,
 };
 use crate::spawn_route::Target;
 
@@ -182,7 +182,7 @@ pub(crate) fn claude_core_argv(
     argv.extend(grant_tokens("claude"));
     argv.extend(blank_slate_tokens(
         &ctx.passthrough,
-        claude_plugin_root().as_deref(),
+        claude_plugin_root_noted().as_deref(),
     ));
     argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
     argv.extend(merge_authority_tokens(&ctx.passthrough));
@@ -447,6 +447,7 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     let mut overlay = overlay_for(ctx, route);
     overlay.extend(crate::accounts::launch::pane_stamp());
     overlay.push((BLANK_SLATE_ENV.0.to_string(), BLANK_SLATE_ENV.1.to_string()));
+    overlay.extend(crate::spawn::git_identity::overlay_for(&ctx.cwd));
     let seed_prov = seed_provenance_env(&seed);
     let qos_argv = qos_wrap_for(ctx, argv);
     let wrapped = mesh_env_wrapper(

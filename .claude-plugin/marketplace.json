@@ -15,10 +15,11 @@
     {
       "name": "fno",
       "source": {
-        "source": "github",
-        "repo": "fnodotdev/fno",
-        "ref": "v0.0.19",
-        "sha": "69454180855dfdfc64da0ac2b3fe38eb07fd352b"
+        "source": "git-subdir",
+        "url": "https://github.com/fnodotdev/fno.git",
+        "path": "plugin-dist/fno",
+        "ref": "v0.0.25",
+        "sha": "1eb661a3fb9e365ca38cdc9ceb2084fcfe660181"
       },
       "description": "Set the targets. Your agents do the rest. Say F[no] to mostly done.",
       "category": "workflow",

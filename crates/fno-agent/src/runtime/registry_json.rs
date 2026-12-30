@@ -18,7 +18,7 @@ pub fn run_registry_json(rest: &[String], home: &AgentsHome) -> i32 {
     let rows = match load_registry_entries(&registry_path) {
         Ok(rows) => rows,
         Err(exc) => {
-            eprintln!("fno agent registry-json: registry load failed: {exc}");
+            eprintln!("fno agent internal registry json: registry load failed: {exc}");
             return 12;
         }
     };

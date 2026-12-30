@@ -1,4 +1,4 @@
-Usage: fno config active-backlog [OPTIONS]
+Usage: fno backlog active [OPTIONS]
 
   Print the active-backlog drain reading. Full contract:
   docs/architecture/coordination.md#per-territory-team-cap

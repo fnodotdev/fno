@@ -232,7 +232,7 @@ pub(super) fn fill_held_portal_at(
         }
         _ => {
             core.notice_all(format!(
-                "portal {idx}: no live row answers {row_key}; if this session just resumed, run fno agent register, then reach the row again"
+                "portal {idx}: no live row answers {row_key}; if this session just resumed, run fno agent registry register, then reach the row again"
             ));
             return None;
         }
@@ -425,7 +425,7 @@ pub(super) fn portal_restore_rows(
                     None,
                     None,
                     Some(format!(
-                        "no live row answers {row_key}; if this session just resumed, run fno agent register, then reach the row again"
+                        "no live row answers {row_key}; if this session just resumed, run fno agent registry register, then reach the row again"
                     )),
                     None,
                 ));
@@ -1301,7 +1301,7 @@ impl Core {
         }
     }
 
-    /// The outside-the-TUI reach (`fno agent attach` with a live
+    /// The outside-the-TUI reach (`fno agent session attach` with a live
     /// mux), run as the exact command a TUI reach runs: a synthetic OBSERVER
     /// client (0,0 - read-only, no squad or PTY of its own) whose reliable
     /// channel collects the notices, then the real AttachAgent portal
@@ -1999,6 +1999,27 @@ impl Core {
             return true;
         }
         let name = row.name.clone();
+        let session = agent_harness_session_id(row).map(str::to_string);
+        let Some(verdict) = self.live_keeper_for(
+            client_id,
+            pid,
+            &name,
+            session.as_deref(),
+            held_focus::KeeperReplay::SeatRevive,
+        ) else {
+            return true;
+        };
+        match self.keeper_attach(pid, &name, verdict) {
+            held_focus::KeeperOutcome::Attached(_) => {
+                self.notice(
+                    client_id,
+                    format!("portal {idx}: re-adopted {name} from its keeper"),
+                );
+                return true;
+            }
+            held_focus::KeeperOutcome::Kept => return true,
+            held_focus::KeeperOutcome::Revive => {}
+        }
         self.notice(client_id, format!("portal {idx}: reviving {name}"));
         self.resolve_reentry(
             client_id,

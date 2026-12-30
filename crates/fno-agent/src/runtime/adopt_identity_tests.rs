@@ -22,6 +22,7 @@ fn adopt_restores_the_identity_a_reap_receipt_kept() {
         resume: "claude --resume <id>".into(),
         removed_by: "gc-sweep".into(),
         removal_trigger: "unattended".into(),
+        retire_rule: None,
         schema_version: Some(2),
         identity: None,
         native_locator: None,

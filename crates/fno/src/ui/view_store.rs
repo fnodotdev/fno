@@ -292,7 +292,7 @@ pub enum AgentGroup {
     Workspace,
     /// One section per team lead; unteamed rows share one `~ unteamed` band.
     Team,
-    /// One section per cwd base.
+    /// One section per project root folder, else per cwd base.
     Cwd,
     /// Fixed bands: Needs input / Working / Completed, counts in the header.
     Status,

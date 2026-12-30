@@ -479,8 +479,9 @@ pub fn claim_server_priority() {
     std::env::remove_var("CLAUDE_CODE_SESSION_ATTENDED");
     #[cfg(target_os = "macos")]
     unsafe {
-        // PRIO_DARWIN_PROCESS 0,0 clears an inherited background policy on
-        // the calling process; permitted without root for self.
+        // PRIO_DARWIN_PROCESS 0,0 clears a background policy that a parent
+        // set on itself. One set from outside stays until the daemon's
+        // machine tick lifts it.
         libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, 0);
     }
 }
@@ -807,12 +808,6 @@ pub fn std_status(command: &mut std::process::Command) -> io::Result<std::proces
     child.wait()
 }
 
-/// The most one bounded read keeps from a child's pipe. Past it the reader
-/// drains to EOF without keeping, so a spewing child cannot grow this
-/// process (the fno-agent bounded_cmd shape, mirrored here because the
-/// sibling crate's helper is pub(crate)).
-const BOUNDED_KEEP_BYTES: usize = 64 * 1024 * 1024;
-
 /// A bounded subprocess read: the captured streams plus whether the budget
 /// expired and the child's process group was killed at the deadline. The
 /// setup steps need the flag to report "timed out" as its own outcome
@@ -823,90 +818,33 @@ pub struct BoundedOutput {
     pub timed_out: bool,
 }
 
-#[cfg(unix)]
-fn keep_capped<R: std::io::Read>(pipe: Option<R>, name: &str) -> Vec<u8> {
-    let mut kept: Vec<u8> = Vec::new();
-    let Some(mut pipe) = pipe else {
-        return kept;
-    };
-    let mut chunk = [0u8; 65536];
-    let mut named = false;
-    loop {
-        match pipe.read(&mut chunk) {
-            Ok(0) | Err(_) => return kept,
-            Ok(n) => {
-                if kept.len() < BOUNDED_KEEP_BYTES {
-                    let room = BOUNDED_KEEP_BYTES - kept.len();
-                    if let Some(fresh) = chunk.get(..n.min(room)) {
-                        kept.extend_from_slice(fresh);
-                    }
-                } else if !named {
-                    named = true;
-                    eprintln!(
-                        "process_admission: {name} passed the {} byte keep cap; output truncated",
-                        BOUNDED_KEEP_BYTES
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// One admitted subprocess read under a wall-clock budget. `std` has no
 /// `Command::output` timeout, and a subprocess stalled on a wedged network
 /// call parked `config setup run --once --json` and its auto-wire child for
-/// hours. Both piped streams drain on a reader thread the whole
-/// time, so a filling pipe can never deadlock the wait. Past the deadline
-/// the child's process group is SIGKILLed: the child leads its own group
-/// (`process_group(0)`), so the negative pid reaches the grandchildren a
-/// forking child left behind, which would otherwise hold the piped stdout
-/// open past the drain. Spawn and wait failures carry as `Err`.
+/// hours. Past the deadline the child's process group is SIGKILLed: the
+/// child leads its own group (`process_group(0)`), so the negative pid
+/// reaches the grandchildren a forking child left behind. A pipe still held
+/// after the child exits, or a stream past `fno_proto::capture::KEEP_BYTES`,
+/// is an `Err` that keeps the exit status (`fno_proto::capture::status_of`).
+/// Spawn and wait failures carry as `Err`.
 #[cfg(unix)]
 pub fn output_with_timeout(
     command: &mut std::process::Command,
     secs: u64,
 ) -> io::Result<BoundedOutput> {
+    use fno_proto::capture::{capture, Cut, Limits};
     use std::os::unix::process::CommandExt;
     command
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = std_spawn(command)?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let out = keep_capped(stdout, "stdout");
-        let err = keep_capped(stderr, "stderr");
-        (out, err)
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let mut pause = std::time::Duration::from_millis(1);
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(pause);
-                pause = (pause * 2).min(std::time::Duration::from_millis(50));
-            }
-            Ok(None) => {
-                crate::pid::Pid::kill_child_group(&child);
-                timed_out = true;
-                break child.wait()?;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let (stdout, stderr) = reader
-        .join()
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, "bounded output reader panicked"))?;
+    let child = std_spawn(command)?;
+    let limits = Limits::until(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    let captured = capture(child, None, limits, crate::pid::Pid::kill_child_group)?;
+    let timed_out = captured.cut == Some(Cut::TimedOut);
     Ok(BoundedOutput {
-        output: std::process::Output {
-            status,
-            stdout,
-            stderr,
-        },
+        output: captured.into_result()?,
         timed_out,
     })
 }
@@ -1816,6 +1754,15 @@ mod tests {
             String::from_utf8_lossy(&bounded.output.stdout).trim(),
             "bounded-ok"
         );
+        let mut noisy = std::process::Command::new("sh");
+        noisy.args(["-c", "head -c 131072 /dev/zero >&2"]);
+        let bounded = output_with_timeout(&mut noisy, 10).expect("noisy child spawns");
+        assert!(
+            !bounded.timed_out,
+            "stderr must drain while stdout stays open"
+        );
+        assert!(bounded.output.status.success());
+        assert_eq!(bounded.output.stderr.len(), 131072);
     }
 
     #[test]

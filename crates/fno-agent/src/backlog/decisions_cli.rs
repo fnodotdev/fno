@@ -1,4 +1,4 @@
-//! The decisions listing, native (`fno backlog decisions`, `fno inbox
+//! The decisions listing, native (`fno inbox decisions`, `fno inbox
 //! decisions`): one entry, two fronts. This is the port of the deleted
 //! Python command (`cli/src/fno/decide/cli.py::_list_decisions` and the
 //! `review_list` half of `fno/decide/__init__.py` that only it read); the
@@ -12,10 +12,11 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 use super::node_ref::{is_wellformed_node_id, ResolutionIndex};
+use super::row_facts::RowFacts;
 
-const LABEL: &str = "backlog decisions";
+const LABEL: &str = "inbox decisions";
 
-const USAGE: &str = "usage: fno backlog decisions [subject] [--limit N] [--lane user|agent|grant|unattributed] [--state live|retired|expired|superseded|retracted|unscoped|all] [--review-list] [--log] [--provenance] [--output PATH] [--format markdown|json] [--json|-J]";
+const USAGE: &str = "usage: fno inbox decisions [subject] [--limit N] [--lane user|agent|grant|unattributed] [--state live|retired|expired|superseded|retracted|unscoped|all] [--review-list] [--log] [--provenance] [--output PATH] [--format markdown|json] [--json|-J]";
 
 /// The state filter's closed set, the deleted Python command's own ValueError
 /// text. A bad `--state` rides the read-failure exit (1), not usage (2):
@@ -226,13 +227,17 @@ pub(crate) fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
         Ok(rows) if !rows.is_empty() => Some(rows),
         Ok(_) => None,
         Err(e) => {
-            eprintln!(
-                "decide: the graph could not be read ({e}), so a subject only \
-                 matches the exact string it was recorded under."
-            );
+            note_unread_graph(&e);
             None
         }
     }
+}
+
+pub(crate) fn note_unread_graph(reason: &str) {
+    eprintln!(
+        "decide: the graph could not be read ({reason}), so a subject only \
+         matches the exact string it was recorded under."
+    );
 }
 
 /// The soft graph read a subject query takes up front, exactly once. A
@@ -426,22 +431,58 @@ fn expiry_lifecycle(expiry: &Value, entries: &ExpiryIndex) -> (String, Option<Va
         };
     }
     if kind == "pr" {
+        let repository = rows_str(expiry, "repository").to_lowercase();
         let Some(node) = graph_node_for_pr(&expiry, entries) else {
             return ("unscoped".to_string(), None);
         };
-        if rows_str(&node, "merge_status").to_lowercase() == "merged" {
+        let number = expiry.get("number").and_then(Value::as_i64).unwrap_or(0);
+        if merge_status_for_pr(node, &repository, number).to_lowercase() == "merged" {
             return (
                 "expired".to_string(),
                 Some(json!(format!(
                     "PR {}#{} merged",
                     rows_str(&expiry, "repository"),
-                    expiry.get("number").and_then(Value::as_i64).unwrap_or(0)
+                    number
                 ))),
             );
         }
         return ("live".to_string(), None);
     }
     ("unscoped".to_string(), None)
+}
+
+/// The `merge_status` recorded for one specific `(repository, number)` PR on
+/// a node: the node's own field when that pair is its primary PR, else the
+/// matching `additional_prs` entry's own field. A node's top-level
+/// `merge_status` tracks only its primary PR, so a node carrying several PRs
+/// must not answer an expiry on one of them with another's state. `number`
+/// alone is not enough: PR numbers are per-repository, so a node can carry a
+/// merged PR and an open PR that happen to share a number across repos.
+/// `repository` is already lowercased by the caller.
+fn merge_status_for_pr(node: &Value, repository: &str, number: i64) -> String {
+    let Some(facts) = RowFacts::of(node) else {
+        return String::new();
+    };
+    let repo_matches = |url: Option<&str>| {
+        super::pr_link::repo_slug_from_url(url)
+            .is_some_and(|slug| slug.to_lowercase() == repository)
+    };
+    if facts.pr_number().as_i64() == Some(number) && repo_matches(facts.pr_url().as_str()) {
+        return facts
+            .merge_status()
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+    }
+    facts
+        .additional_prs()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(RowFacts::of)
+        .find(|extra| extra.number().as_i64() == Some(number) && repo_matches(extra.url().as_str()))
+        .and_then(|extra| extra.merge_status().as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// The one node whose PR refs carry this expiry's repository and number,
@@ -649,6 +690,11 @@ pub(crate) fn live_rows() -> Result<Vec<Value>, CoreError> {
     list_core(None, None, Some("live"), &mut None, false).map(|out| out.rows)
 }
 
+/// The `--lane user --state live` listing: the laws the ask gate matches.
+pub(crate) fn live_user_rows() -> Result<Vec<Value>, CoreError> {
+    list_core(None, Some("user"), Some("live"), &mut None, false).map(|out| out.rows)
+}
+
 /// One subject's `--state live` listing over injected store rows: the read
 /// the think-inspect receipt grounds its decisions section on.
 pub(crate) fn live_rows_over(
@@ -696,12 +742,20 @@ pub(crate) fn is_decision_row(r: &Value) -> bool {
 /// non-date expiry_ref, or an unstated expiry that defaults to the
 /// subject (coord lane or a question row). The lane filter bounds it: a
 /// lane that keeps such rows out never pays for the read.
-pub(crate) fn any_row_reads_graph(rows: &[Value], lane: Option<&str>) -> bool {
+pub(crate) fn any_row_reads_graph(
+    rows: &[Value],
+    subject: Option<&str>,
+    lane: Option<&str>,
+) -> bool {
+    let subject = subject.filter(|subject| subject.contains(':'));
     rows.iter().filter(|r| is_decision_row(r)).any(|r| {
         let lane_ok = lane.map_or(true, |l| l == decision_lane(r));
         let stated = r.get("expiry_ref").filter(|e| e.is_object());
         let timed = stated.is_some_and(|e| matches!(rows_str(e, "kind"), "date" | "never"));
         lane_ok
+            && subject.map_or(true, |s| {
+                s.trim().to_lowercase() == rows_str(r, "subject").trim().to_lowercase()
+            })
             && !timed
             && (stated.is_some() || crate::decision_index::expiry_defaults_to_subject(r))
     })
@@ -715,7 +769,7 @@ pub(crate) fn fill_graph_entries(
     rows: &[Value],
     lane: Option<&str>,
 ) -> Option<String> {
-    if entries.is_some() || !any_row_reads_graph(rows, lane) {
+    if entries.is_some() || !any_row_reads_graph(rows, None, lane) {
         return None;
     }
     match read_graph_entries() {
@@ -806,7 +860,8 @@ pub(crate) fn list_core_over(
         // comparison below lowercases, so the key side must too.
         .to_lowercase();
 
-    let numbers = crate::numbers::labels();
+    // Read when the first row prints: most gate queries keep no row.
+    let numbers = std::cell::LazyCell::new(crate::numbers::labels);
     let mut out: Vec<Value> = Vec::new();
     let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in &decisions {
@@ -836,6 +891,10 @@ pub(crate) fn list_core_over(
         };
         let lane_derived = decision_lane(&row);
         row["lane"] = json!(lane_derived);
+        let proof = crate::decision_index::proof_note(&row);
+        if let (Some(proof), Some(fields)) = (proof, row.as_object_mut()) {
+            fields.insert("proof".into(), json!(proof));
+        }
         let (retire_evidence, unproved_reason) = graduation_probe(&row);
         let lifecycle: String = if let Some((_, reason)) = latest_retractions.get(&key) {
             row["lifecycle_reason"] = json!(reason);
@@ -996,6 +1055,7 @@ fn review_row(row: &Value) -> Value {
         "decision",
         "rationale",
         "authority_source",
+        "proof",
         "lifecycle",
     ] {
         if let Some(v) = row.get(key) {
@@ -1128,9 +1188,8 @@ pub(crate) fn near_miss_subjects(
     ranked.truncate(10);
     ranked
 }
-/// The run entry for both spellings. The label stays `backlog decisions`
-/// on every stream: the deleted Python command printed it from the inbox mount
-/// too, and scripts read the prefix.
+/// The run entry for `fno inbox decisions`, and for the old
+/// `fno backlog decisions` while it still runs.
 pub fn run(argv: &[String]) -> i32 {
     if argv.first().map(String::as_str) == Some("share") {
         return run_share(argv.get(1..).unwrap_or(&[]));
@@ -1372,7 +1431,7 @@ pub fn run(argv: &[String]) -> i32 {
     );
     0
 }
-/// `fno backlog decisions share`: the bind share over the whole store, the
+/// `fno inbox decisions share`: the bind share over the whole store, the
 /// strategy draft's "rulings that bind" input metric. The listing's own
 /// derivation, no page limit: every live law-lane row, counted by
 /// graduation kind, with the probe verdict per enforced row.
@@ -2063,7 +2122,7 @@ fn render_human(
             eprintln!(
                 "{LABEL}: nothing is indexed under the exact subject '{}'{hint}. \
                  Nearly matching subjects: {listed}. Read one with: \
-                 fno backlog decisions '{}'",
+                 fno inbox decisions '{}'",
                 payload.get("subject").and_then(Value::as_str).unwrap_or(""),
                 near[0].0,
             );
@@ -2115,7 +2174,7 @@ fn render_human(
                     "{LABEL}: '{subject_label}' is shaped like a decision id, and no \
                      decision on this machine carries it{hint}{degraded}. It is not \
                      indexed as a subject either. Browse the store with: \
-                     fno backlog decisions",
+                     fno inbox decisions",
                 );
             }
         } else {
@@ -2136,7 +2195,7 @@ fn render_human(
             eprintln!(
                 "{LABEL}: no decision is indexed under the subject '{}'{hint}.\
                  {node_surface} Rulings on other subjects are unaffected; \
-                 browse them with: fno backlog decisions",
+                 browse them with: fno inbox decisions",
                 payload.get("subject").and_then(Value::as_str).unwrap_or(""),
             );
         }
@@ -2171,16 +2230,21 @@ fn render_human(
         } else {
             rows_str(d, "lifecycle").to_uppercase()
         };
-        let attested = if crate::backlog_ready::truthy(d.get("attested_by")) {
+        let attested = if crate::backlog_ready::truthy(d.get("attested_by"))
+            && !crate::decision_index::is_unproven(d)
+        {
             "  [attested]"
         } else {
             ""
         };
         let authority_raw = rows_str(d, "authority_source");
+        let proof = rows_str(d, "proof");
         let authority = if authority_raw.is_empty() {
             String::new()
-        } else {
+        } else if proof.is_empty() || proof == authority_raw {
             format!(" ({authority_raw})")
+        } else {
+            format!(" ({authority_raw}, {proof})")
         };
         println!(
             "{}  {}  {}  {}  {}{}{}{}  {}{}",
@@ -2656,6 +2720,90 @@ mod tests {
         // The same shape with no named audience stays unscoped.
         assert_eq!(lane_of(&out, "d-hhhh0008"), "agent");
         assert_eq!(lifecycle_of(&out, "d-hhhh0008"), "unscoped");
+    }
+
+    #[test]
+    fn a_pr_expiry_reads_its_own_pr_not_the_nodes_other_one() {
+        // A node carries a merged PR as its primary and an OPEN second PR
+        // as an `additional_prs` entry. A hold with `expiry pr` on the open
+        // PR must not read the node's primary `merge_status` and call
+        // itself expired.
+        let text = [
+            envelope(
+                "d-aaaa1001",
+                "2026-12-25T00:00:00Z",
+                "pr-hold",
+                "merge-grant:footnote-sh/fno-web#500@abc",
+                ",\"expiry_ref\":{\"kind\":\"pr\",\"repository\":\"footnote-sh/fno-web\",\"number\":500}",
+            ),
+            envelope(
+                "d-aaaa1002",
+                "2026-12-25T00:00:00Z",
+                "pr-hold",
+                "merge-grant:fnodotdev/fno#1752@def",
+                ",\"expiry_ref\":{\"kind\":\"pr\",\"repository\":\"fnodotdev/fno\",\"number\":1752}",
+            ),
+        ]
+        .join("\n");
+        let (rows, damaged) = rows_from_jsonl(&text);
+        assert_eq!(damaged, 0);
+        let node = json!({
+            "id": "x-eeee",
+            "pr_number": 1752,
+            "pr_url": "https://github.com/fnodotdev/fno/pull/1752",
+            "merge_status": "merged",
+            "additional_prs": [
+                {
+                    "number": 500,
+                    "url": "https://github.com/footnote-sh/fno-web/pull/500",
+                    "merge_status": "open",
+                }
+            ],
+        });
+        let entries: Option<Vec<Value>> = Some(vec![node]);
+        let out = list_core_over(
+            &rows,
+            0,
+            GraphEntries {
+                graph: entries.as_deref(),
+                unread: None,
+            },
+            None,
+            None,
+            None,
+            true,
+        );
+        // The open fno-web PR's own hold stays live.
+        assert_eq!(lifecycle_of(&out, "d-aaaa1001"), "live");
+        // The merged fno PR's own hold still reads expired.
+        assert_eq!(lifecycle_of(&out, "d-aaaa1002"), "expired");
+    }
+
+    #[test]
+    fn merge_status_for_pr_does_not_match_a_number_across_repos() {
+        // PR numbers are per-repository: a node can carry a merged PR in one
+        // repo and an open PR in another that happen to share a number.
+        // Matching on `number` alone (dropping the earlier fix's own first
+        // cut) would answer the open PR's own query with the merged
+        // primary's state just because the raw numbers coincide.
+        let node = json!({
+            "id": "x-eeee",
+            "pr_number": 500,
+            "pr_url": "https://github.com/fnodotdev/fno/pull/500",
+            "merge_status": "merged",
+            "additional_prs": [
+                {
+                    "number": 500,
+                    "url": "https://github.com/footnote-sh/fno-web/pull/500",
+                    "merge_status": "open",
+                }
+            ],
+        });
+        assert_eq!(merge_status_for_pr(&node, "fnodotdev/fno", 500), "merged");
+        assert_eq!(
+            merge_status_for_pr(&node, "footnote-sh/fno-web", 500),
+            "open"
+        );
     }
 
     #[test]

@@ -51,6 +51,10 @@ version_drift_notice() {
   plugin_v="$(sed -n -E 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$PLUGIN_ROOT/.claude-plugin/plugin.json" 2>/dev/null | head -1)"
   bin_v="$(with_timeout 3 "$FNO_BIN" version --json 2>/dev/null | sed -n -E 's/.*"package"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1)"
   [[ -n "$plugin_v" && -n "$bin_v" ]] || return 0
+  # A staged source tree's plugin.json is version-synced past the last
+  # published release, so the installer would fetch a tarball that does not
+  # exist. Only a marketplace cache install names a published version.
+  [[ "$PLUGIN_ROOT" == */plugin-stage/* ]] && return 0
   if version_below_floor "$bin_v" "$plugin_v"; then
     [[ -f "$INSTALLER" ]] || return 0
     cat <<EOF

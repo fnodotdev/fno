@@ -54,7 +54,7 @@
     "pr": "7",
     "git": true,
     "answers": {
-      "authorized-merge-1": {
+      "merge-preflight-1": {
         "json": {"outcome": "refused", "detail": "auto merge floor: unmet"}
       }
     }
@@ -65,7 +65,7 @@
     "pr": "7",
     "git": true,
     "answers": {
-      "authorized-merge-1": {
+      "merge-preflight-1": {
         "json": {"outcome": "head_changed", "detail": "pushed during the gate"}
       }
     }
@@ -76,7 +76,7 @@
     "pr": "7",
     "git": true,
     "answers": {
-      "authorized-merge-1": {
+      "merge-preflight-1": {
         "json": {"outcome": "zap", "detail": "mystery outcome"}
       }
     }
@@ -87,7 +87,7 @@
     "pr": "7",
     "git": true,
     "answers": {
-      "authorized-merge-1": {"exit": 3, "stderr": "owner down"}
+      "merge-preflight-1": {"exit": 3, "stderr": "owner down"}
     }
   },
   {
@@ -101,10 +101,10 @@
       "delete_branch_on_merge": false
     },
     "answers": {
-      "authorized-merge-1": {
-        "json": {"outcome": "authorized", "detail": "cleared"}
+      "merge-preflight-1": {
+        "json": {"outcome": "authorized", "detail": "cleared", "observed_head": "__HEAD_SHA__"}
       },
-      "authorized-merge-2": {
+      "authorized-merge-1": {
         "json": {"outcome": "merged", "note": "merged pr 7"}
       }
     },
@@ -132,13 +132,13 @@
     "origin": true,
     "config": {"require_checks_pass": true, "delete_branch_on_merge": false},
     "answers": {
-      "authorized-merge-1": {
-        "json": {"outcome": "authorized", "detail": "flake recovered"}
+      "merge-preflight-1": {
+        "json": {"outcome": "authorized", "detail": "flake recovered", "observed_head": "__HEAD_SHA__"}
       },
       "status-rerun": {
         "json": {"recovered": true, "failed": ["ci/unit", "ci/lint"]}
       },
-      "authorized-merge-2": {
+      "authorized-merge-1": {
         "json": {"outcome": "merged", "note": "merged after flake recovery"}
       }
     }
@@ -150,9 +150,10 @@
     "git": true,
     "config": {"require_checks_pass": true},
     "answers": {
-      "authorized-merge-1": {
-        "json": {"outcome": "authorized", "detail": "flake recovered"}
+      "merge-preflight-1": {
+        "json": {"outcome": "authorized", "detail": "flake recovered", "observed_head": "__HEAD_SHA__"}
       },
+      "authorized-merge-1": {"exit": 3, "stderr": "stub fno-agent: no answer for op authorized-merge (call 2)"},
       "status-rerun": {
         "json": {"recovered": true, "failed": ["ci/unit"]}
       }
@@ -166,10 +167,10 @@
     "origin": true,
     "config": {"require_checks_pass": false, "delete_branch_on_merge": true},
     "answers": {
-      "authorized-merge-1": {
-        "json": {"outcome": "authorized", "detail": "cleared"}
+      "merge-preflight-1": {
+        "json": {"outcome": "authorized", "detail": "cleared", "observed_head": "__HEAD_SHA__"}
       },
-      "authorized-merge-2": {
+      "authorized-merge-1": {
         "json": {"outcome": "merged", "note": "merged pr 7"}
       },
       "gh": {

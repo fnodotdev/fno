@@ -90,13 +90,36 @@ fn supplied_string(value: Option<&Value>) -> String {
     }
 }
 
+fn review_receipt_lines(answer: &Value) -> Vec<&str> {
+    let mut lines = vec![answer["receipt"]
+        .as_str()
+        .unwrap_or("bot-review: skipped (no receipt)")];
+    if let Some(round) = answer["round"].as_str() {
+        lines.push(round);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::review_receipt_lines;
+    use serde_json::json;
+
+    #[test]
+    fn includes_failed_round_receipt_after_bot_receipt() {
+        assert_eq!(
+            review_receipt_lines(&json!({
+                "receipt": "bot-review: posted",
+                "round": "review-round: failed (HTTP 422)"
+            })),
+            ["bot-review: posted", "review-round: failed (HTTP 422)"]
+        );
+    }
+}
+
 fn repo_identity() -> Option<String> {
-    let mut command = Command::new("git");
-    command.current_dir(crate::config_cli::repo_root()).args([
-        "config",
-        "--get",
-        "remote.origin.url",
-    ]);
+    let mut command = fno_proto::git::git_in(crate::config_cli::repo_root());
+    command.args(["config", "--get", "remote.origin.url"]);
     let output =
         crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(5)).ok()?;
     if !output.status.success() {
@@ -152,7 +175,8 @@ fn project_log() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn append(path: &Path, event: &Value) -> Result<(), String> {
+/// The id of the stored row.
+fn append(path: &Path, event: &Value) -> Result<String, String> {
     super::hermetic::check(path)?;
     if path.is_dir() {
         return Err(format!(
@@ -163,7 +187,7 @@ fn append(path: &Path, event: &Value) -> Result<(), String> {
     let line = event.to_string();
     let receipt = crate::event_store::append_envelope(path, &line, None)?;
     crate::first_check::record(path, &receipt.event_id, &line)?;
-    Ok(())
+    Ok(receipt.event_id)
 }
 
 fn blocked_marker(parent: &str, node: &str) -> Option<PathBuf> {
@@ -226,17 +250,11 @@ fn push(
         msg.push_str(&format!(": {reason}"));
     }
     let mut command = Command::new(crate::digest_overlay::fno_agent_bin());
-    command.args([
-        "machine-mail-send",
-        "--arm",
-        "events-push",
-        "--timeout-secs",
-        "20",
-        "--to",
-        parent,
-        "--",
-        &msg,
-    ]);
+    command.args(["machine-mail-send", "--arm", "events-push"]);
+    if kind == "run_summary" {
+        command.arg("--routine");
+    }
+    command.args(["--timeout-secs", "20", "--to", parent, "--", &msg]);
     match crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(20)) {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -273,6 +291,32 @@ fn missing_receipt(data: &Map<String, Value>, session: &str) -> Option<String> {
         branch: text("branch"),
     };
     crate::backlog::review_read::emit_refusal(session, &claim)
+}
+
+/// A permission check may have refused a review record on this branch. Then
+/// only the refused session may pass, and only after it read the diff again.
+/// A retraction takes a pass away, so it stays open to every session.
+fn refused_record(data: &Map<String, Value>, session: &str) -> Option<String> {
+    use fno_agent::review_refusal::{emit_refusal, standing, Emit};
+    let text = |key| data.get(key).and_then(Value::as_str).unwrap_or_default();
+    let pass = text("verdict") == "pass";
+    if !pass && !text("retracts_attester").is_empty() {
+        return None;
+    }
+    let (repo, branch) = (repo_identity()?, text("branch"));
+    let journal = crate::config_cli::history::global_journal();
+    let root = crate::config_cli::repo_root();
+    let emit = Emit {
+        session,
+        pass,
+        read_at_ms: crate::backlog::review_read::read_at_ms(text("head_sha"), session),
+    };
+    emit_refusal(
+        standing(&journal, &root, &repo, branch, None),
+        &emit,
+        &repo,
+        branch,
+    )
 }
 
 pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
@@ -353,12 +397,17 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             eprintln!("error: attester_session_id supplied as '{supplied}' but this process resolves to '{resolved}'. Drop the field; the emitter stamps it. No event emitted.");
             return 1;
         }
-        if let Some(refusal) = missing_receipt(&data, resolved) {
+        let refusal = missing_receipt(&data, resolved).or_else(|| refused_record(&data, resolved));
+        if let Some(refusal) = refusal {
             eprintln!("error: {refusal} No event emitted.");
             return 1;
         }
         data.insert("attester_session_id".into(), json!(resolved));
         data.insert("attester_witness".into(), ctx["attester_witness"].clone());
+        data.remove("harness");
+        if let Some(harness) = ctx["harness"].as_str() {
+            data.insert("harness".into(), json!(harness));
+        }
         let observed = &ctx["observed_model"];
         if let Some(model) = observed
             .get("model")
@@ -484,9 +533,21 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
     } else {
         options.events.unwrap_or(default_events)
     };
-    if let Err(error) = append(&journal, &event) {
-        eprintln!("error: failed to append event: {error}");
-        return 1;
+    let event_id = match append(&journal, &event) {
+        Ok(id) => id,
+        Err(error) => {
+            eprintln!("error: failed to append event: {error}");
+            return 1;
+        }
+    };
+    if kind == "review_attestation" {
+        let node = manifest(&state).remove("graph_node_id");
+        fno_agent::trust_store::record_review(
+            &event_id,
+            repo_identity().as_deref(),
+            node.as_ref().and_then(Value::as_str),
+            &event,
+        );
     }
     if matches!(
         kind,
@@ -510,12 +571,11 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             Some(payload.to_string().into_bytes()),
             45,
         ) {
-            Ok(receipt) => eprintln!(
-                "{}",
-                receipt["receipt"]
-                    .as_str()
-                    .unwrap_or("bot-review: skipped (no receipt)")
-            ),
+            Ok(answer) => {
+                for line in review_receipt_lines(&answer) {
+                    eprintln!("{line}");
+                }
+            }
             Err(error) => eprintln!("bot-review: skipped (mirror error: {error})"),
         }
     }

@@ -508,7 +508,7 @@ fn verdict_card(
     summary: &Value,
     split_read: &Result<crate::team_split::TeamSplits, String>,
 ) -> String {
-    let teams = org.get("teams").and_then(|c| c.as_array());
+    let teams = org.get("roles").and_then(|c| c.as_array());
     let (cls, body) = match teams {
         None => (
             "verdict bad",
@@ -885,8 +885,10 @@ const LEDGER_BUDGET_CAP_S: u64 = 240;
 /// does not read. Returns the page path
 /// the child named, so a tick can never call the wrong file rendered.
 fn run_ledger(budget_s: u64) -> Result<String, String> {
+    let root = crate::backlog::settings::daemon_project_root();
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
     cmd.args(crate::door_argv::TEAM_LEDGER);
+    cmd.current_dir(root);
     let output = crate::bounded_cmd::output_with_timeout_result(cmd, budget_s)
         .map_err(|e| format!("spawn: {e}"))?;
     if output.status.code().is_none() {
@@ -1001,7 +1003,7 @@ fn maybe_tick_with(
     let flag = std::sync::Arc::clone(&arm.in_flight);
     let last_page = std::sync::Arc::clone(&arm.last_page);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "rundown", interval);
         // Option A: nobody served the page since the last render, so the
         // tick stands down with one journal row - a standing-down arm is
         // never told from a dead one.
@@ -1092,7 +1094,7 @@ pub(crate) fn render(
     let projects: Result<HashMap<String, String>, String> =
         crate::org_board::project_map(&std::env::current_dir().unwrap_or_default());
     let summary = org.get("summary").cloned().unwrap_or(json!({}));
-    let teams = org.get("teams").and_then(|c| c.as_array()).cloned();
+    let teams = org.get("roles").and_then(|c| c.as_array()).cloned();
     let titles = titles_of(entries);
     let gen = esc(generated);
     let mut out = format!(

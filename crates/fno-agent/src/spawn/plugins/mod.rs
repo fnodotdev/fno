@@ -11,7 +11,7 @@
 //! content under `plugins/`, discovered by path and validated by schema;
 //! `scripts/ci/check-plugins-function-agnostic.sh` holds that line.
 //!
-//! The `fno config plugins` commands nest under the existing `spawn-overlay`
+//! The `fno config plugin` commands nest under the existing `spawn-overlay`
 //! door as `fno-agent spawn-overlay plugins <command>`, so they add no
 //! fno-agent root command.
 

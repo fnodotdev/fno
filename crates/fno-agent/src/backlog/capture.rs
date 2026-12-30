@@ -839,7 +839,7 @@ fn create_graph_node(
             source_plan_path,
             _dropped,
         ) = provenance;
-        let node = build_capture_node(
+        let mut node = build_capture_node(
             &minted,
             title,
             priority,
@@ -856,6 +856,9 @@ fn create_graph_node(
             origin.clone(),
             origin_evidence_ref.clone(),
         );
+        for line in super::autolink::apply(&mut node, &rows) {
+            eprintln!("{line}");
+        }
         let mut working = rows.clone();
         working.push(node.clone());
         crate::graph_store::recompute_statuses_with_plan_rungs(&mut working, None);
@@ -1542,10 +1545,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn events_path() -> PathBuf {
-    // The wheel's journal path, kept verbatim: the deferrals gate's stop-hook
-    // reader and the Python store clients resolve this same file, so a space
-    // resolver here would write a store the gate never reads.
-    repo_root().join(".fno").join("events.jsonl")
+    crate::paths::project_journal(&repo_root())
 }
 
 /// Read session_id from target-state.md; fall back to "manual". Resolves
@@ -1993,7 +1993,8 @@ fn cmd_empty_pass(rest: &[String]) -> i32 {
         ) > 0;
     if !landed {
         eprintln!(
-            "error: capture_empty_pass event did not land; the deferrals gate would be rejected later. Check .fno/events.jsonl and re-run."
+            "error: capture_empty_pass event did not land; the deferrals gate would be rejected later. Check {} and re-run.",
+            events_path().display()
         );
         return 1;
     }

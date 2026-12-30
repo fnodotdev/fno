@@ -74,6 +74,14 @@ concurrency:
 permissions:
   contents: read
 
+# A checkout fetch that stalls has no timeout of its own, so it ran into the
+# job cap. git now aborts a transfer under 1000 B/s for 60s, and
+# actions/checkout retries the fetch (3 attempts, 10 to 20s apart) inside the
+# job. A healthy full checkout here takes 13 to 34s.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   plugin-hooks:
     runs-on: ubuntu-24.04
@@ -82,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Prove the packaged hooks relay and warn on a raw archive
+      - name: Prove the packaged hooks relay and warn on the shipped payload
         run: bash scripts/ci/check-plugin-hooks.sh
 
   # The OpenCode plugin suites: the repo-local orchestration plugin and the
@@ -110,8 +118,9 @@ jobs:
             echo "no AVX2: using the baseline bun build"
           fi
 
-      - name: Cache bun 1.3.10
-        uses: actions/cache@v5
+      - name: Restore bun 1.3.10
+        id: bun-cache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.bun
           key: bun-1.3.10-linux-x64-${{ env.BUN_ZIP }}
@@ -169,6 +178,13 @@ jobs:
         # contract tests run everywhere bun runs.
         run: bun test tests/js/pi/footnote.extension.test.mjs
 
+      - name: Save bun 1.3.10
+        if: github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.bun
+          key: bun-1.3.10-linux-x64-${{ env.BUN_ZIP }}
+
   main-python-static:
     name: Python static correctness (495 sources)
     runs-on: ubuntu-24.04
@@ -185,9 +201,13 @@ jobs:
         if: ${{ !cancelled() }}
         uses: ./.github/actions/guards-setup
 
-      - name: Ruff + MyPy (repo-wide)
+      - name: Ruff (repo-wide)
         if: ${{ !cancelled() }}
         run: bash scripts/ci/check-python-static.sh
+
+      - name: Merge-result check self-test
+        if: ${{ !cancelled() }}
+        run: bash tests/ci/test_check_merge_result.sh
 
       # The command x harness doc is a projection of the capability table and
       # skills/*/SKILL.md frontmatter, and since the renderer moved into the
@@ -211,7 +231,7 @@ jobs:
       # The authoring gate is prose in three skill files; this step is the
       # machine refusal. The base is the merge base, so removals bank no
       # credit: each change measures against its own base, the same rule as
-      # scripts/ci/check_flag_registry.py, and the census can only fall.
+      # scripts/ci/check-file-budget.sh, and the census can only fall.
       - name: Test declarations are shrink-only
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -247,6 +267,13 @@ jobs:
           bash scripts/tests/check-generated-manifest-selftest.sh
           bash scripts/ci/check-generated-manifest.sh
 
+      # A Codex worker's sandbox makes .codex read-only, so a worker that edits
+      # agents/*.md cannot refresh the copy itself. The pytest twin runs only
+      # when the selector picks the full Python gate; this runs on every PR.
+      - name: Codex agent copies match agents/*.md
+        if: ${{ !cancelled() }}
+        run: uv run --no-project --with pyyaml python scripts/sync-codex-agents.py --check
+
       # scripts/regen-generated-copies.py is the no-build regen path the
       # write-gate refusal names. Its selftest watches the two contracts the
       # plain-copy walk must keep: the spliced notify_dispatch twin is
@@ -262,6 +289,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash tests/hooks/test_pre_push_destination_gate.sh
 
+      # A refused merge call must reach the refusal hook: the test drives
+      # the real hook with stored payloads, one case per door kind.
+      - name: Refusal hook merge-call tests
+        if: ${{ !cancelled() }}
+        run: bash tests/hooks/test_review_refused_merge.sh
+
       # x-3d21 R4/R5: a state path built by hand consults nothing, so no env
       # pin, guard or refusal can reach it. The ratchet fails in BOTH
       # directions - a new hand-built path, and a baselined line whose site was
@@ -273,6 +306,16 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: crates/fno
         run: cargo build --bin fno
+
+      - name: Command surface and caller ratchet
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: crates/fno/target/debug/fno doctor lint command-ratchet
+
+      - name: Retired spec command references
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ci/check-no-stale-spec-refs.sh
 
       - name: State-roots ratchet (declared root)
         if: ${{ !cancelled() }}
@@ -341,21 +384,13 @@ jobs:
           bash scripts/ci/check-json-stdout.sh --selftest
           bash scripts/ci/check-json-stdout.sh
 
-      # Flag + env-var registries (x-72fc): the flag check measures the
-      # change against its own base (merge base on a PR, the previous tip on
-      # push), so two PRs from one base cannot race on a stored count; every
-      # env var read carries a doc row. Selftest first, so the checks are
-      # positive-controlled before trusted.
-      - name: Flag and env registry ratchets (selftest, then check)
+      # Env-var registry: every env var read carries a doc row. Selftest
+      # first, so the check is positive-controlled before trusted.
+      - name: Env registry (selftest, then check)
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        env:
-          PR_BASE_REF: ${{ github.base_ref || 'main' }}
-          FLAG_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           set -euo pipefail
-          python3 scripts/ci/check_flag_registry.py --selftest
-          python3 scripts/ci/check_flag_registry.py
           python3 scripts/ci/check_env_registry.py --selftest
           python3 scripts/ci/check_env_registry.py
 
@@ -422,6 +457,18 @@ jobs:
         timeout-minutes: 5
         run: bash tests/ci/test_oos_tracked.sh
 
+      # A report, never a size gate: the job summary shows base and head bytes
+      # of the skill text each task route loads.
+      - name: Skill text by task route (self-test, then report)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          bash scripts/ci/report-skill-routes.sh --self-test
+          bash scripts/ci/report-skill-routes.sh --base "origin/$BASE_REF" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: PR-create out-of-scope tracking contract
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -431,12 +478,27 @@ jobs:
       # base and refuse uuid-shaped session ids and home-path prefixes.
       # Machine names stay a capture-time check (`fno mux pane run --shot`
       # scans them with scutil, which only the captured machine can read).
-      # The install is a bounded step, never an apt call inside the script:
-      # an apt fallback once hung long enough to time out a cargo shard.
+      # Install only when the gate will scan: the script owns the answer,
+      # the step asks it with --needs-ocr (an image change, or a change to
+      # the gate script, its test, or the fixture pictures, means the tool
+      # goes in). An unresolvable base is red here too, never "no image".
+      # The install is bounded (100s update, 150s install, one retry each),
+      # so the step carries 10 minutes, not 5.
       - name: Install tesseract when the image-leak gate needs it
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: command -v tesseract >/dev/null 2>&1 || bash scripts/ci/apt-install.sh tesseract-ocr
+        timeout-minutes: 10
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          rc=0
+          bash scripts/ci/check-image-leaks.sh --needs-ocr || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            bash scripts/ci/apt-install.sh tesseract-ocr
+          elif [ "$rc" -eq 3 ]; then
+            echo "nothing needing OCR; skipping the tesseract install"
+          else
+            exit "$rc"
+          fi
 
       - name: Screenshot leak scan on changed images
         if: ${{ !cancelled() }}
@@ -444,6 +506,23 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: bash scripts/ci/check-image-leaks.sh
+
+      - name: Image-leak host needle test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_image_leaks_hosts.sh
+
+      - name: apt-install bounded retry test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_apt_install.sh
+
+      # Stub binary and throwaway home only: the probe never touches the real
+      # agents home and no real daemon starts.
+      - name: Lead-checkin probe stops its sandbox daemon
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_lead_checkin_probe_cleanup.sh
 
       - name: Commit identities are on the allowlist
         if: ${{ !cancelled() }}
@@ -473,10 +552,10 @@ jobs:
       - name: Rust toolchain (closure scanner build)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          workspaces: crates/fno-agent
+          name: debug
 
       - name: Build fno-agent (closure scanner)
         working-directory: crates/fno-agent
@@ -598,10 +677,11 @@ jobs:
       # the ones that have actually stalled to their ceiling before.
       - name: Setup prerequisites
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 10
         # jq ships on ubuntu-latest; apt runs only as an image-drift
         # fallback (an unconditional `apt-get update` once stalled 15
-        # minutes on an unreachable mirror).
+        # minutes on an unreachable mirror). The fallback is bounded
+        # (100s update, 150s install, one retry each), hence 10 minutes.
         run: |
           command -v jq >/dev/null 2>&1 || bash scripts/ci/apt-install.sh jq
           jq --version
@@ -628,6 +708,13 @@ jobs:
         run: |
           bash scripts/ci/check-control-sock-writers.sh --self-test
           bash scripts/ci/check-control-sock-writers.sh
+
+      - name: one constructor for git
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-git-constructor.sh --self-test
+          bash scripts/ci/check-git-constructor.sh
 
       - name: dispatch-observability test journals stay hermetic
         if: ${{ !cancelled() }}
@@ -851,6 +938,13 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref || 'main' }}
           SKILL_EVALS_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-skill-has-evals.sh
+
+      # The runner of the skill cases refuses a paid lane. The stub run proves
+      # each refusal and starts no worker.
+      - name: Skill cases run only on our own network (self-test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ops/run-skill-cases.sh --self-test
 
       # The growth-studio pack declares its scenarios in plugin.yaml, and pack
       # verification only checks that each command is runnable - it never

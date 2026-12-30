@@ -21,8 +21,40 @@ fn reads_and_help_are_not_launches() {
         "codex thread list",
         "codex login",
         "codex",
+        "CODEX_HOME=/tmp/h codex plugin list",
+        "codex --enable hooks --remote unix://run.sock plugin list --json",
+        "codex help remote-control",
+        "codex queue 0197abcd hello",
+        "codex agents",
+        "codex e resume abc",
+        "opencode models",
+        "opencode --log-level debug session list",
+        "pi list",
+        "gemini mcp list",
+        "grok models",
+        "agy plugin install /w",
+        "cursor-agent status",
+        "zcode doctor",
+        "muse auth",
+        "muse resume --last",
     ] {
         assert!(parse_command(cmd, "/repo").is_empty(), "{cmd}");
+    }
+    for cmd in [
+        "codex \"plugin list\"",
+        "codex -p work review",
+        "codex fork --last",
+        "codex e go",
+        "opencode run models",
+        "opencode \"list models\"",
+        "gemini -p models",
+        "gemini -i mcp",
+        "grok agent stdio",
+        "muse exec go",
+        "zcode --prompt=go --output-format stream-json",
+        "grok wrap make",
+    ] {
+        assert_eq!(parse_command(cmd, "/repo").len(), 1, "{cmd}");
     }
 }
 
@@ -490,4 +522,41 @@ fn a_claude_child_whose_job_head_disagrees_claims_nothing() {
     );
     clean.job_short = Some("8a6d6680".into());
     assert!(claim(home.path(), &clean).is_some());
+}
+
+/// A real `--dry-run` argument seats nothing, so the hook writes no record:
+/// no false stalled mail at the 4-minute deadline, no phantom gate seat or
+/// lane hold. A prompt that merely contains the characters `--dry-run` is a
+/// real spawn and stays watched: after the `--` fence, inside a quoted
+/// prompt, an unquoted `$(cat file)`, and the `=false` form all still parse
+/// as launches.
+#[test]
+fn a_dry_run_spawn_writes_no_record_but_a_prompt_with_the_characters_does() {
+    for cmd in [
+        "fno agent spawn --dry-run do the thing",
+        "fno agent spawn --dry-run=true do the thing",
+        "fno agent spawn --node x-ab12 --dry-run do the thing",
+    ] {
+        assert!(
+            parse_command(cmd, "/repo").is_empty(),
+            "{cmd}: a dry run must write no record"
+        );
+    }
+    for cmd in [
+        "fno agent spawn -- --dry-run",
+        "fno agent spawn \"run --dry-run and report\"",
+        "fno agent spawn $(cat prompt.txt)",
+        "fno agent spawn --dry-run=false do the thing",
+        "fno agent spawn --name --dry-run --node x-ab12 go",
+        // --plan is a client value flag this file's table lacks; the
+        // client eats "--dry-run" as its plan value, so the spawn is real.
+        "fno agent spawn --plan --dry-run x",
+    ] {
+        let launches = parse_command(cmd, "/repo");
+        assert_eq!(
+            launches.len(),
+            1,
+            "{cmd}: not a dry run; the spawn must stay watched"
+        );
+    }
 }

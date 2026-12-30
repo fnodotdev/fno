@@ -64,7 +64,9 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut all: Vec<Value> = Vec::new();
     for form in &forms {
-        let got = unread_messages(&bus, &msgs, form);
+        let mut got = unread_messages(&bus, &msgs, form);
+        let cut = crate::mail_inflight::first_marked(&got, &sid);
+        got.truncate(cut.unwrap_or(got.len()));
         if !got.is_empty() {
             last_by_form.push((form.clone(), str_field(got.last().unwrap(), "id", "?")));
         }
@@ -90,7 +92,10 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     drained.sort_by_key(|m| str_field(m, "ts", ""));
 
     // Job mail: also drain mail addressed to the node THIS session holds.
-    let (job_addr, job_msgs) = scan_held_job_mail(&sid, &bus, &msgs);
+    let (job_addr, mut job_msgs) = scan_held_job_mail(&sid, &bus, &msgs);
+    let rows: Vec<&Value> = job_msgs.iter().collect();
+    let cut = crate::mail_inflight::first_marked(&rows, &sid);
+    job_msgs.truncate(cut.unwrap_or(job_msgs.len()));
 
     // Cross-delivery dedup: an id already present in THIS session's transcript
     // is not surfaced again. `None` means the transcript could not be read; a
@@ -121,7 +126,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     } else {
         if !to_print.is_empty() {
             out.push_str(&format!(
-                "[fno agent mail] {} message(s) for {handle}:\n",
+                "[fno mail] {} message(s) for {handle}:\n",
                 to_print.len()
             ));
             for m in &to_print {
@@ -133,7 +138,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
         }
         if !job_to_print.is_empty() {
             out.push_str(&format!(
-                "\n[fno agent mail] {} job message(s) for {}:\n",
+                "\n[fno mail] {} job message(s) for {}:\n",
                 job_to_print.len(),
                 job_addr.as_deref().unwrap_or("")
             ));
@@ -145,9 +150,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
             }
         }
         if !to_print.is_empty() || !job_to_print.is_empty() {
-            out.push_str(
-                "\n[fno agent mail] to answer one: fno agent mail reply --to <id> --body \"...\"\n",
-            );
+            out.push_str("\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"\n");
         }
     }
     // Delivery gates the ack: a failed write or flush leaves every cursor

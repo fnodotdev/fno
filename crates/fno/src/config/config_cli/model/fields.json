@@ -256,7 +256,8 @@
     {
      "name": "context",
      "default": {
-      "artifacts": {}
+      "artifacts": {},
+      "repeat_rules": false
      }
     },
     {
@@ -448,6 +449,9 @@
       },
       "remote": {
        "pull_interval_secs": 15
+      },
+      "thread_permission": {
+       "hold_minutes": 30
       }
      }
     },
@@ -617,7 +621,14 @@
       "schedule_days": 7,
       "stale_days": 7,
       "scratch_threshold": 3,
-      "scratch_window_days": 28
+      "scratch_window_days": 28,
+      "drafter": {
+       "max_per_day": 5
+      },
+      "labels": {
+       "go_parent": null,
+       "max_sessions_per_day": 40
+      }
      }
     },
     {
@@ -653,7 +664,7 @@
        "failure_prone_attempts": 2,
        "collision_count": 3,
        "project_cwd_mismatch": 0,
-       "orphan_feature_rate": 1.0
+       "orphan_feature_rate": 0.3
       },
       "notifications": {
        "surfaces": [
@@ -768,7 +779,8 @@
       "viewer": "panel",
       "wheel_lines": 1,
       "wheel_passthrough_rate": 3,
-      "remote_hosts": []
+      "remote_hosts": [],
+      "themes": {}
      }
     },
     {
@@ -801,7 +813,8 @@
       "implementation_guard": "refuse",
       "write_roots": [],
       "checkin_interval": "55m",
-      "checkin_text": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. "
+      "checkin_text": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. ",
+      "quiet_worker_minutes": 30
      }
     },
     {
@@ -855,6 +868,7 @@
        "diff_chars": 80000,
        "routes": [
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-opus",
         "codex-sol"
        ],
@@ -894,7 +908,9 @@
     {
      "name": "fleet",
      "default": {
-      "owner": null
+      "owner": null,
+      "name": null,
+      "role": null
      }
     },
     {
@@ -924,6 +940,37 @@
      "name": "reclaim",
      "default": {
       "backups_retention_days": 14
+     }
+    },
+    {
+     "name": "fnod",
+     "default": {
+      "url": "http://127.0.0.1:8008",
+      "timeout_ms": 500,
+      "questions": {},
+      "judge": {
+       "tags_file": ""
+      }
+     }
+    },
+    {
+     "name": "notify",
+     "default": {
+      "signals": [],
+      "min_interval_s": 300,
+      "arm_failing_after_s": 1800,
+      "arm_starved_after_s": 604800
+     }
+    },
+    {
+     "name": "executors",
+     "default": {
+      "impeccable": {
+       "critique_target": 35,
+       "critique_floor": 25,
+       "max_iterations_per_task": 8,
+       "backlog_filings_per_iteration": 3
+      }
      }
     }
    ]
@@ -1126,6 +1173,14 @@
     },
     {
      "name": "auto_approve_routine",
+     "default": false
+    },
+    {
+     "name": "learn_from_conversations",
+     "default": false
+    },
+    {
+     "name": "save_conversations",
      "default": false
     }
    ]
@@ -1627,6 +1682,10 @@
     {
      "name": "artifacts",
      "default": {}
+    },
+    {
+     "name": "repeat_rules",
+     "default": false
     }
    ]
   },
@@ -1943,6 +2002,12 @@
     {
      "name": "footprint_vault_root",
      "default": null
+    },
+    {
+     "name": "thread_permission",
+     "default": {
+      "hold_minutes": 30
+     }
     }
    ]
   },
@@ -2349,6 +2414,19 @@
     {
      "name": "scratch_window_days",
      "default": 28
+    },
+    {
+     "name": "drafter",
+     "default": {
+      "max_per_day": 5
+     }
+    },
+    {
+     "name": "labels",
+     "default": {
+      "go_parent": null,
+      "max_sessions_per_day": 40
+     }
     }
    ]
   },
@@ -2432,7 +2510,7 @@
       "failure_prone_attempts": 2,
       "collision_count": 3,
       "project_cwd_mismatch": 0,
-      "orphan_feature_rate": 1.0
+      "orphan_feature_rate": 0.3
      }
     },
     {
@@ -2681,6 +2759,10 @@
     {
      "name": "remote_hosts",
      "default": []
+    },
+    {
+     "name": "themes",
+     "default": {}
     }
    ]
   },
@@ -2743,6 +2825,10 @@
     {
      "name": "enabled",
      "default": true
+    },
+    {
+     "name": "scope",
+     "default": null
     }
    ]
   },
@@ -2813,6 +2899,10 @@
     {
      "name": "checkin_text",
      "default": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. "
+    },
+    {
+     "name": "quiet_worker_minutes",
+     "default": 30
     }
    ]
   },
@@ -3364,7 +3454,7 @@
     },
     {
      "name": "orphan_feature_rate",
-     "default": 1.0
+     "default": 0.3
     }
    ]
   },
@@ -3467,6 +3557,10 @@
    "extra": "ignore",
    "fields": [
     {
+     "name": "extra_env",
+     "default": {}
+    },
+    {
      "name": "protocol",
      "default": "anthropic"
     },
@@ -3524,6 +3618,14 @@
     },
     {
      "name": "lifecycle",
+     "default": null
+    },
+    {
+     "name": "peak",
+     "default": null
+    },
+    {
+     "name": "billed_by",
      "default": null
     }
    ]
@@ -3831,6 +3933,7 @@
       "diff_chars": 80000,
       "routes": [
        "claude-opus-5-5",
+       "claude-opus-5-6",
        "claude-opus",
        "codex-sol"
       ],
@@ -3866,6 +3969,7 @@
      "name": "routes",
      "default": [
       "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-opus",
       "codex-sol"
      ]
@@ -4004,6 +4108,14 @@
     {
      "name": "owner",
      "default": null
+    },
+    {
+     "name": "name",
+     "default": null
+    },
+    {
+     "name": "role",
+     "default": null
     }
    ]
   },
@@ -4013,6 +4125,10 @@
     {
      "name": "file_nodes",
      "default": true
+    },
+    {
+     "name": "parent",
+     "default": null
     }
    ]
   },
@@ -4022,7 +4138,8 @@
     {
      "name": "refusal_fold",
      "default": {
-      "file_nodes": true
+      "file_nodes": true,
+      "parent": null
      }
     }
    ]
@@ -4069,6 +4186,125 @@
      "default": 14
     }
    ]
+  },
+  "FnodBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "url",
+     "default": "http://127.0.0.1:8008"
+    },
+    {
+     "name": "timeout_ms",
+     "default": 500
+    },
+    {
+     "name": "questions",
+     "default": {}
+    },
+    {
+     "name": "judge",
+     "default": {
+      "tags_file": ""
+     }
+    }
+   ]
+  },
+  "FnodJudgeBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "tags_file",
+     "default": ""
+    }
+   ]
+  },
+  "ThreadPermissionBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "hold_minutes",
+     "default": 30
+    }
+   ]
+  },
+  "EvalsDrafterBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "max_per_day",
+     "default": 5
+    }
+   ]
+  },
+  "EvalsLabelsBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "go_parent",
+     "default": null
+    },
+    {
+     "name": "max_sessions_per_day",
+     "default": 40
+    }
+   ]
+  },
+  "NotifyBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "signals",
+     "default": []
+    },
+    {
+     "name": "min_interval_s",
+     "default": 300
+    },
+    {
+     "name": "arm_failing_after_s",
+     "default": 1800
+    },
+    {
+     "name": "arm_starved_after_s",
+     "default": 604800
+    }
+   ]
+  },
+  "ExecutorsBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "impeccable",
+     "default": {
+      "critique_target": 35,
+      "critique_floor": 25,
+      "max_iterations_per_task": 8,
+      "backlog_filings_per_iteration": 3
+     }
+    }
+   ]
+  },
+  "ImpeccableBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "critique_target",
+     "default": 35
+    },
+    {
+     "name": "critique_floor",
+     "default": 25
+    },
+    {
+     "name": "max_iterations_per_task",
+     "default": 8
+    },
+    {
+     "name": "backlog_filings_per_iteration",
+     "default": 3
+    }
+   ]
   }
  },
  "field_meta": [
@@ -4104,6 +4340,8 @@
   "user.timezone",
   "user.working_hours",
   "user.auto_approve_routine",
+  "user.learn_from_conversations",
+  "user.save_conversations",
   "allow_rules.default",
   "allow_rules.roles",
   "join.sandbox",
@@ -4214,7 +4452,7 @@
   "review.github_approval_satisfies",
   "review.human",
   "review.max_rounds",
- "review.min_reviewers",
+  "review.min_reviewers",
   "review.carry_interdiff_lines",
   "review.invocation_ttl_minutes",
   "review.nonblocking_categories",
@@ -4352,6 +4590,7 @@
   "mux.wheel_passthrough_rate",
   "mux.remote_hosts",
   "context.artifacts",
+  "context.repeat_rules",
   "loops",
   "parallel.max_lanes",
   "auto_merge.enabled",
@@ -4510,6 +4749,26 @@
   "signal.conditions",
   "main_repair.auto_revert",
   "main_repair.revert_after_minutes",
-  "debug"
+  "debug",
+  "fnod.url",
+  "fnod.timeout_ms",
+  "fnod.questions",
+  "fnod.judge.tags_file",
+  "fleet.name",
+  "fleet.role",
+  "evals.drafter.max_per_day",
+  "evals.labels.go_parent",
+  "evals.labels.max_sessions_per_day",
+  "lead.quiet_worker_minutes",
+  "agents.thread_permission.hold_minutes",
+  "notify.signals",
+  "notify.min_interval_s",
+  "notify.arm_failing_after_s",
+  "notify.arm_starved_after_s",
+  "mux.themes",
+  "executors.impeccable.critique_target",
+  "executors.impeccable.critique_floor",
+  "executors.impeccable.max_iterations_per_task",
+  "executors.impeccable.backlog_filings_per_iteration"
  ]
 }

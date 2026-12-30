@@ -1,4 +1,4 @@
-//! The public `fno backlog note` face: evidence gate, archived refusal, the
+//! The public `fno backlog note` face: evidence gate, archive resolution, the
 //! reader walk, the thread append, and the pointer delivery. Readers resolve
 //! BEFORE the append: nobody bound refuses and writes nothing. The contract
 //! lives in docs/architecture/backlog-graph-command-contracts.md.
@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::node_ref::resolve_tiers;
+use super::node_ref::{resolve_node_token, Residency, ResolveMiss};
 use super::settings;
-use super::workflows::{archived_entry, text_at};
+use super::workflows::text_at;
 use crate::graph_store;
 use crate::spawn_context::session_identity_key;
 
@@ -19,14 +19,14 @@ const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
 const GRAPH_FIELDS: [&str; 3] = ["locked_by_harness_session", "session_id", "locked_by"];
 const QUIET_HINT: &str =
-    "Write it anyway with --quiet, or find a reader with fno agent team and mail them by name.";
+    "Write it anyway with --quiet, or find a reader with fno agent hq and mail them by name.";
 const LONG_NOTE_FACTOR: usize = 4;
 
 pub(super) const NOTE_HELP: &str = "Usage: fno backlog note <id> [TEXT] [OPTIONS]
 
 Append a note to the node's thread (one feed, oldest first). A note is a
 comment row stamped with this session's identity. It never replaces
-current_state. Read the feed: fno backlog note comment <id> --list
+current_state. Read the feed: fno backlog comment <id> --list
 
 Options:
       --body-file PATH  Read the text from a file ('-' = stdin).
@@ -414,10 +414,7 @@ fn pointer(node_id: &str, text: &str) -> String {
 /// One wall-clock-bounded send. A live inject waits on the recipient's flock,
 /// so a slow one answers UNCONFIRMED: it may still land.
 fn send_pointer(address: &str, why: &str, body: &str) -> String {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return format!("notify FAILED {address} ({why}): {e}"),
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["machine-mail-send", "--arm", "note-pointer"]);
     cmd.args(["--timeout-secs", &SEND_TIMEOUT_SECONDS.to_string()]);
@@ -490,22 +487,37 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
     4
 }
 
-/// The live row, the alias and slug tiers included. The by-id read answers
-/// the hot path; the whole read answers what it misses. `Err` is an
-/// unreadable store: the reader walk then refuses, never guesses.
-fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, String> {
-    let is_live = |row: &Value| row.get("archived_at").is_none_or(Value::is_null);
-    if let Ok(Some(row)) = graph_store::read_one(graph, query) {
-        if is_live(&row) {
-            return Ok(Some(row));
+/// One ladder for reads and writes: the shared resolver answers the spelling
+/// and the residency, and the store path rides on it. Store rows (live or
+/// archived-stamped) serve from the graph, loaded by the canonical id one
+/// keyed read after the resolver names the row: the reader walk reads the
+/// bindings (`contained_in`, `parent`, `project`) the light row drops. Rows
+/// only the archive files carry serve from the file they were found in, and
+/// their resolver row is already the file's full row.
+fn note_entry(
+    graph: &Path,
+    query: &str,
+) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
+    match resolve_node_token(graph, query) {
+        Ok(resolved) => {
+            let (path, row) = match resolved.residency {
+                Residency::Live | Residency::Archived => {
+                    match graph_store::read_one(graph, &resolved.id)? {
+                        Some(row) => (graph.to_path_buf(), row),
+                        // The index answered and the keyed read missed: the
+                        // row vanished between the two reads, so the caller
+                        // gets the same miss it prints for a dead token,
+                        // never a half row.
+                        None => return Ok(None),
+                    }
+                }
+                Residency::ArchiveFile(file) => (file, resolved.row),
+            };
+            Ok(Some((path, row)))
         }
+        Err(ResolveMiss::Unreadable { error }) => Err(error),
+        Err(_) => Ok(None),
     }
-    let rows: Vec<Value> = graph_store::read_rows(graph)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|r| is_live(r))
-        .collect();
-    Ok(resolve_tiers(&rows, query).cloned())
 }
 
 fn own_session() -> Option<String> {
@@ -590,7 +602,7 @@ pub fn run(tail: &[String]) -> i32 {
     if args.replace {
         eprintln!(
             "--replace is retired: a note appends to the thread and cannot clobber anything. \
-             Read the feed: fno backlog note comment {task_id} --list"
+             Read the feed: fno backlog comment {task_id} --list"
         );
         return 3;
     }
@@ -622,7 +634,7 @@ pub fn run(tail: &[String]) -> i32 {
                 return 1;
             }
         };
-    let entry = match live_entry(&graph, &task_id) {
+    let entry = match note_entry(&graph, &task_id) {
         Ok(found) => found,
         Err(e) if args.quiet => {
             eprintln!("Error: the backlog graph could not be read: {e}");
@@ -639,15 +651,8 @@ pub fn run(tail: &[String]) -> i32 {
             return 3;
         }
     };
-    let Some(entry) = entry else {
-        if let Some(archived) = archived_entry(&task_id) {
-            let aid = text_at(&archived, "id").unwrap_or(&task_id);
-            eprintln!(
-                "Error: node {aid} is archived; run `fno backlog unarchive {aid}` to restore it before updating."
-            );
-        } else {
-            eprintln!("Error: no node resolves to '{task_id}'");
-        }
+    let Some((graph, entry)) = entry else {
+        eprintln!("Error: no node resolves to '{task_id}'");
         return 1;
     };
     let readers = if args.quiet {

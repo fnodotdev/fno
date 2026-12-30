@@ -1,4 +1,4 @@
-//! `fno config plugins <command>`: `ls`, `inspect`, `verify`, `gallery` and
+//! `fno config plugin <command>`: `ls`, `inspect`, `verify`, `gallery` and
 //! `open` read; `activate`, `deactivate`, `install`, `enable` and
 //! `disable` write. Every command emits a
 //! versioned `--json` envelope, on failure paths too, so the skill layer and
@@ -15,10 +15,10 @@ use crate::roles::{context, registry::default_role_root};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const GROUP: &str = "fno config plugins";
+const GROUP: &str = "fno config plugin";
 const RESPONSE_VERSION: u64 = 1;
 
-const GROUP_HELP: &str = "Usage: fno config plugins [OPTIONS] COMMAND [ARGS]...
+const GROUP_HELP: &str = "Usage: fno config plugin [OPTIONS] COMMAND [ARGS]...
 
   Install, verify, activate, and inspect function packs.
 
@@ -33,7 +33,7 @@ Commands:
   deactivate  Remove only the definition paths this pack's receipt recorded.
   ls          List installed packs with version, activation state, and...
   inspect     Print a pack's manifest with declarations labeled as...
-  install     Install a pack from a git URL behind the consent card.
+  install     Install a pack from a git URL; a harness name installs the local checkout.
   remove      Uninstall a pack: delete its URL install and its record...
   enable     Switch on a pack, or one of its mods or layouts.
   disable     Switch off a pack, or one of its mods or layouts.
@@ -82,7 +82,7 @@ const COMMANDS: [Command; 11] = [
     },
     Command {
         name: "install",
-        summary: "Install a pack from a git URL behind the consent card.",
+        summary: "Install a pack from a git URL; a harness name installs the local checkout.",
         argument: Some(("URL", "A git URL the pack's repo clones from.")),
     },
     Command {
@@ -191,7 +191,7 @@ pub fn run(args: &[String]) -> i32 {
         let arg = args[i].as_str();
         match arg {
             "--json" | "-J" => json_flag = true,
-            "--help" => {
+            "--help" | "-h" => {
                 print!("{GROUP_HELP}");
                 return 0;
             }
@@ -232,7 +232,7 @@ pub fn run(args: &[String]) -> i32 {
         match arg {
             "--" => options_done = true,
             "--json" | "-J" => json = true,
-            "--help" => {
+            "--help" | "-h" => {
                 print!("{}", command_help(command));
                 return 0;
             }
@@ -245,6 +245,13 @@ pub fn run(args: &[String]) -> i32 {
             }
             a => positional.push(a),
         }
+    }
+    if command.name == "install"
+        && positional
+            .first()
+            .is_some_and(|word| crate::provider::KNOWN_HARNESSES.contains(word))
+    {
+        return usage_error(&usage_line(command), GROUP, "A harness name selects fno config plugin install HARNESS (local checkout); a pack requires fno config plugin install <git-url>.");
     }
     let wanted = usize::from(command.argument.is_some());
     if positional.len() < wanted {
@@ -436,7 +443,8 @@ fn list(ctx: &Ctx) -> i32 {
                 row
             })
             .collect();
-        emit_json(&envelope(json!({"packs": packs})));
+        let shipped = shipped_packs(&registry);
+        emit_json(&envelope(json!({"packs": packs, "shipped": shipped})));
         return 0;
     }
     if registry.packs.is_empty() {
@@ -579,6 +587,8 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
                         "preview": abs(&l.preview),
                         "recipe": abs(&l.recipe),
                         "enabled": pack.enabled(&l.id, false),
+                        "tree": l.tree,
+                        "slots": l.slots,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -591,6 +601,100 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
     out.insert("mods".into(), json!(mods));
     out.insert("layouts".into(), json!(layouts));
     out
+}
+
+/// A pack this Mac has not installed, offered under Available because its
+/// own manifest declares a mod or a layout. Read from the plugin's own
+/// shipped tree (`plugin_install::stage_parent()`), not the registry: a
+/// fresh Mac's `packs` array is empty (AC11-HP), so this is the one row a
+/// zero-pack machine has to press.
+fn shipped_packs(registry: &super::registry::Registry) -> Vec<Value> {
+    let active: std::collections::HashSet<&str> =
+        registry.packs.iter().map(|p| p.pack_id.as_str()).collect();
+    let root = crate::spawn::plugin_install::stage_parent()
+        .join(crate::spawn::pack_profile::Profile::Full.stage_dir())
+        .join("plugins");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let manifest = load_manifest(&dir).ok()?;
+            (!active.contains(manifest.id.as_str()) && offerable(&manifest))
+                .then(|| shipped_row(&dir, &manifest))
+        })
+        .collect();
+    out.sort_by(|a, b| a["pack_id"].as_str().cmp(&b["pack_id"].as_str()));
+    out
+}
+
+/// A blanket "turn it on" press never asks the code-mod confirm first, so a
+/// pack offered here may run no code and reach no agent (skill, role,
+/// workflow or bundled subagent) - only mods and layouts, and at least one.
+fn offerable(manifest: &super::manifest::PackManifest) -> bool {
+    let has_ui = !manifest.mods.is_empty() || !manifest.layouts.is_empty();
+    let reaches_agents = !manifest.agents.is_empty()
+        || !manifest.roles.is_empty()
+        || !manifest.skills.is_empty()
+        || !manifest.workflows.is_empty();
+    let runs_code = manifest.mods.iter().any(|m| m.runs_code());
+    has_ui && !reaches_agents && !runs_code
+}
+
+fn shipped_row(dir: &Path, manifest: &super::manifest::PackManifest) -> Value {
+    let abs = |rel: &str| {
+        super::resolve_path(&dir.join(rel))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mods: Vec<Value> = manifest
+        .mods
+        .iter()
+        .map(|m| {
+            let kind = match m.render() {
+                Some(super::ui::Render::Run(_)) => "run",
+                Some(super::ui::Render::Feed(_)) => "feed",
+                Some(super::ui::Render::Native(_)) => "native",
+                Some(super::ui::Render::View(_)) => "view",
+                None => "invalid",
+            };
+            json!({
+                "id": m.id,
+                "title": m.title,
+                "summary": m.summary,
+                "preview": abs(&m.preview),
+                "recipe": abs(&m.recipe),
+                "kind": kind,
+                "runs_code": m.runs_code(),
+                "enabled": false,
+            })
+        })
+        .collect();
+    let layouts: Vec<Value> = manifest
+        .layouts
+        .iter()
+        .map(|l| {
+            json!({
+                "id": l.id,
+                "title": l.title,
+                "summary": l.summary,
+                "preview": abs(&l.preview),
+                "recipe": abs(&l.recipe),
+                "enabled": false,
+                "tree": l.tree,
+                "slots": l.slots,
+            })
+        })
+        .collect();
+    json!({
+        "pack_id": manifest.id,
+        "dir": dir.to_string_lossy(),
+        "mods": mods,
+        "layouts": layouts,
+    })
 }
 
 /// `remove PACK_ID`: the Uninstall the Mods page offers. A pack with a
@@ -617,7 +721,7 @@ fn remove(ctx: &Ctx, pack_id: &str) -> i32 {
     }
     if registry.receipt_for(pack_id).is_some() {
         return ctx.error(&format!(
-            "pack '{pack_id}' is active; run `fno config plugins deactivate {pack_id}` first"
+            "pack '{pack_id}' is active; run `fno config plugin deactivate {pack_id}` first"
         ));
     }
     let dir = manifest_path.parent().unwrap_or(Path::new(""));

@@ -12,7 +12,7 @@ Spawn a worker on another harness and ask it a question:
 
 ```bash
 fno agent spawn --name helper -H codex "find why tests/test_login.py is flaky"
-fno agent mail ask helper "what did you find?"
+fno mail ask helper "what did you find?"
 ```
 
 For a one-off question, `--once` runs the worker headless, prints the reply, and tears it down. The [agents quickstart](guides/agents-quickstart.md) walks through both.

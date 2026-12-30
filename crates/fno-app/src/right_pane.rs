@@ -132,7 +132,8 @@ impl PanelAct {
 
 /// Whether the panel takes a column in this view.
 pub fn mounted(root: &Root) -> bool {
-    root.right.saved.open
+    root.watching_host().is_none()
+        && root.right.saved.open
         && matches!(
             root.main,
             MainView::Chat | MainView::Terminal | MainView::Diff
@@ -202,7 +203,7 @@ pub(super) fn demo_seat(agents: &mut [AgentRow], session: &str) {
     if row.pr.is_none() {
         row.pr = Some(418);
     }
-    row.subline = Some(format!("feat/session-panel · {base}"));
+    row.subline = Some(format!("{} · {base}", super::shot::DEMO_BRANCH));
     row.cwd_base = Some(base);
 }
 
@@ -238,7 +239,7 @@ pub enum DiffFailed {
 /// branch, working tree included; against HEAD when no remote base reads.
 fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     let git = |args: &[&str]| {
-        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+        std_output(fno_proto::git::git_at(cwd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -249,13 +250,8 @@ fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
         .and_then(|up| git(&["merge-base", "HEAD", &up]))
         .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(
-        Proc::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["diff", "--numstat", &base]),
-    )
-    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "--numstat", &base]))
+        .map_err(|e| DiffFailed::Git(e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().next().unwrap_or("git diff failed");
@@ -297,7 +293,7 @@ pub enum DiffLine {
 /// apply: not a repo, or git's first stderr line.
 pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
     let git = |args: &[&str]| {
-        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+        std_output(fno_proto::git::git_at(cwd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -308,13 +304,8 @@ pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
     let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
         .and_then(|up| git(&["merge-base", "HEAD", &up]))
         .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(
-        Proc::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["diff", "-U3", &base]),
-    )
-    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "-U3", &base]))
+        .map_err(|e| DiffFailed::Git(e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().next().unwrap_or("git diff failed");
@@ -511,6 +502,9 @@ fn tidy_path(p: &str) -> String {
 pub fn start(cx: &mut Context<Root>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         let want = this.update(cx, |root, _| {
+            if root.watching_host().is_some() {
+                return None;
+            }
             let views: Vec<String> = root
                 .right
                 .saved
@@ -675,6 +669,16 @@ fn environment(a: &AgentRow, pane_host: Option<&str>, p: &Palette) -> Div {
         .map(|r| r.host.as_str())
         .or(pane_host)
         .unwrap_or("this machine");
+    // A card line truncates instead of wrapping: the row wrapper keeps
+    // clamp's flex_1 horizontal inside this column.
+    let line = |t: String, r: Role| {
+        div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .child(ui::clamp(t, r, p))
+    };
     div()
         .flex()
         .flex_col()
@@ -682,10 +686,10 @@ fn environment(a: &AgentRow, pane_host: Option<&str>, p: &Palette) -> Div {
         .child(ui::text(a.name.clone(), Role::Heading, p))
         // A repo named like its agent would print the same text twice.
         .when(repo != a.name, |d| {
-            d.child(ui::text(repo.to_string(), Role::Meta, p))
+            d.child(line(repo.to_string(), Role::Meta))
         })
-        .child(ui::text(branch.to_string(), Role::Meta, p))
-        .child(ui::text(host.to_string(), Role::Fact, p))
+        .child(line(branch.to_string(), Role::Meta))
+        .child(line(host.to_string(), Role::Fact))
 }
 
 /// One card: a header row (title, count, id, fold chevron, close) over its
@@ -813,9 +817,13 @@ fn changes_card(
     let body = match read {
         None => div().child(ui::quiet("reading…", p)),
         Some(Err(DiffFailed::NotARepo)) => div().child(ui::quiet("not a git repository", p)),
-        Some(Err(DiffFailed::Git(e))) => {
-            div().child(ui::text(e.clone(), Role::Fact, p).text_color(rgb(p.error)))
-        }
+        Some(Err(DiffFailed::Git(e))) => div().flex().flex_row().w_full().min_w_0().child(
+            ui::role(div(), Role::Fact, p)
+                .w_full()
+                .truncate()
+                .text_color(rgb(p.error))
+                .child(e.clone()),
+        ),
         Some(Ok(d)) if d.files.is_empty() => div().child(ui::quiet("no changes", p)),
         Some(Ok(d)) => {
             let n = d.files.len();
@@ -867,7 +875,7 @@ fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
             ));
             if let Some((used, total)) = a.context_tokens {
                 out = out.child(ui::text(
-                    format!("{} / {}", tokens(used), tokens(total)),
+                    format!("{} / {}", ui::count(used), ui::count(total)),
                     Role::Fact,
                     p,
                 ));
@@ -883,19 +891,6 @@ fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
         }
     };
     ("Context".into(), None, body)
-}
-
-/// A token count the way the title bar reads them: 620k, 1M.
-fn tokens(n: u64) -> String {
-    if n >= 1_000_000 && n % 1_000_000 == 0 {
-        format!("{}M", n / 1_000_000)
-    } else if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{}k", n / 1_000)
-    } else {
-        n.to_string()
-    }
 }
 
 fn outputs_card(

@@ -10,10 +10,9 @@
 //! (the orienter is now the one implementation). The
 //! review-capability, dispatch-hold, and containment preflights are NOT
 //! ported: when a node resolves they stay unset-stamped, so the helper's own
-//! `fno do target check-*` gate calls (the one Python implementation) refuse
-//! fail-closed in the same order; a free-text run resolves no node, every
-//! one of those gates is a no-op for it, and `FNO_TARGET_INIT_GATED=1` says
-//! so. The orientation report is ported here (the
+//! `fno do target check-*` gate calls run in the same order. A hold prints
+//! and proceeds. A free-text run resolves no node, every one of those gates
+//! is a no-op for it, and `FNO_TARGET_INIT_GATED=1` says so. The orientation report is ported here (the
 //! `_print_orientation_report` post-step) because the golden scenarios print
 //! it after a stub helper succeeded, where no bash hook could carry it.
 
@@ -249,14 +248,8 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     let script_path = resolve_init_script();
     if !script_path.is_file() {
         return Err(refuse(format!(
-            "fno do target init: needs the footnote plugin (skills + hooks), which \
-             a bare `pip install fno` does not ship - the bundled CLI has no \
-             pipeline to bootstrap.\n\
-             Install the plugin and run from its checkout:\n\
-             \x20 clone the footnote repo, then run `claude --plugin-dir \
-             /path/to/footnote`\n\
-             Or set CLAUDE_PLUGIN_ROOT / FNO_REPO_ROOT to an existing plugin \
-             checkout. (resolved, not on disk: {})",
+            "fno do target init: needs the footnote plugin (skills + hooks): \
+             {NO_PLUGIN_FILES} (resolved, not on disk: {})",
             script_path.display(),
         )));
     }
@@ -291,9 +284,10 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     // dispatch-hold, and containment gates stay PYTHON-owned: when a node
     // resolves, FNO_TARGET_INIT_GATED stays unset so the helper's own gate
     // calls (`fno do target check-review-gate`, `check-dispatch-hold`,
-    // `check-contained`) refuse fail-closed in the same order; a free-text
-    // run resolves no node, every one of those gates is a no-op for it, and
-    // the stamp says so - byte-matching the Python env contract.
+    // `check-contained`) run in the same order. A hold only prints there: it
+    // binds the merge gate. A free-text run resolves no node, every one of
+    // those gates is a no-op for it, and the stamp says so - byte-matching
+    // the Python env contract.
     let dispatch_node = resolve_dispatch_node(
         args.input.as_deref(),
         args.plan_path.as_deref(),
@@ -307,7 +301,7 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     if let Some(node) = &dispatch_node {
         if let Some(msg) = crate::backlog::audience::scoping_refusal(node, "target start") {
             return Err(refuse(&format!(
-                "fno do target init: {msg} Nothing was claimed."
+                "fno do target init: Nothing was claimed. {msg}"
             )));
         }
     }
@@ -456,6 +450,11 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     Ok(code)
 }
 
+/// What a machine with no plugin tree can do about it.
+pub(crate) const NO_PLUGIN_FILES: &str = "the plugin files are not on this machine. \
+     Start one Claude Code or Codex session, or run `fno config setup auto-wire` \
+     with network access. A plugin checkout named by CLAUDE_PLUGIN_ROOT also works.";
+
 /// The env-hint order `resolve_plugin_script` documents: CLAUDE_PLUGIN_ROOT,
 /// FNO_REPO_ROOT, the persisted plugin-root pointer, then the running repo.
 /// Both hints are authoritative: when set, the script is expected there and
@@ -509,9 +508,8 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
     let hint = |key: &str| -> Option<String> { std::env::var(key).ok().filter(|v| !v.is_empty()) };
     let plugin_hint = hint("CLAUDE_PLUGIN_ROOT").or_else(|| hint("CODEX_PLUGIN_ROOT"));
     let toplevel = || -> Option<String> {
-        let out = std::process::Command::new("git")
+        let out = fno_proto::git::git_in(cwd)
             .args(["rev-parse", "--show-toplevel"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
@@ -529,13 +527,13 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(rel))
 }
 
-fn resolve_init_script() -> PathBuf {
+pub(crate) fn resolve_init_script() -> PathBuf {
     let toplevel = || -> Option<String> {
-        let out = std::process::Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-            .output_bounded(LOCAL_SECS)
-            .ok()?;
+        let out =
+            fno_proto::git::git_in(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+                .args(["rev-parse", "--show-toplevel"])
+                .output_bounded(LOCAL_SECS)
+                .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -691,9 +689,8 @@ fn substrate_marks_unattended() -> bool {
 /// git cannot answer, which degrades the path normalization to its logical
 /// fallback instead of failing the run.
 pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -712,7 +709,10 @@ pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
 /// non-fatal, exactly like the Python twin it replaces.
 fn print_orientation_report(cwd: &Path) {
     let root = repo_root_of(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    println!("{}", crate::target_orient::report(&root));
+    println!(
+        "{}",
+        crate::target_orient::report(&root, crate::target_orient::Entry::Own)
+    );
 }
 
 /// The started-row journal: one ledger row per successful init, so a
@@ -1077,9 +1077,8 @@ fn plan_entry_point(resolved: &Path) -> Option<PathBuf> {
 
 /// The repo root of `cwd` (git), or None.
 fn repo_root_of(cwd: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -1125,9 +1124,7 @@ fn bind_node_plan_path(node: &serde_json::Value, plan_path: &str) {
         }
         return;
     }
-    let Ok(self_exe) = std::env::current_exe() else {
-        return;
-    };
+    let self_exe = crate::agent_binary::resolve();
     let result = Command::new(self_exe)
         .args([
             "backlog",

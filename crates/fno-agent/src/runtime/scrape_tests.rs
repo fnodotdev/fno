@@ -307,19 +307,61 @@ fn decide_no_match_holds_engine_never_guesses() {
     );
 }
 
-// -- sweep end-to-end over a stubbed mux CLI ---------------------------
+// -- sweep end-to-end over a stand-in mux server ------------------------
 
-/// Full sweep pass against a stub FNO_BIN: first sweep writes the verdict,
-/// an unchanged screen holds (no churn), a changed screen rewrites, and a
-/// vanished pane clears. Takes the crate-wide env lock (FNO_BIN mutation).
+/// A stand-in mux server on `sock`: each connection carries one control
+/// command, and `PaneLs` / `PaneRead` answer from files the test rewrites
+/// between sweeps. The thread ends when `stop` is set and one more
+/// connection wakes the accept.
+pub(crate) fn serve_fake_mux(
+    sock: &std::path::Path,
+    ls: std::path::PathBuf,
+    read: std::path::PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    use fno_proto::{ClientMsg, ControlCommand, ServerMsg};
+    let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let mut stream = stream.unwrap();
+            let Ok(ClientMsg::Control { command, .. }) =
+                fno_proto::read_msg_sync::<_, ClientMsg>(&mut stream)
+            else {
+                continue;
+            };
+            let reply = match command {
+                ControlCommand::PaneLs => ServerMsg::PaneList {
+                    panes: serde_json::from_slice(&std::fs::read(&ls).unwrap()).unwrap(),
+                },
+                ControlCommand::PaneRead { pane, .. } => ServerMsg::PaneText {
+                    pane_id: pane,
+                    text: std::fs::read_to_string(&read).unwrap(),
+                    block: None,
+                    pane_name: None,
+                    registry_fno_id: None,
+                },
+                _ => continue,
+            };
+            fno_proto::write_msg_sync(&mut stream, &reply).unwrap();
+        }
+    })
+}
+
+/// Full sweep pass against a live stand-in mux server: first sweep writes
+/// the verdict, an unchanged screen holds (no churn), a changed screen
+/// rewrites, and a vanished pane clears. No sweep starts an `fno` child:
+/// `FNO_BIN` names a stub that leaves a mark when run. Takes the crate-wide
+/// env lock (FNO_BIN and FNO_MUX_DIR mutation).
 #[test]
-fn scrape_sweep_writes_updates_and_clears_via_stub_mux() {
+fn scrape_sweep_reads_the_mux_in_process_and_starts_no_fno_child() {
     let _guard = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let dir = std::env::temp_dir().join(format!("fno-scrape-sweep-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let home = AgentsHome::at(dir.join("agents"));
     home.ensure_root().unwrap();
 
@@ -332,26 +374,27 @@ fn scrape_sweep_writes_updates_and_clears_via_stub_mux() {
     });
     state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
 
-    // Stub mux CLI: `pane ls` and `pane read` answer from files the test
-    // rewrites between sweeps.
     let ls_path = dir.join("ls.json");
-    let read_path = dir.join("read.json");
+    let read_path = dir.join("read.txt");
+    let launched = dir.join("launched");
     let stub = crate::write_exec_stub(
-        &dir,
+        dir,
         "fno-stub.sh",
-        &format!(
-            "#!/bin/sh\ncase \"$3\" in\nls) cat {} ;;\nread) cat {} ;;\nesac\n",
-            ls_path.display(),
-            read_path.display()
-        ),
+        &format!("#!/bin/sh\necho \"$@\" >> {}\n", launched.display()),
     );
-    std::env::set_var("FNO_BIN", &stub);
+    let mux_dir = dir.join("mux");
+    std::fs::create_dir_all(&mux_dir).unwrap();
+    let _bin = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+    let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", mux_dir.to_str().unwrap());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sock = mux_dir.join("main.sock");
+    let server = serve_fake_mux(&sock, ls_path.clone(), read_path.clone(), stop.clone());
 
     let live_pane =
         r#"[{"pane_id":7,"squad_id":1,"tab_id":1,"cwd":"/w","child_pid":42,"title":null}]"#;
     // codex.toml idle rule: a lone composer prompt on the last line.
     std::fs::write(&ls_path, live_pane).unwrap();
-    std::fs::write(&read_path, r#"{"pane_id":7,"text":"some scrollback\n› "}"#).unwrap();
+    std::fs::write(&read_path, "some scrollback\n› ").unwrap();
     let emitter = EventEmitter::new(home.events_jsonl(), "test");
 
     scrape_sweep(&home, &emitter, false);
@@ -366,11 +409,7 @@ fn scrape_sweep_writes_updates_and_clears_via_stub_mux() {
     assert_eq!(reg.entries[0].screen_state.as_ref().unwrap().seq, 1);
 
     // Screen flips to working (codex busy line): rewrite.
-    std::fs::write(
-        &read_path,
-        r#"{"pane_id":7,"text":"Working (3s • esc to interrupt)"}"#,
-    )
-    .unwrap();
+    std::fs::write(&read_path, "Working (3s • esc to interrupt)").unwrap();
     scrape_sweep(&home, &emitter, false);
     let reg = state::load_registry(&home.registry_json()).unwrap();
     let v = reg.entries[0].screen_state.clone().expect("verdict kept");
@@ -384,8 +423,16 @@ fn scrape_sweep_writes_updates_and_clears_via_stub_mux() {
     let reg = state::load_registry(&home.registry_json()).unwrap();
     assert_eq!(reg.entries[0].screen_state, None);
 
-    std::env::remove_var("FNO_BIN");
-    let _ = std::fs::remove_dir_all(&dir);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Only wakes the accept loop; a failed connect leaves the join to hang,
+    // which the test runner's timeout reports.
+    let _ = std::os::unix::net::UnixStream::connect(&sock);
+    server.join().unwrap();
+    assert!(
+        !launched.exists(),
+        "the sweep started an fno child: {:?}",
+        std::fs::read_to_string(&launched)
+    );
 }
 
 #[test]

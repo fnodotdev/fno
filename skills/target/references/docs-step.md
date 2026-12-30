@@ -36,6 +36,10 @@ Write the user doc for the change this session just built (D2707).
 
 Limits: a fork exists only on claude. Other harnesses launch a plain subagent instead. Hand it a written change summary (what shipped, user-visible behavior, exact commands, what a user sees or types now). The subagent works the same steps from that summary. If the fork fails mid-step, fall back to the summary route or finish the doc inline with the two skills loaded.
 
+## Stills come from the demo rig
+
+A still in a docs page is never a shot of the live fleet. A mintignored page still publishes its images at release, so a real host or question title in one reaches the public site. Shoot every still with `scripts/ops/mux-demo-snapshot.sh`: it seeds invented hosts, nodes and questions in a throwaway root. Before the fno-web PR opens, run `bash scripts/ci/check-image-leaks.sh --hosts ~/.fno/leak-hosts.txt <image...>`. That file holds one real host name per line. When it is missing, stop: do not open the docs PR without the check. A listed host in the OCR fails the check.
+
 ## Reader test stays fresh
 
 The reader test never runs inside the fork. A fork carries the whole change context and reads the page like the author. The probes are fresh subagents. They get the page text only, inline or from a neutral path outside both repos. The fork launches the probes. Fix what they report, then rerun. STUCK, guesses, NOT IN PAGE, or a confident wrong answer is a page defect.

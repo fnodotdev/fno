@@ -217,10 +217,10 @@ struct Stage<'a> {
 fn stage_of(argv: &[String]) -> &'static str {
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["fno", "agent" | "agents", "stop", ..] => "stop",
+        ["fno", "agent", "session", "stop", ..] => "stop",
         ["fno", "mux", "pane", "kill", ..] => "kill",
-        ["fno", "agent" | "agents", "claim", "release", ..] => "release",
-        ["fno", "agent" | "agents", "spawn", ..] => "spawn",
+        ["fno", "agent", "claim", "release", ..] => "release",
+        ["fno", "agent", "spawn", ..] => "spawn",
         ["fno-agent", "claim", "lane-release", ..] => "lane",
         _ => panic!("unexpected command: {words:?}"),
     }

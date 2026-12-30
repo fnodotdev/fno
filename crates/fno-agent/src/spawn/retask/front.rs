@@ -7,7 +7,7 @@
 //! # Surface
 //!
 //! `fno-agent rename retask <worker> --node <id> [--model M] [--effort E]
-//! [--registry PATH] [--json]` — the Python `fno agent retask` shim execs
+//! [--registry PATH] [--json]` — the Python `fno agent registry retask` shim execs
 //! this form. `fno-agent rename` with no argv was the old payload door; it
 //! is gone with its only producer.
 //!
@@ -264,7 +264,7 @@ fn node_command(row: &Value) -> Result<String, String> {
         fold["dispatch_command"] = row[crate::backlog::model::LEGACY_DISPATCH_COMMAND_KEY].clone();
         fold
     };
-    let (command, _note) = crate::backlog_ready::effective_command(&row)?;
+    let (command, _note) = crate::backlog_ready::effective_command_for_row(&row)?;
     // The table answers the canonical slash spelling; the probe composes
     // the bare word, the way Python lstripped it.
     Ok(command
@@ -445,7 +445,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         }
     }
     if worker.is_empty() {
-        return Err("usage: fno-agent rename retask <worker> --node <id> [--model M] [--effort E] [--registry PATH]".to_string());
+        return Err("usage: fno agent registry retask <worker> --node <id> [--model M] [--effort E] [--registry PATH]".to_string());
     }
     if node.is_empty() {
         return Err("retask needs --node".to_string());

@@ -12,16 +12,25 @@
 //! `current_hash` ("<declaration>/<content>", split server-side on write),
 //! and `config/batchWrite` - the same RPC the codex TUI uses to trust a
 //! hook - persists it with `reload_user_config: true`, so the daemon stays
-//! the one writer of its own config. Only rows whose `plugin_id` starts
-//! `fno@` are written; a user who disabled a fno hook keeps it disabled.
+//! the one writer of its own config. Only `fno@fno` rows are written, and only
+//! while the bundle they load from still hashes to the bytes the last converge
+//! staged. A user who disabled a fno hook keeps it disabled.
+//!
+//! codex fingerprints the whole bundle directory at every hook run, so any
+//! write into it after the refresh revokes the trust again.
 
+use crate::codex_converge::PLUGIN_ID;
 use futures_util::SinkExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use tokio_tungstenite::tungstenite::Message;
 
-/// Plugin rows this module may rewrite.
+/// How long a spawn waits for the answer. A listing takes 2.3-2.6s.
+const SPAWN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Plugin rows this module reports on.
 pub const FNO_PLUGIN_PREFIX: &str = "fno@";
 
 /// Per-round-trip wall clock bound. The listing walk fingerprints the whole
@@ -72,6 +81,30 @@ impl HookTrustReport {
 }
 
 impl HookTrustReport {
+    /// The line a refresh prints when Codex will still refuse fno's hooks, or
+    /// None when every one is trusted. A listing with no fno hook at all is a
+    /// failure: the plugin was just installed, so Codex is not reading it.
+    pub fn failure(&self) -> Option<String> {
+        let seen = self.checked + self.disabled;
+        let cause = match (self.status, seen) {
+            ("ok", 1..) => return None,
+            ("ok", _) => "Codex lists no fno hooks".to_string(),
+            ("untrusted", _) => format!(
+                "Codex refuses {} of {} fno hooks",
+                self.not_trusted, self.checked
+            ),
+            (status, _) => format!("the trust refresh did not run ({status})"),
+        };
+        let reason = self
+            .reason
+            .as_deref()
+            .map(|r| format!(": {r}"))
+            .unwrap_or_default();
+        Some(format!(
+            "codex hook trust FAILED: {cause}{reason}; until it passes Codex runs no fno guard or stop hook. Retry with `fno doctor --codex-hooks --fix`"
+        ))
+    }
+
     /// Count the verdict over codex's rows. `checked` covers enabled hooks
     /// only; a user-disabled fno hook is counted in `disabled` and written
     /// never.
@@ -109,30 +142,96 @@ impl HookTrustReport {
 }
 
 /// The row fno needs from codex's `hooks/list`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FnoHook {
+    plugin_id: String,
     key: String,
     current_hash: String,
+    #[serde(default = "unknown_status")]
     trust_status: String,
+    #[serde(default = "enabled_by_default")]
     enabled: bool,
+    /// `<bundle>/hooks/codex-hooks.json`.
+    #[serde(default)]
+    source_path: PathBuf,
 }
 
-/// Ask codex which fno plugin hooks it refuses. Read-only.
-pub fn check(home: &Path) -> HookTrustReport {
-    run(home, /*write*/ false)
+fn unknown_status() -> String {
+    "unknown".to_string()
 }
 
-/// Refresh every untrusted enabled fno plugin hook, then re-read the verdict.
+fn enabled_by_default() -> bool {
+    true
+}
+
+impl FnoHook {
+    fn refused(&self) -> bool {
+        self.enabled && self.trust_status != "trusted"
+    }
+}
+
+/// Ask codex which fno plugin hooks it refuses. Read-only, and it never starts
+/// Codex: with no app-server up it answers `error`. A start makes Codex sync
+/// its git marketplaces, so a status read such as `fno doctor` must not do it.
+pub(crate) fn check_running(home: &Path) -> HookTrustReport {
+    ask(home, /*write*/ false)
+}
+
+/// The refusal for a Codex spawn that runs without the hook-trust bypass while
+/// the installed fno plugin has hooks Codex would refuse, naming the fix. Only
+/// that positive answer refuses: a bypassed launch, a machine with no fno
+/// plugin, or a Codex that cannot answer, spawns.
+pub fn spawn_refusal(harness_args: &[String]) -> Option<String> {
+    if bypasses_hook_trust(&crate::codex_ask::hook_trust_flag(), harness_args) {
+        return None;
+    }
+    let home = crate::codex_converge::codex_home();
+    if !crate::codex_converge::fno_cache_present(&home) {
+        return None;
+    }
+    // A hung daemon must not hold the spawn: no answer in time means spawn.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone once the wait ran out, so the send may fail.
+        drop(tx.send(run(&home, /*write*/ false)));
+    });
+    refusal_of(&rx.recv_timeout(SPAWN_WAIT).ok()?)
+}
+
+/// Every fno Codex lane passes `flag` unless this codex is too old for it, and
+/// a `bypass_hook_trust=false` config from the caller turns it off.
+fn bypasses_hook_trust(flag: &[String], harness_args: &[String]) -> bool {
+    !flag.is_empty()
+        && !harness_args
+            .iter()
+            .any(|arg| arg.replace(' ', "").ends_with("bypass_hook_trust=false"))
+}
+
+fn refusal_of(report: &HookTrustReport) -> Option<String> {
+    (report.status == "untrusted").then(|| {
+        format!(
+            "Codex refuses {} of {} fno hooks in the installed plugin copy, and this launch runs without the hook-trust bypass (codex under 0.148.0 or of unknown version, or bypass_hook_trust=false), so the worker would run with no fno guard or stop hook. The approval is yours to give: run `fno doctor --codex-hooks --fix`. If it still refuses, `fno config plugin install codex --release` restores the pinned copy and approves it. Then spawn again.",
+            report.not_trusted, report.checked
+        )
+    })
+}
+
+/// Refresh every untrusted enabled hook of the bundle fno staged, then re-read
+/// the verdict.
 pub fn trust(home: &Path) -> HookTrustReport {
     run(home, /*write*/ true)
 }
 
 fn run(home: &Path, write: bool) -> HookTrustReport {
-    let socket = crate::codex_inject::codex_app_server_socket_path();
     if let Err(error) = crate::codex_inject::ensure_codex_daemon() {
         return HookTrustReport::skipped("unreachable", error);
     }
-    let socket_for_thread = socket.clone();
+    ask(home, write)
+}
+
+fn ask(home: &Path, write: bool) -> HookTrustReport {
+    let socket = crate::codex_inject::codex_app_server_socket_path();
     let home = home.to_path_buf();
     let outcome = std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -142,7 +241,7 @@ fn run(home: &Path, write: bool) -> HookTrustReport {
             Ok(runtime) => runtime,
             Err(error) => return Err(format!("trust runtime: {error}")),
         };
-        runtime.block_on(trust_flow(&socket_for_thread, &home, write))
+        runtime.block_on(trust_flow(&socket, &home, write))
     })
     .join()
     .unwrap_or_else(|_| Err("trust thread panicked".to_string()));
@@ -155,8 +254,14 @@ async fn trust_flow(socket: &Path, home: &Path, write: bool) -> Result<HookTrust
         .map_err(|e| format!("daemon connect: {e}"))?;
     let hooks = request_hooks_list(&mut sink, &mut stream, home).await?;
     let fno = fno_rows(&hooks);
-    let report = HookTrustReport::counts(&fno);
+    let mut report = HookTrustReport::counts(&fno);
     if !write || report.not_trusted == 0 {
+        return Ok(report);
+    }
+    // After the listing, never before it: codex hashed the bundle while it
+    // answered, so bytes that move later miss the hash written here.
+    if let Some(reason) = unstaged(home, &fno) {
+        report.reason = Some(reason);
         return Ok(report);
     }
     write_hook_trust(&mut sink, &mut stream, &fno).await?;
@@ -164,9 +269,35 @@ async fn trust_flow(socket: &Path, home: &Path, write: bool) -> Result<HookTrust
     let fno = fno_rows(&hooks);
     let mut report = HookTrustReport::counts(&fno);
     if report.not_trusted > 0 {
-        report.reason = Some("wrote trust rows; some hooks still untrusted".to_string());
+        let plugins: BTreeSet<&str> = fno
+            .iter()
+            .filter(|hook| hook.refused())
+            .map(|hook| hook.plugin_id.as_str())
+            .collect();
+        report.reason = Some(format!(
+            "still refused after the write: {}",
+            plugins.into_iter().collect::<Vec<_>>().join(", ")
+        ));
     }
     Ok(report)
+}
+
+/// Why a refused `fno@fno` hook may not be trusted, or None when every one
+/// loads from the bundle fno staged.
+fn unstaged(home: &Path, fno: &[FnoHook]) -> Option<String> {
+    let roots: BTreeSet<&Path> = fno
+        .iter()
+        .filter(|hook| hook.refused() && hook.plugin_id == PLUGIN_ID)
+        .map(|hook| {
+            hook.source_path
+                .parent()
+                .and_then(Path::parent)
+                .unwrap_or(Path::new(""))
+        })
+        .collect();
+    roots
+        .into_iter()
+        .find_map(|root| crate::codex_converge::unstaged_reason(home, root))
 }
 
 /// One `hooks/list` round trip. Failures name the failure, never the guess.
@@ -218,22 +349,8 @@ async fn request_hooks_list(
 fn fno_rows(hooks: &[Value]) -> Vec<FnoHook> {
     hooks
         .iter()
-        .filter_map(|hook| {
-            let plugin_id = hook.get("pluginId")?.as_str()?;
-            if !plugin_id.starts_with(FNO_PLUGIN_PREFIX) {
-                return None;
-            }
-            Some(FnoHook {
-                key: hook.get("key")?.as_str()?.to_string(),
-                current_hash: hook.get("currentHash")?.as_str()?.to_string(),
-                trust_status: hook
-                    .get("trustStatus")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string(),
-                enabled: hook.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-            })
-        })
+        .filter_map(|hook| FnoHook::deserialize(hook).ok())
+        .filter(|hook| hook.plugin_id.starts_with(FNO_PLUGIN_PREFIX))
         .collect()
 }
 
@@ -249,7 +366,7 @@ async fn write_hook_trust(
     let mut state: serde_json::Map<String, Value> = serde_json::Map::new();
     for hook in fno
         .iter()
-        .filter(|h| h.enabled && h.trust_status != "trusted")
+        .filter(|h| h.refused() && h.plugin_id == PLUGIN_ID)
     {
         state.insert(hook.key.clone(), json!({"trusted_hash": hook.current_hash}));
     }
@@ -295,24 +412,29 @@ async fn write_hook_trust(
 // ---------------------------------------------------------------------------
 
 /// `fno-agent plugin-install codex --trust-hooks [--check] [--json]`.
-/// Always exits 0: the status string carries the verdict, and a failure here
-/// must never fail an install (the caller prints the remedy itself).
+/// `--check` exits 0 and the status string carries the verdict. A refresh that
+/// leaves a hook refused exits 1.
 pub fn run_cli(check_only: bool, json_out: bool) -> i32 {
     let home = crate::codex_converge::codex_home();
     let report = if check_only {
-        check(&home)
+        check_running(&home)
     } else {
         trust(&home)
     };
+    let failure = report.failure().filter(|_| !check_only);
     if json_out {
         println!("{}", serde_json::to_string(&report).unwrap_or_default());
-    } else {
+    } else if failure.is_none() {
         print_human(&report);
+    }
+    if let Some(line) = failure {
+        eprintln!("{line}");
+        return 1;
     }
     0
 }
 
-pub(crate) fn print_human(report: &HookTrustReport) {
+fn print_human(report: &HookTrustReport) {
     match report.status {
         "ok" => println!(
             "codex hook trust: ok ({} fno hooks trusted)",

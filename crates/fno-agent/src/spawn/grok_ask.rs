@@ -170,8 +170,12 @@ pub fn dispatch_grok_once(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::claims::stamp_command_env(&mut command, Some(name), "grok", Some(&session_id));
+    crate::spawn::git_identity::stamp(&mut command);
     // The one-shot identity every consumer keys on.
     command.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The watch opt-in is this spawn's alone, so the child never passes it on
+    // to a spawn of its own.
+    command.env_remove(crate::claude_ask::SHOW_ROW_ENV);
     unsafe {
         command.pre_exec(|| {
             libc::setpgid(0, 0);
@@ -187,6 +191,20 @@ pub fn dispatch_grok_once(
     };
 
     let pid = child.id();
+    // Stamp the row before the wait, so the fleet counts the run at once.
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
+    crate::runtime::headless_row::stamp_spawn(
+        home,
+        name,
+        "grok",
+        &cwd.to_string_lossy(),
+        pid,
+        watch_row,
+        None,
+    );
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
     let mut stdout = Vec::new();
     let mut stdout_pipe = child.stdout.take().expect("stdout piped");
@@ -204,6 +222,8 @@ pub fn dispatch_grok_once(
     watchdog.join();
     let stderr = stderr_capture.join().unwrap_or_default();
     let was_timed_out = watchdog.timed_out() || sigkill_escalated;
+    // The child is reaped, so the exit is observed: the row ends here.
+    crate::runtime::headless_row::stamp_exit(home, name, Some(status));
 
     if crate::subprocess_ask::ask_interrupted() {
         return AskOutcome::error("interrupted", 130);

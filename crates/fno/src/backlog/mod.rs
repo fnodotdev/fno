@@ -25,9 +25,13 @@ pub mod pr_diff;
 #[cfg(feature = "app")]
 pub(crate) mod refusal_surface_core;
 #[cfg(feature = "app")]
+pub mod review_prior_findings;
+#[cfg(feature = "app")]
 pub mod review_prior_head;
 #[cfg(feature = "app")]
 pub mod review_read;
+#[cfg(feature = "app")]
+mod review_resolve;
 #[cfg(feature = "app")]
 pub mod search_query;
 pub mod store_client;

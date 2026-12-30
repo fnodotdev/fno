@@ -230,9 +230,20 @@ fn open(payload: &Value) -> Result<Value, String> {
         .unwrap_or_else(|| crate::daemon::now_rfc3339_like());
     let store = Store::new(&payload_graph(payload));
     let found = api::session_open_parked(
-        &store, node, phase, harness, session_id, effort, grant, &started,
+        &store,
+        node,
+        phase,
+        harness,
+        session_id,
+        effort,
+        grant.clone(),
+        &started,
     )
     .map_err(|e| e.0)?;
+    // The park came from the registry, which no worker is granted.
+    if let Some(grant) = grant.filter(|_| found) {
+        crate::trust_store::record_grant(node, harness, session_id, &grant);
+    }
     // Clear only after the graph write answered: a node the graph does not
     // carry can never open, so the payload clears there too (found=false).
     let cleared = clear_park(&registry, &name)

@@ -553,3 +553,23 @@ fn a_pane_send_charges_the_control_budget_and_refuses_the_overrun() {
     let ordinary = send("an ordinary note, sent twice.\n");
     assert_eq!(ordinary.exit, 0, "{}", ordinary.stderr);
 }
+
+/// A portal pane shows a paneless thread: the registry row carries no mux
+/// binding, so the pane's receipt is what names it.
+#[test]
+fn a_portal_pane_sends_to_the_thread_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_registry(root, "claude");
+    let path = root.join("agents-home").join("registry.json");
+    let mut registry: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    *registry.pointer_mut("/agents/0/mux").unwrap() = Value::Null;
+    fs::write(&path, registry.to_string()).unwrap();
+    let fno_bin = stub_fno_bin(root, &Receipt::Plain);
+
+    let leg = run_client(root, BASE_ARGS, b"ship it\n", Some(&fno_bin));
+
+    assert_eq!(leg.exit, 0, "{}", leg.stderr);
+    assert!(leg.stdout.contains("· fmail-"), "{}", leg.stdout);
+    assert!(leg.stdout.contains("ship it"), "{}", leg.stdout);
+}

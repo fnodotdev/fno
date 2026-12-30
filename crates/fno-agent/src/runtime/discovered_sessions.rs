@@ -1,7 +1,7 @@
 //! The discovered-live-sessions lane: host-local sessions the fno registry does
 //! not own, unioned from every harness store and classified by the one truth
 //! reader. Robustness is the contract: a malformed, mid-write or vanished file
-//! is skipped, and any failure leaves `fno agent list` an empty lane.
+//! is skipped, and any failure leaves `fno agent session list` an empty lane.
 
 pub mod aliases;
 pub mod sources;
@@ -34,36 +34,45 @@ pub struct Candidate {
     pub registry_row: Option<RegistryEntry>,
 }
 
-/// The family-1 reading of one session.
+/// The family-1 reading of one session. `age_s` is the awake clock the
+/// reachability verdict reads; `last_event_at` gives the real age the status
+/// word reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TruthReading {
     pub state: String,
     pub age_s: Option<i64>,
+    pub last_event_at: Option<String>,
     pub observed_model: Value,
     pub provider_refusal: Option<String>,
 }
 
+/// The truth payload fields this lane reads, parsed once.
+#[derive(serde::Deserialize, Default)]
+struct TruthPayload {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    last_activity_age_s: Option<f64>,
+    #[serde(default)]
+    last_event_at: Option<String>,
+    #[serde(default)]
+    observed_model: Option<Value>,
+    #[serde(default)]
+    provider_refusal: Option<String>,
+}
+
 impl TruthReading {
     pub fn from_payload(payload: &Value) -> Self {
+        let parsed = <TruthPayload as serde::Deserialize>::deserialize(payload).unwrap_or_default();
         TruthReading {
-            state: payload
-                .get("state")
-                .and_then(Value::as_str)
+            state: parsed
+                .state
                 .filter(|state| !state.is_empty())
-                .unwrap_or("unknown")
-                .to_string(),
-            age_s: payload
-                .get("last_activity_age_s")
-                .and_then(Value::as_f64)
-                .map(|age| age as i64),
-            observed_model: payload
-                .get("observed_model")
-                .cloned()
-                .unwrap_or(Value::Null),
-            provider_refusal: payload
-                .get("provider_refusal")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+                .unwrap_or_else(|| "unknown".to_string()),
+            age_s: parsed.last_activity_age_s.map(|age| age as i64),
+            last_event_at: parsed.last_event_at,
+            observed_model: parsed.observed_model.unwrap_or(Value::Null),
+            provider_refusal: parsed.provider_refusal,
         }
     }
 
@@ -295,16 +304,18 @@ pub fn to_row(session: &DiscoveredSession, falsifier: Option<&'static str>) -> V
         basis: Some(basis.to_string()),
         last_activity_age_s: truth.age_s.map(|age| age as f64),
         last_activity_basis: None,
-        last_event_at: None,
+        last_event_at: truth.last_event_at.clone(),
         last_message: None,
         observed_model: truth.observed_model.clone(),
         provider_refusal: truth.provider_refusal.clone(),
         harness_title: None,
     };
-    let status = crate::daemon::list_rows::rendered_status_from_truth(Some(&probe));
+    let clock = crate::truth_probe::AgeClock::real_now();
+    let status = crate::daemon::list_rows::rendered_status_from_truth(Some(&probe), clock);
     // Never adopted by the registry, so never given a spawn-time route.
     let (progress, progress_basis) = crate::daemon::list_rows::progress_from_truth(
         Some(&probe),
+        clock,
         crate::truth_probe::BatchOutcome::Measured,
         &row.agent,
         None,
@@ -455,7 +466,9 @@ pub fn run_discovered_json(args: &[String]) -> i32 {
     while index < args.len() {
         let flag = args[index].as_str();
         let Some(value) = args.get(index + 1) else {
-            eprintln!("usage: fno agent discovered-json [--cwd PATH] [--harness NAME]");
+            eprintln!(
+                "usage: fno agent internal session discovered-json [--cwd PATH] [--harness NAME]"
+            );
             return 2;
         };
         match flag {
@@ -471,7 +484,7 @@ pub fn run_discovered_json(args: &[String]) -> i32 {
                 }
             }
             _ => {
-                eprintln!("usage: fno agent discovered-json [--cwd PATH] [--harness NAME]");
+                eprintln!("usage: fno agent internal session discovered-json [--cwd PATH] [--harness NAME]");
                 return 2;
             }
         }

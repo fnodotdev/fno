@@ -151,12 +151,12 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
             .iter()
             .any(|t| t == name || t.starts_with(&format!("{name}=")))
     };
+    // Added flags lead the argv: the spawn refuses its own flag after the prompt.
     if row.force && !has_flag("--force") && !has_flag("-F") {
-        argv.push("--force".into());
+        argv.insert(0, "--force".into());
     }
     if !row.scheduler_session.is_empty() && !has_flag("--spawned-by") {
-        argv.push("--spawned-by".into());
-        argv.push(row.scheduler_session.clone());
+        argv.splice(0..0, ["--spawned-by".into(), row.scheduler_session.clone()]);
     }
     if let Ok(seam) = std::env::var(SEAM_ENV) {
         if !seam.is_empty() {
@@ -169,7 +169,7 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
     }
     let mut full = vec![
         crate::scrape::fno_bin().to_string_lossy().into_owned(),
-        "agents".into(),
+        "agent".into(),
         "spawn".into(),
     ];
     full.extend(argv);
@@ -180,8 +180,11 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
 /// so a reboot restarts the daemon inside one interval while the store
 /// holds a pending row. The tick is sync and daemon-free, so the ensure
 /// rides this binary's own `restart --if-down` subprocess: the idempotent
-/// arm starts only a measured-down daemon and exits 0 when one serves. A
-/// pinned lane is skipped; it never forks its own daemon.
+/// arm starts only a measured-down daemon and exits 0 when one serves or
+/// another restart runs. Detached, never waited on: a restart can outlast the
+/// tick, and a kill can land halfway through a Codex server swap. A failure
+/// shows in `fno agent session status` and `fno doctor`. A pinned lane is skipped; it
+/// never forks its own daemon.
 pub(crate) fn reboot_backstop(home: &AgentsHome) {
     if std::env::var_os("FNO_SUPERVISOR_SOCKET").is_some_and(|v| !v.is_empty()) {
         return;
@@ -192,23 +195,17 @@ pub(crate) fn reboot_backstop(home: &AgentsHome) {
     if rows.is_empty() {
         return;
     }
-    if std::os::unix::net::UnixStream::connect(home.supervisor_sock()).is_ok() {
-        return;
+    // A refusal by the system says nothing about the daemon.
+    match std::os::unix::net::UnixStream::connect(home.supervisor_sock()) {
+        Err(error) if error.kind() != std::io::ErrorKind::PermissionDenied => {}
+        _ => return,
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let args = vec!["restart".to_string(), "--if-down".to_string()];
+    let exe = crate::agent_binary::resolve();
+    let mut restart = std::process::Command::new(exe);
+    restart.args(["restart", "--if-down"]);
+    crate::old_spelling::hand_over(&mut restart);
     // R9: the backstop is best-effort; the next 600s tick retries.
-    crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
-        program: exe.as_os_str(),
-        args: &args,
-        stdin: None,
-        cwd: None,
-        env: &[],
-        timeout_s: 30.0,
-    })
-    .ok();
+    crate::runtime::hook::front::detach(restart);
 }
 
 /// The arm entry: cadence 30s, one pass in flight, body off-loop.
@@ -228,7 +225,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let pending = Arc::clone(&arm.pending);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "schedule_fire", INTERVAL);
         run_pass(&home, &pending);
     });
 }
@@ -330,7 +327,7 @@ fn fire_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc>) 
     let Some((program, args)) = argv.split_first() else {
         return;
     };
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new(program),
         args,
         stdin: None,
@@ -401,7 +398,7 @@ fn poll_on_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc
         return;
     };
     let args = vec!["-c".to_string(), command.clone()];
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new("/bin/sh"),
         args: &args,
         stdin: None,

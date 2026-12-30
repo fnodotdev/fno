@@ -25,16 +25,10 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Run the carrier from a COPY, never from the real checkout.
 #
-# The carrier caches at `$SCRIPT_DIR/../.fno/.worktree-stranded-cache.json` and
-# claims its refresh window at `../.fno/.worktree-stranded-refresh-stamp`. Both
-# paths are built from the script's own location, so running the repo's copy
-# writes those two files into the repo's own `.fno`. On a developer machine that is
-# the live checkout state root. The poisoned-HOME canary caught exactly this on
-# CI, as ADDED under `<checkout>/.fno`, which is what it is for.
-#
-# Copying is the fix rather than excluding the two names from the canary: they
-# are a hand-built `<root>/.fno/<file>` write, which is the class the canary
-# exists to find, not the instrument's own exhaust.
+# A hook that writes beside itself writes the real tree when the repo's copy
+# runs, and on a developer machine that is live state. The poisoned-HOME canary
+# caught exactly that on CI. The copy keeps any such write in the sandbox, where
+# the bundle case below can name it.
 #
 # hooks/ carries the carrier and helpers/; scripts/lib/ carries the
 # with-timeout and reconcile-throttle helpers the carrier sources.
@@ -336,6 +330,31 @@ fi
 # Restore the default unrecorded shim for any later carrier checks.
 make_fno_shim '{"recorded":false,"record_reason":"lock-timeout"}'
 
+# Codex fingerprints the whole installed plugin directory and refuses every hook
+# once a byte moves, so the carrier must never write beside itself. Run it from
+# a bundle copy with no test pin, the way a real session does.
+BUNDLE_ROOT="$TMP_DIR/bundle-root"
+mkdir -p "$BUNDLE_ROOT/scripts" "$TMP_DIR/bundle-home"
+cp -R "$REPO_ROOT/hooks" "$BUNDLE_ROOT/hooks"
+cp -R "$REPO_ROOT/scripts/lib" "$BUNDLE_ROOT/scripts/lib"
+bundle_before="$(cd "$BUNDLE_ROOT" && find . | sort)"
+make_fno_shim '{"rows":[]}'
+(cd "$PROJECT" && printf '{"cwd":"%s","session_id":"bundle"}' "$PROJECT" \
+  | env -u FNO_TEST_HERMETIC -u CLAUDE_PROJECT_DIR HOME="$TMP_DIR/bundle-home" \
+    PATH="$FNO_SHIM_DIR:$PATH" bash "$BUNDLE_ROOT/hooks/worktree-peers-session-start.sh" >/dev/null 2>&1)
+BUNDLE_CACHE="$PROJECT_GIT_DIR/fno/.worktree-stranded-cache.json"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [[ -f "$BUNDLE_CACHE" ]] && break
+  sleep 0.1
+done
+bundle_after="$(cd "$BUNDLE_ROOT" && find . | sort)"
+if [[ "$bundle_before" == "$bundle_after" && -f "$BUNDLE_CACHE" ]]; then
+  pass "the stranded cache lands in the project's git dir and the plugin bundle is untouched"
+else
+  fail "plugin bundle changed: [$(diff <(printf '%s' "$bundle_before") <(printf '%s' "$bundle_after"))] cache=[$(ls "$BUNDLE_CACHE" 2>&1)]"
+fi
+make_fno_shim '{"recorded":false,"record_reason":"lock-timeout"}'
+
 # The stranded refresh shares reconcile-throttle.sh's cross-platform mtime
 # implementation. If that helper is absent, cached reporting may continue but
 # refresh must stay disabled instead of starting a costly sweep every session.
@@ -356,8 +375,9 @@ cp "$CARRIER" "$MISSING_THROTTLE_ROOT/hooks/worktree-peers-session-start.sh"
 # carrier then resolves its dir through the fallback below rather than the
 # stub, and this case quietly measures the wrong branch while still reporting
 # a pass on the unpinned lane.
-if ! cp "$REPO_ROOT/scripts/lib/paths.sh" "$MISSING_THROTTLE_ROOT/scripts/lib/paths.sh"; then
-  fail "missing throttle setup: could not stage paths.sh, so this case would measure the fallback branch instead of the pinned one"
+if ! cp "$REPO_ROOT/scripts/lib/paths.sh" "$REPO_ROOT/scripts/lib/git-common-dir.sh" \
+    "$MISSING_THROTTLE_ROOT/scripts/lib/"; then
+  fail "missing throttle setup: could not stage the path libs, so this case would measure the fallback branch instead of the pinned one"
 fi
 cat > "$MISSING_THROTTLE_ROOT/hooks/helpers/worktree-live-peers.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -365,13 +385,13 @@ exit 0
 EOF
 chmod +x "$MISSING_THROTTLE_ROOT/hooks/helpers/worktree-live-peers.sh"
 # Seed the cache at the spelling this run's branch reads: the hermetic lane
-# keeps the flat root layout, the ambient lane moved it under state/.
+# keeps the flat root layout, the ambient lane reads the project's git dir.
 if [[ "${FNO_TEST_HERMETIC:-}" == "1" ]]; then
   mkdir -p "$MISSING_THROTTLE_ROOT/.fno"
   MISSING_THROTTLE_CACHE="$MISSING_THROTTLE_ROOT/.fno/.worktree-stranded-cache.json"
 else
-  mkdir -p "$MISSING_THROTTLE_ROOT/.fno/state"
-  MISSING_THROTTLE_CACHE="$MISSING_THROTTLE_ROOT/.fno/state/.worktree-stranded-cache.json"
+  mkdir -p "$PROJECT_GIT_DIR/fno"
+  MISSING_THROTTLE_CACHE="$PROJECT_GIT_DIR/fno/.worktree-stranded-cache.json"
 fi
 cat > "$MISSING_THROTTLE_CACHE" <<'EOF'
 {"rows":[{"class":"UNKNOWN","node":"x-test","path":"/tmp/test-worktree"}]}
@@ -384,7 +404,7 @@ EOF
 chmod +x "$MISSING_THROTTLE_BIN/fno"
 missing_throttle_out="$(
   FNO_STRANDED_LOG="$MISSING_THROTTLE_LOG" PATH="$MISSING_THROTTLE_BIN:$PATH" \
-  HOME="$MISSING_THROTTLE_ROOT" \
+  HOME="$MISSING_THROTTLE_ROOT" CLAUDE_PROJECT_DIR="$PROJECT" \
     bash "$MISSING_THROTTLE_ROOT/hooks/worktree-peers-session-start.sh" 2>/dev/null
 )"
 for _ in 1 2 3 4 5 6 7 8 9 10; do

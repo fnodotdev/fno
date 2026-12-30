@@ -70,7 +70,7 @@ impl RemovalAuditContext {
         let name = &entry.name;
         Some(format!(
             "rm {name} held: {why}; the {} removal waits until the user unpins it \
-             (fno agent reap --unkeep {name})",
+             (fno agent registry reap --unkeep {name})",
             self.reason
         ))
     }

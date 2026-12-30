@@ -65,6 +65,10 @@ pub(crate) struct DoctorReport {
     pub(crate) components: Option<Vec<ComponentRow>>,
     #[serde(default)]
     pub(crate) daemon_drift: Option<Value>,
+    #[serde(default)]
+    pub(crate) index_lock: Option<String>,
+    #[serde(default)]
+    pub(crate) unfinished_restart: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -110,11 +114,38 @@ pub(crate) struct DoctorReport {
     #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) plugin_hooks: Option<PluginHooks>,
     #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) worktree_remove_hook: Option<WorktreeRemoveHook>,
+    #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) codex_app_server: Option<CodexAppServer>,
     #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) pr_watch: Option<PrWatch>,
     #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) control_plane_arms: Option<CpaSection>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) background_band: Option<BandSection>,
+}
+
+/// Fleet processes in the macOS background band.
+#[derive(Deserialize, Default)]
+pub(crate) struct BandSection {
+    #[serde(default, deserialize_with = "opt_vec_lenient")]
+    pub(crate) rows: Option<Vec<BandRow>>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) unreadable: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct BandRow {
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) pid: Option<u64>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) command: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) kind: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) cause: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) remedy: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -167,6 +198,20 @@ pub(crate) struct PrWatch {
     pub(crate) fix: Option<String>,
 }
 
+/// The wired WorktreeRemove hook finding. `status` is `stale_copy` only
+/// when the row prints.
+#[derive(Deserialize, Default)]
+pub(crate) struct WorktreeRemoveHook {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) status: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) wired_script: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) settings_path: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) installed_script: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 pub(crate) struct CpaSection {
     #[serde(default, deserialize_with = "opt_string")]
@@ -185,6 +230,8 @@ pub(crate) struct ArmRow {
     pub(crate) producer_evidence: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) arm: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) cause: Option<String>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) age_s: Option<i64>,
     #[serde(default, deserialize_with = "opt_i64")]
@@ -199,12 +246,10 @@ pub(crate) struct FdLimit {
     pub(crate) verdict: Option<String>,
     #[serde(default)]
     pub(crate) soft: Option<Value>,
+    #[serde(default)]
+    pub(crate) hard: Option<Value>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) threshold: Option<i64>,
-    #[serde(default, deserialize_with = "opt_value_present")]
-    pub(crate) launchd_soft: Option<Value>,
-    #[serde(default, deserialize_with = "opt_i64")]
-    pub(crate) kern_maxfiles: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -245,6 +290,8 @@ pub(crate) struct Surface {
     pub(crate) codex_hooks_dual: Option<Value>,
     #[serde(default, deserialize_with = "opt_vec_lenient")]
     pub(crate) codex_hooks_foreign_json: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) codex_plugin_hooks: Option<PluginHooksTrust>,
 }
 
 #[derive(Deserialize, Default)]
@@ -345,6 +392,16 @@ pub(crate) struct LaunchAgents {
     pub(crate) applicable: Option<bool>,
     #[serde(default, deserialize_with = "opt_vec_lenient")]
     pub(crate) dead: Option<Vec<DeadEntry>>,
+    #[serde(default)]
+    pub(crate) old: Vec<OldAgent>,
+}
+
+/// One installed launch agent that calls an old spelling.
+#[derive(Deserialize)]
+pub(crate) struct OldAgent {
+    pub(crate) label: String,
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -509,6 +566,10 @@ pub(crate) struct HookFailure {
 pub(crate) struct CodexAppServer {
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) present: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) login_lost: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) sandbox_note: Option<String>,
 }
 
 /// The `--codex-hooks` arm's result payload.

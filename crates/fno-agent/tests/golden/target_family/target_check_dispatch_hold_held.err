@@ -1,6 +1,1 @@
-fno do target: dispatch held by plan NODE-HEX
-  reason: fixture hold
-  set_by: capture
-  release_when: never
-  review_on: <DATE>
-Remove dispatch_hold only after the release condition is confirmed. Nothing was claimed.
+fno do target init: merge hold on NODE-HEX (set_by capture): fixture hold. Release when: never. The start proceeds; the hold binds the merge gate. Nothing was lifted.

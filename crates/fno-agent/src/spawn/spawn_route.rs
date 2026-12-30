@@ -197,8 +197,14 @@ fn target_identity(
         Some((p, m)) => (p, m, None),
         None => {
             let Some(row) = lane_row(route, cwd) else {
+                let bare = route.trim().to_ascii_lowercase();
+                let hint = if crate::model_env_scrub::TIER_ALIASES.contains(&bare.as_str()) {
+                    format!("; a bare model alias needs its provider: --route anthropic,{bare}")
+                } else {
+                    String::new()
+                };
                 return Err(RefusalLine(format!(
-                    "--route takes 'provider,model' or a declared lane name; got {}",
+                    "--route takes 'provider,model' or a declared lane name; got {}{hint}",
                     py_repr(route)
                 )));
             };
@@ -233,7 +239,7 @@ pub fn resolve_target(
     let ctx = RouteCtx::Peer(pname.clone());
     let mut env = match claude_route(cwd, &pname, model.trim(), &ctx, env_get) {
         ClaudeRoute::Routed { env, .. } => env,
-        ClaudeRoute::Skipped { notices } => {
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => {
             let reason = if notices.is_empty() {
                 ROUTE_KEYLESS.to_string()
             } else {
@@ -314,7 +320,29 @@ pub fn role_target(
     for note in &notices {
         eprintln!("{note}");
     }
-    resolved
+    let target = match resolved {
+        Ok(Some(target)) => target,
+        other => return other,
+    };
+    let now = crate::spawn::peak::now_epoch();
+    let Some(held) = crate::spawn::peak::held(cwd, &target.provider, now) else {
+        return Ok(Some(target));
+    };
+    let ask = serde_json::json!({
+        "rung_base": format!("agents.profiles.{role}"),
+        "work_command": role,
+        "now_epoch": now,
+    });
+    if crate::spawn_compose::free_lane(cwd, ask).is_some() {
+        eprintln!(
+            "model-routing: provider {} is at peak hours until {}; role '{role}' runs on the \
+             primary model",
+            held.vendor, held.off_peak
+        );
+        return Ok(None);
+    }
+    eprintln!("model-routing: {}", held.warning());
+    Ok(Some(target))
 }
 
 /// The `--role` verdict for a spawn with no `--route` (an explicit route wins

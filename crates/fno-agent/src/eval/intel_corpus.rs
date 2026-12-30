@@ -1628,6 +1628,10 @@ pub fn run(args: &[String]) -> i32 {
                     eprintln!("fno-agent intel: --corrections-sample needs a directory");
                     return 2;
                 };
+                if crate::own_conversations::allowed_or_say("intel --corrections-sample").is_none()
+                {
+                    return 1;
+                }
                 let dir = crate::cargo_build_dirs::expand_home(Path::new(v));
                 if let Err(e) = std::fs::create_dir_all(&dir) {
                     eprintln!("fno-agent intel: {}: {e}", dir.display());
@@ -1696,6 +1700,9 @@ pub fn run(args: &[String]) -> i32 {
         }
         (None, Some(d)) => ingest(&d),
         (Some(d), None) => {
+            if crate::own_conversations::allowed_or_say("intel --corpus").is_none() {
+                return 1;
+            }
             if harnesses.is_empty() {
                 harnesses = vec!["claude", "codex"];
             }

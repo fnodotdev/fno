@@ -116,10 +116,9 @@ fn append_text(python: &str, receipt: Result<String, String>) -> String {
 // Unbounded on purpose: the child inherits stdin and stderr from the terminal, and the bounded helper replaces both.
 #[allow(clippy::disallowed_methods)]
 pub fn run(args: &[OsString]) -> i32 {
-    // The marker child is the plain render. With the python leg ported, that
-    // render is the native spawn-overlay exec; re-entering the seam here
-    // would spawn itself forever.
-    if std::env::var_os(CHILD_ENV).is_some() {
+    // An argv the seam does not claim is the plain render: the marker child,
+    // which would spawn itself forever, and a leaf that takes no receipt.
+    if classify(args).is_none() {
         let bin = crate::digest_overlay::fno_agent_bin();
         let status = Command::new(&bin)
             .arg("spawn-overlay")

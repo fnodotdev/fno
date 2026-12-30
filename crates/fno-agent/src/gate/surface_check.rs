@@ -30,7 +30,6 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::process::Command;
 
 const USAGE: &str = "usage: fno-agent surface-check <plan.md> [--repo <dir>] [--base <ref>]\n";
 
@@ -551,8 +550,7 @@ fn cross_language_walk(plan_path: &str, repo: Option<&str>, base: Option<&str>, 
     ] {
         cmd_args.push(g.to_string());
     }
-    let mut cmd = Command::new(git_bin_for_walk());
-    cmd.current_dir(&repo_dir).args(&cmd_args);
+    let mut cmd = fno_proto::git::tool_in(git_bin_for_walk(), &cmd_args, &repo_dir);
     let grep = match cmd.output_bounded(LOCAL_SECS) {
         Ok(g) => g,
         Err(_) => {
@@ -909,11 +907,8 @@ fn is_test_path(path: &str) -> bool {
 // ── git plumbing ─────────────────────────────────────────────────────────────
 
 fn git_output(args: &[&str], cwd: Option<&std::path::Path>) -> Option<String> {
-    let mut cmd = Command::new(git_bin_for_walk());
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    cmd.args(args);
+    let dir = cwd.unwrap_or(std::path::Path::new("."));
+    let mut cmd = fno_proto::git::tool_in(git_bin_for_walk(), args, dir);
     let out = cmd.output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;

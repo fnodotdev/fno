@@ -167,7 +167,7 @@ pub fn run_arm(args: &[String]) -> i32 {
             0
         }
         Err(message) => {
-            eprintln!("fno-agent loops arm: {message}");
+            eprintln!("fno agent loop control arm: {message}");
             2
         }
     }
@@ -242,7 +242,7 @@ pub fn run_disarm(args: &[String]) -> i32 {
             0
         }
         Err(message) => {
-            eprintln!("fno-agent loops disarm: {message}");
+            eprintln!("fno agent loop control disarm: {message}");
             2
         }
     }
@@ -458,7 +458,8 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     *last = Some(Instant::now());
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate =
+            crate::runtime::arm_pass::Gate::new(flag, "pane_loop", Duration::from_secs(INTERVAL_S));
         let journal = crate::loop_runtime::Journal::new_raw(
             home.events_jsonl(),
             crate::daemon::global_events_path(&home),

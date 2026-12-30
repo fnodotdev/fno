@@ -74,9 +74,8 @@ fn setup(session_id: &str) -> Env {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
 
     // `fno` stub (x-32f3 HALF TWO): a tiny python3 double for `fno inbox
-    // outstanding --json` / `fno inbox outstanding ask`, keyed off
-    // FNO_STUB_STORE / FNO_STUB_CALLS_LOG so a test can assert the filing
-    // (and its dedup) without depending on the real Python outstanding store.
+    // outstanding ask`, keyed off FNO_STUB_STORE / FNO_STUB_CALLS_LOG so a
+    // test can assert the filing.
     let fno_stub = bin_dir.join("fno");
     fs::write(
         &fno_stub,
@@ -87,18 +86,13 @@ fn setup(session_id: &str) -> Env {
          if calls_log:\n\
          \x20   open(calls_log, 'a').write('fno ' + ' '.join(args) + '\\n')\n\
          store = os.environ.get('FNO_STUB_OUTSTANDING_STORE')\n\
-         if args[:3] == ['inbox', 'outstanding', '--json']:\n\
-         \x20   if store and os.path.exists(store):\n\
-         \x20       sys.stdout.write(open(store).read())\n\
-         \x20   else:\n\
-         \x20       sys.stdout.write(json.dumps({'carveouts': {'total': 0, 'by_kind': {}, 'oldest_ts': None}, 'questions': []}))\n\
-         \x20   sys.exit(0)\n\
          if args[:3] == ['inbox', 'outstanding', 'ask']:\n\
          \x20   question = args[3] if len(args) > 3 else ''\n\
          \x20   node = args[args.index('--node') + 1] if '--node' in args else None\n\
+         \x20   subject = args[args.index('--subject') + 1] if '--subject' in args else None\n\
          \x20   session_id = os.environ.get('FNO_STUB_SESSION_ID', '')\n\
          \x20   data = {'carveouts': {'total': 0, 'by_kind': {}, 'oldest_ts': None}, 'questions': [\n\
-         \x20       {'id': 'q-test', 'ts': '2026-01-01T00:00:00Z', 'question': question, 'session_id': session_id, 'cwd': None, 'node': node}\n\
+         \x20       {'id': 'q-test', 'ts': '2026-01-01T00:00:00Z', 'question': question, 'session_id': session_id, 'cwd': None, 'node': node, 'subject': subject}\n\
          \x20   ]}\n\
          \x20   if store:\n\
          \x20       open(store, 'w').write(json.dumps(data))\n\
@@ -110,12 +104,12 @@ fn setup(session_id: &str) -> Env {
          \x20       sys.stdout.write(open(p).read())\n\
          \x20       sys.exit(0)\n\
          \x20   sys.exit(1)\n\
-         if args[:3] == ['agents', 'claim', 'release']:\n\
+         if args[:3] == ['agent', 'claim', 'release']:\n\
          \x20   sys.exit(1 if os.environ.get('FNO_STUB_CLAIM_RELEASE_FAIL') else 0)\n\
-         if args[:2] == ['backlog', 'decisions'] and '--json' in args:\n\
+         if args[:2] == ['inbox', 'decisions'] and '--json' in args:\n\
          \x20   sys.stdout.write(json.dumps({'decisions': []}))\n\
          \x20   sys.exit(0)\n\
-         if args[:2] == ['agents', 'spawn']:\n\
+         if args[:2] == ['agent', 'spawn']:\n\
          \x20   if os.environ.get('FNO_STUB_SPAWN_FAIL'):\n\
          \x20       sys.stderr.write('advisory exploded\\n')\n\
          \x20       sys.exit(1)\n\
@@ -134,7 +128,7 @@ fn setup(session_id: &str) -> Env {
     let pr_info = cwd.join("pr-info.json");
     fs::write(
         &pr_info,
-        "{\"pr\": 358, \"url\": \"https://github.com/o/r/pull/358\", \"state\": \"OPEN\", \
+        "{\"pr\": 358, \"url\": \"https://github.com/o/r/pull/358\", \"state\": \"OPEN\", \"comments\": 0, \
          \"head_sha\": \"abc123def456abc123def456abc123def456abc1\"}",
     )
     .unwrap();
@@ -180,14 +174,16 @@ fn setup(session_id: &str) -> Env {
 }
 
 fn run_finalize(env: &Env, reason: &str) -> std::process::Output {
-    run_finalize_in(env, &env.cwd, reason)
+    finalize_in(env, &env.cwd, reason)
+        .output()
+        .expect("run finalize")
 }
 
-/// Same env as `run_finalize`, but finalize's cwd is named by the caller
-/// (x-a150: the WIP-rescue tests target a linked worktree, not the fixture
-/// root).
-fn run_finalize_in(env: &Env, cwd: &Path, reason: &str) -> std::process::Output {
-    Command::new(BIN)
+/// Same env as `run_finalize`, but finalize's cwd is named by the caller: the
+/// WIP-rescue test targets a linked worktree, not the fixture root.
+fn finalize_in(env: &Env, cwd: &Path, reason: &str) -> Command {
+    let mut finalize = Command::new(BIN);
+    finalize
         .envs(fno_agent::test_run::self_owner_env())
         .arg("finalize")
         .arg("--state")
@@ -220,9 +216,8 @@ fn run_finalize_in(env: &Env, cwd: &Path, reason: &str) -> std::process::Output 
             ),
         )
         .env("GH_CALLS_LOG", &env.gh_calls)
-        .current_dir(cwd)
-        .output()
-        .expect("run finalize")
+        .current_dir(cwd);
+    finalize
 }
 
 /// Same as `run_finalize`, plus `--transcript` and the `fno` stub's env vars
@@ -792,10 +787,17 @@ fn finalize_never_arms_auto_merge_when_posture_refuses() {
 /// after `finalize` runs, not merely that some function returned a sha.
 #[test]
 fn finalize_wip_commits_a_dirty_worktree_at_any_terminal() {
+    a_dirty_worktree_is_saved("S-wip", false);
+    // The `.git` file of the worktree names another repository now. The person's
+    // config names the project, and the project's own list has the worktree.
+    a_dirty_worktree_is_saved("S-wip-listed", true);
+}
+
+fn a_dirty_worktree_is_saved(session: &str, names_another: bool) {
     // Runs in a LINKED worktree on a feature branch (x-a150): a bare `git
     // init` dir is its own canonical checkout on the default branch, where a
     // rescue must never move the branch (its own test below).
-    let env = setup("S-wip");
+    let env = setup(session);
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)
@@ -826,8 +828,33 @@ fn finalize_wip_commits_a_dirty_worktree_at_any_terminal() {
     fs::write(wt.join("committed.txt"), "changed mid-flight").unwrap();
     fs::write(wt.join("in_flight.txt"), "950 insertions worth").unwrap();
 
-    let out = run_finalize_in(&env, &wt, "NoProgress");
+    let link = fs::read(wt.join(".git")).unwrap();
+    if names_another {
+        git(&["init", "-q", "../other"]);
+        fs::write(wt.join(".git"), "gitdir: ../../other/.git\n").unwrap();
+    }
+    let config = env._tmp.path().join("config.toml");
+    let projects = format!("projects = [{{ path = {:?} }}]\n", env.cwd);
+    fs::write(&config, format!("[work.workspaces.t]\n{projects}")).unwrap();
+    let settings = config.with_file_name("settings.yaml");
+
+    // The prune check reads the same tree, and the work in it holds it.
+    let check = Command::new(BIN)
+        .arg("worktree-reapable")
+        .arg(&wt)
+        .env("FNO_AGENT_HOME", env._tmp.path().join("agents-home"))
+        .env("FNO_GLOBAL_SETTINGS_PATH", &settings)
+        .output()
+        .unwrap();
+    let line = String::from_utf8_lossy(&check.stdout);
+    assert!(line.contains("reason=modified-tracked"), "{check:?}");
+
+    let out = finalize_in(&env, &wt, "NoProgress")
+        .env("FNO_GLOBAL_SETTINGS_PATH", &settings)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{out:?}");
+    fs::write(wt.join(".git"), link).unwrap();
 
     let status = Command::new("git")
         .args(["status", "--porcelain"])
@@ -874,10 +901,15 @@ fn finalize_files_outstanding_question_on_stuck_terminal() {
         "mouse-mode root cause identified; awaiting operator's terminal/mux info",
     );
 
+    // A wait on a ruling that this run finalized earlier is no end of it.
+    let out = run_finalize_with_transcript(&env, "DoneAwaitingRuling", "S-outq", &transcript);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fno_calls(&env).contains("outstanding ask"));
     let out = run_finalize_with_transcript(&env, "NoProgress", "S-outq", &transcript);
     assert!(out.status.success(), "{out:?}");
 
     let c = fno_calls(&env);
+    assert!(c.contains("--subject blocker:help:"), "{c}");
     assert!(c.contains("outstanding ask"), "{c}");
     // The rescued question records as a pin: the ask argv carries --ask,
     // which the ask port requires now that it refuses context-free asks.
@@ -887,10 +919,32 @@ fn finalize_files_outstanding_question_on_stuck_terminal() {
         env.outstanding_store.exists(),
         "the stub must have recorded the filed question"
     );
+
+    // A question this session already asked is not filed again: the ask holds
+    // the harness session id, and a lead holds the row.
+    let env = setup("S-asked");
+    let mut manifest = fs::read_to_string(&env.state).unwrap();
+    manifest.push_str("harness_session_id: h-asked\n");
+    fs::write(&env.state, manifest).unwrap();
+    let asked = serde_json::json!({"ts": "2026-06-07T00:00:00Z", "type": "operator_question",
+        "source": "target", "data": {"question_id": "q-asked", "session_id": "h-asked",
+        "question": "Which terminal?", "rung": {"level": "lead", "holder_session": "s-lead"}}});
+    fs::write(
+        env._tmp.path().join("questions.jsonl"),
+        format!("{asked}\n"),
+    )
+    .unwrap();
+    let transcript = env.cwd.join("transcript.jsonl");
+    write_transcript(&transcript, "awaiting operator's terminal/mux info");
+    let out = run_finalize_with_transcript(&env, "NoProgress", "S-asked", &transcript);
+    assert!(out.status.success(), "{out:?}");
+    let c = fno_calls(&env);
+    assert!(c.contains("--subject blocker:help:"), "{c}");
+    assert!(!c.contains("the asker went quiet on this question"), "{c}");
 }
 
 /// Same as `run_finalize`, plus the `fno` stub's env vars so the test can
-/// assert (and fail) the `fno agents claim release` invocation itself.
+/// assert (and fail) the `fno agent claim release` invocation itself.
 fn run_finalize_with_stub(
     env: &Env,
     reason: &str,
@@ -960,9 +1014,7 @@ fn finalize_cancel_releases_claim_with_stamp_do() {
     assert!(out.status.success());
     let c = fno_calls(&env);
     assert!(
-        c.contains(
-            "fno agents claim release node:ab-testnode --holder session:e4138ef9 --stamp-do"
-        ),
+        c.contains("fno agent claim release node:ab-testnode --holder session:e4138ef9 --stamp-do"),
         "cancel must release the claim with --stamp-do: {c}"
     );
 }

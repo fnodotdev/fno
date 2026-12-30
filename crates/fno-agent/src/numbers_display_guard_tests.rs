@@ -123,7 +123,7 @@ fn pinned_builders() -> [(&'static str, &'static str); 5] {
         ("push_payload", "backlog/question_ladder.rs"),
         ("push_line", "backlog/question_ladder.rs"),
         ("chat_answer_line", "backlog/question_clear.rs"),
-        ("wake_holder", "backlog/question_ladder.rs"),
+        ("holder_note", "backlog/question_ladder.rs"),
         ("push_title", "runtime/attention_http.rs"),
     ]
 }

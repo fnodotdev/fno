@@ -1,4 +1,4 @@
-//! `fno agent truth --explain`: the same state, plus each reading it came from.
+//! `fno agent fleet truth --explain`: the same state, plus each reading it came from.
 
 use super::{evidence, humanize_age, nonempty, py_str};
 use serde_json::Value;
@@ -86,7 +86,8 @@ pub(super) fn lines(payload: &Value, facts: &Facts) -> Vec<String> {
             "why: unknown, the handle did not resolve ({reason})"
         )];
     }
-    let age = humanize_age(payload["last_activity_age_s"].as_i64());
+    let stamp = payload.get("last_event_at").and_then(Value::as_str);
+    let age = humanize_age(crate::truth_probe::real_age_from_now(stamp).map(|a| a as i64));
     let by = nonempty(&payload["last_activity_basis"]).unwrap_or_else(|| "no basis".to_string());
     let tag = nonempty(&payload["reason"])
         .map(|r| format!(", reason {r}"))

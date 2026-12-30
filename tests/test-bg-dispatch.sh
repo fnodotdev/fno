@@ -97,7 +97,7 @@ case "$sub $command" in
     # ask_collision models a racing worker: spawn refuses an existing name with
     # exit 2 (Group 1: spawn never resumes; the old ask resume path is gone).
     if [[ -f "$S/ask_collision" ]]; then
-      echo "agent 'target-ab-aaaa1111' already exists; use 'fno agent rm target-ab-aaaa1111' first or pick another name" >&2; exit 2
+      echo "agent 'target-ab-aaaa1111' already exists; use 'fno agent session rm target-ab-aaaa1111' first or pick another name" >&2; exit 2
     fi
     # ask_noid models a thin receipt: exit 0 but no session carrier at all.
     if [[ -f "$S/ask_noid" ]]; then echo '{"name": "target-x", "status": "live"}'

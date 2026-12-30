@@ -24,7 +24,7 @@ fn row_json(task_id: &str, tier: &str, pass: bool, ts: &str) -> String {
 
 // The specimen: one run per window flipped a task to REGRESSED and fired exit 4.
 #[test]
-fn one_grade_per_window_is_insufficient_and_fires_nothing() {
+fn a_flip_fires_on_three_grades_per_window_and_never_on_one() {
     let now = now_pinned();
     let tmp = TempDir::new().unwrap();
     let h = write_history(
@@ -42,24 +42,8 @@ fn one_grade_per_window_is_insufficient_and_fires_nothing() {
     let report = report_fold(&rows, 7, now, None, None);
     assert_eq!(report["regression_alarm"], json!([]));
     assert_eq!(report["too_few_grades"], json!(["r"]));
-}
 
-fn write_history(tmp: &TempDir, lines: &[String]) -> String {
-    let p = tmp.path().join("history.jsonl");
-    fs::write(&p, lines.join("\n") + "\n").unwrap();
-    p.to_string_lossy().into_owned()
-}
-
-fn now_pinned() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-09-15T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
-}
-
-#[test]
-fn trend_regressed_ac1_err() {
-    let now = now_pinned();
-    let tmp = TempDir::new().unwrap();
+    // Three grades a window is enough: the same flip now regresses and alarms.
     let mut lines = Vec::new();
     for _ in 0..3 {
         lines.push(row_json("r", "regression", true, &ts_rfc(10.0, now)));
@@ -84,6 +68,18 @@ fn trend_regressed_ac1_err() {
     let (view, regressed) = trend_fold(&rows, 7, now);
     assert_eq!(regressed, vec!["r"]);
     assert_eq!(view["regression_alarm"], json!(["r"]));
+}
+
+fn write_history(tmp: &TempDir, lines: &[String]) -> String {
+    let p = tmp.path().join("history.jsonl");
+    fs::write(&p, lines.join("\n") + "\n").unwrap();
+    p.to_string_lossy().into_owned()
+}
+
+fn now_pinned() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-09-15T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
 }
 
 // --- attempt-aware denominators + the planned view -------------------------
@@ -126,4 +122,44 @@ fn report_infra_attempt_never_dilutes_the_pass_rate() {
     assert_eq!(t["pass_at_1"], serde_json::json!(1.0)); // not 0.5
     assert_eq!(t["attempts"]["infrastructure"], 1);
     assert!(report["regression_alarm"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_held_history_parses_added_rows_only_and_a_shorter_file_cold() {
+    let now = now_pinned();
+    let tmp = TempDir::new().unwrap();
+    let row = |id: &str, days: f64| modern_row_json(id, "regression", true, &ts_rfc(days, now), 1);
+    let h = write_history(&tmp, &[row("a", 3.0), row("b", 2.0)]);
+    let ids = |held: &HeldHistory| -> Vec<String> {
+        held.rows.iter().map(|r| r.task_id.clone()).collect()
+    };
+    let first = read_held(&h, None).unwrap();
+    let rows = Arc::clone(&first.rows);
+    let same = read_held(&h, Some(first)).unwrap();
+    assert!(
+        Arc::ptr_eq(&rows, &same.rows),
+        "an unchanged file is not read"
+    );
+
+    let grown = format!(
+        "{}{}\n{{\"task_id\": \"d",
+        fs::read_to_string(&h).unwrap(),
+        row("c", 1.0)
+    );
+    fs::write(&h, &grown).unwrap();
+    let held = read_held(&h, Some(same)).unwrap();
+    assert_eq!(ids(&held), ["a", "b", "c"], "a torn last line waits");
+
+    write_history(&tmp, &[row("z", 1.0)]);
+    let held = read_held(&h, Some(held)).unwrap();
+    assert_eq!(ids(&held), ["z"]);
+
+    let age = |at| {
+        summary_payload(&h, 7, at)
+            .pointer("/age_days")
+            .and_then(Value::as_f64)
+            .unwrap()
+    };
+    assert_eq!(age(now), 1.0);
+    assert_eq!(age(now + chrono::Duration::days(2)), 3.0);
 }

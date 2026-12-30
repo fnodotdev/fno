@@ -17,10 +17,11 @@ use std::time::Duration;
 use super::node_ref;
 use super::patch;
 use super::update_ops;
+use super::write_scope;
 use crate::backlog::row_facts::RowFacts;
 use crate::backlog::settings;
 use crate::graph_store::{
-    self, recompute_statuses_with_plan_rungs, MutateInput, StoreError, DEFAULT_LOCK_TIMEOUT,
+    self, recompute_statuses_within, MutateInput, StoreError, DEFAULT_LOCK_TIMEOUT,
 };
 
 /// The lock deadline every update write rides.
@@ -32,6 +33,7 @@ enum ParsedUpdate {
     Refusal { message: String, exit: i32 },
 }
 
+#[derive(Clone)]
 struct UpdateArgs {
     task_id: String,
     help: bool,
@@ -685,15 +687,21 @@ fn run_native(args: &UpdateArgs) -> Result<(), Refusal> {
     // Validation order follows cmd_update's, so multi-flag calls refuse on
     // the same first offense.
     let (details, details_from_file) = read_details(args)?;
-    if !node_ref::has_node_id_prefix(&args.task_id) {
-        return Err(refused(
-            format!(
-                "Error: task_id must be a <prefix>-<4..8 hex> node id, got '{}'",
-                args.task_id
-            ),
-            1,
-        ));
-    }
+    // The write resolves every spelling get resolves, before any other
+    // validation: the token never wakes the row or moves its status (the
+    // resolver only names it).
+    let target = match node_ref::resolve_for_write(&settings::graph_path(), &args.task_id) {
+        Ok(resolved) => resolved,
+        Err(miss) => return Err(refused(format!("Error: {}", miss.refusal_body()), 1)),
+    };
+    // The canonical id flows from here on: every later reader sees the copy
+    // with the resolved id, so a slug or display number the write accepted
+    // still finds its row (find_node has no slug tier of its own).
+    let resolved_args = UpdateArgs {
+        task_id: target.id,
+        ..args.clone()
+    };
+    let args = &resolved_args;
     if let Some(priority) = &args.priority {
         if !["p0", "p1", "p2", "p3"].contains(&priority.as_str()) {
             return Err(refused(
@@ -864,11 +872,15 @@ fn derive_pr_links(
     }
     // The node as it stands now, for cwd and current-PR reads (the Python
     // `_node_before_update` cache, read eagerly here).
-    let pre_node: Option<Value> = {
-        let rows = graph_store::read_rows(graph)
-            .map_err(|e| refused(format!("graph read failed: {e}"), 1))?;
-        node_ref::find_node(&rows, &args.task_id).cloned()
-    };
+    let read_failed = |e: StoreError| refused(format!("graph read failed: {e}"), 1);
+    let pre_node: Option<Value> =
+        match graph_store::read_one(graph, &args.task_id).map_err(read_failed)? {
+            Some(row) => Some(row),
+            None => {
+                let rows = graph_store::read_rows(graph).map_err(read_failed)?;
+                node_ref::find_node(&rows, &args.task_id).cloned()
+            }
+        };
     let pre_field =
         |name: &str| -> Option<Value> { pre_node.as_ref().and_then(|n| n.get(name)).cloned() };
     let clearing_number = args
@@ -1134,22 +1146,31 @@ fn write_update(
     pr: &DerivedPr,
 ) -> Result<(), Refusal> {
     const ATTEMPTS: usize = 5;
-    for attempt in 0..ATTEMPTS {
+    // A scoped retry costs a few rows, and a commit refuses when any row it
+    // read moved, so a busy epic gets more tries.
+    const SCOPED_ATTEMPTS: usize = 20;
+    let tokens = referred_tokens(args);
+    let ask = scope_ask(args, &tokens);
+    for attempt in 0..SCOPED_ATTEMPTS {
         // One read transaction returns the version stamp and the rows, so the
         // plan and its pre-image come from the same instant. A write by another
-        // session to a row this update does not touch no longer refuses it.
-        let (base_version, snapshot) = graph_store::read_snapshot(graph)
-            .map_err(|e| refused(format!("graph read failed: {e}"), 1))?;
-        let rows = snapshot.rows.clone();
-        let planned = plan_mutation(
+        // session to a row this update does not read never refuses it.
+        let (base_version, snapshot, planned) = write_scope::plan_over(
             graph,
-            rows,
-            args,
-            details,
-            details_from_file,
-            derived_cwd,
-            linked_size,
-            pr,
+            &ask,
+            |rows, within| {
+                plan_mutation(
+                    rows,
+                    within,
+                    args,
+                    details,
+                    details_from_file,
+                    derived_cwd,
+                    linked_size,
+                    pr,
+                )
+            },
+            |e| refused(format!("graph read failed: {e}"), 1),
         )?;
         match planned {
             MutationPlan::Applied {
@@ -1161,13 +1182,17 @@ fn write_update(
                 repaint_old_parent,
                 details_counts,
             } => {
-                // The first attempt keeps the whole-graph version check, so an
-                // uncontended update lands exactly as it always did. Only a
-                // retry after a conflict publishes over its snapshot, and not
-                // a parent or type change: its cycle and epic-depth checks
-                // read rows the write does not touch.
-                let reads_other_rows =
-                    attempt == 0 || reparents_or_retypes(&snapshot.rows, &working, &node_id);
+                let conflicts = match snapshot.scope {
+                    Some(_) => SCOPED_ATTEMPTS,
+                    None => ATTEMPTS,
+                };
+                // A scoped plan checks every row it read at the commit. A
+                // whole-graph plan keeps the whole-graph version check on its
+                // first attempt, and on each attempt for a parent or type
+                // change: its cycle and epic-depth checks read rows the write
+                // does not touch.
+                let reads_other_rows = snapshot.scope.is_none()
+                    && (attempt == 0 || reparents_or_retypes(&snapshot.rows, &working, &node_id));
                 let input = MutateInput {
                     entries: working,
                     canonical_path: None,
@@ -1249,20 +1274,27 @@ fn write_update(
                         // The link just committed (lock released), so the ship
                         // stamp runs here: the session row takes its own lock,
                         // and stamping inside the mutator would deadlock.
+                        let linked = args.pr_url.is_some() || args.pr_number.is_some();
+                        let url = crate::backlog::question_intake::str_field(&stored, "pr_url");
+                        let url = url.filter(|_| linked || ship_stamp.is_some());
+                        for url in url.into_iter().chain(args.add_pr_url.as_deref()) {
+                            crate::trust_store::record_pr_link(&node_id, url);
+                        }
                         if let Some(target) = ship_stamp {
                             super::pr_link::stamp_ship_on_link(graph, &target);
                         }
                         repaint(graph, args, &node_id, repaint_old_parent.as_deref());
                         return Ok(());
                     }
-                    Err(StoreError::Conflict | StoreError::LockTimeout(..))
-                        if attempt + 1 < ATTEMPTS =>
-                    {
+                    Err(StoreError::Conflict) if attempt + 1 < conflicts => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(StoreError::LockTimeout(..)) if attempt + 1 < ATTEMPTS => {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     Err(StoreError::Conflict) => {
                         return Err(refused(
-                            format!("refused: {node_id} graph changed under the write after {ATTEMPTS} attempts"),
+                            format!("refused: {node_id} graph changed under the write after {conflicts} attempts"),
                             2,
                         ));
                     }
@@ -1278,6 +1310,38 @@ fn write_update(
         }
     }
     unreachable!("every loop arm returns")
+}
+
+/// Every other row this call names, by the token it used.
+fn referred_tokens(args: &UpdateArgs) -> Vec<String> {
+    let single = [&args.parent, &args.caused_by, &args.source_node]
+        .into_iter()
+        .flatten()
+        .cloned();
+    let lists = [
+        &args.add_blocker,
+        &args.related,
+        &args.related_add,
+        &args.related_remove,
+    ]
+    .into_iter()
+    .chain(&args.blocked_by)
+    .flat_map(|list| parse_list(list));
+    single
+        .chain(lists)
+        .filter_map(|token| null_if(&token))
+        .collect()
+}
+
+fn scope_ask<'a>(args: &'a UpdateArgs, tokens: &'a [String]) -> write_scope::ScopeAsk<'a> {
+    write_scope::ScopeAsk {
+        node: &args.task_id,
+        refs: tokens.iter().map(String::as_str).collect(),
+        plan_path: args.plan_path.as_deref(),
+        peers: !args.related.is_empty()
+            || !args.related_add.is_empty()
+            || !args.related_remove.is_empty(),
+    }
 }
 
 /// True when the planned row's `parent` or `type` differs from the snapshot's.
@@ -1311,8 +1375,8 @@ enum MutationPlan {
 
 #[allow(clippy::too_many_arguments)]
 fn plan_mutation(
-    graph: &Path,
     mut rows: Vec<Value>,
+    within: Option<&std::collections::HashSet<String>>,
     args: &UpdateArgs,
     details: Option<&str>,
     details_from_file: bool,
@@ -1320,9 +1384,11 @@ fn plan_mutation(
     linked_size: Option<&str>,
     pr: &DerivedPr,
 ) -> Result<MutationPlan, Refusal> {
-    let _ = graph;
     // The lookup runs over the RAW snapshot, archived residents included: an
     // archived node takes the write and the read-back confirms it there.
+    // args.task_id is the canonical id the run_native gate resolved, so a
+    // slug or display number the write accepted still finds its row here
+    // (find_node has no slug tier of its own).
     let node = match node_ref::find_node(&rows, &args.task_id) {
         Some(node) => node.clone(),
         None => {
@@ -1360,18 +1426,8 @@ fn plan_mutation(
     // The status recompute runs over the POST-write rows: a plan this call
     // just bound must carry its rung, and the rungs map is rebuilt over the
     // mutated rows so the repaint sees the write's own plan binding.
-    let rungs: BTreeMap<String, String> = rows
-        .iter()
-        .filter_map(|e| {
-            RowFacts::id_of(e).map(|id| {
-                (
-                    id.to_string(),
-                    crate::backlog_ready::plan_rung(e).to_string(),
-                )
-            })
-        })
-        .collect();
-    recompute_statuses_with_plan_rungs(&mut rows, Some(&rungs));
+    let rungs = graph_store::plan_rungs(&rows, within, Some(&node_id));
+    recompute_statuses_within(&mut rows, Some(&rungs), within);
 
     // The scoping gate (D3526): a plan bind that lands ready IS the move to
     // ready, so the field-operator path gates the same transition the patch
@@ -1668,6 +1724,10 @@ fn apply_mutators(
                         return Err(refused(e, 2));
                     }
                 }
+                // The claim is no row field, so the store's own stamp does not
+                // see it. Groom and the burn watch read this one for idleness.
+                let obj = rows[idx].as_object_mut().expect("row is an object");
+                obj.insert("touched_at".into(), json!(graph_store::now_isoformat()));
             }
             None => {
                 // Clearing drops the row mirror and releases the invoking
@@ -1759,24 +1819,8 @@ fn apply_mutators(
                 .get_mut(idx)
                 .and_then(Value::as_object_mut)
                 .expect("row is an object");
-            let now = crate::claims::now_ms();
-            let at = chrono::DateTime::from_timestamp(now / 1000, 0)
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_default();
-            let entry = json!({
-                "from": old,
-                "to": v,
-                "at": at,
-                "by": crate::outstanding::session_id(&std::env::current_dir().unwrap_or_default())
-                    .unwrap_or_else(|| "unknown".into()),
-                "why": args.why.clone().unwrap_or_default(),
-            });
-            let history = obj
-                .entry("audience_history".to_string())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Some(arr) = history.as_array_mut() {
-                arr.push(entry);
-            }
+            let why = args.why.as_deref().unwrap_or_default();
+            crate::backlog::audience::record_audience_change(obj, &old, v, why);
             obj.insert("audience".into(), json!(v));
         }
     }
@@ -2577,10 +2621,7 @@ fn verify_lock_stamp(graph: &Path, node_id: &str, locked_by: &str) -> Result<(),
     // A release: the earned-success rule. A lock clear that left the node
     // in_progress on its own open do rows did not return it to the queue.
     let row = stored.unwrap_or(&Value::Null);
-    let stored_status = row
-        .get("persisted_status")
-        .and_then(Value::as_str)
-        .or_else(|| row.get("status").and_then(Value::as_str));
+    let stored_status = row.get("status").and_then(Value::as_str);
     if stored_status == Some("in_progress") {
         let open_do = row
             .get("sessions")
@@ -2627,9 +2668,6 @@ fn repaint(graph: &Path, args: &UpdateArgs, node_id: &str, old_parent: Option<&s
     if !mirror_triggers {
         return;
     }
-    let Ok(rows) = graph_store::read_rows(graph) else {
-        return;
-    };
     let mut mirror_keys: Vec<String> = Vec::new();
     if args.type_.is_some() {
         mirror_keys.push("type".into());
@@ -2645,9 +2683,20 @@ fn repaint(graph: &Path, args: &UpdateArgs, node_id: &str, old_parent: Option<&s
     if let Some(old) = old_parent {
         targets.push(old.to_string());
     }
-    crate::plan_doc::project::project_graph_nodes(
+    let rows = match write_scope::repaint_rows(graph, &targets) {
+        Some(rows) => rows,
+        None => match graph_store::read_rows(graph) {
+            Ok(rows) => rows,
+            Err(_) => return,
+        },
+    };
+    // A sibling's doc shows its wave and links to its blockers' plans. Only an
+    // edge or a plan binding on this node moves either.
+    let siblings = has_blocker_edit || args.parent.is_some() || args.plan_path.is_some();
+    crate::plan_doc::project::project_graph_nodes_near(
         &rows,
         &targets,
+        siblings,
         None,
         Some((node_id.to_string(), mirror_keys)),
         None,

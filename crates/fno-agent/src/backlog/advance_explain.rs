@@ -89,7 +89,7 @@ pub(super) fn build(o: &Args) -> Result<Value, String> {
         let rank = survivors.iter().position(|r| s(r, "id") == id);
         let known = entries.iter().find(|r| s(r, "id") == id);
         let drop = reply.drops.iter().find(|d| d.id == id);
-        json!({"id":id,"known":known.is_some(),"dropped_by":reasons.get(id),"drop_reason":drop.map(|d|&d.reason),"rank":rank,"never_a_candidate":known.is_some()&&rank.is_none()&&!reasons.contains_key(id),"status":known.map(|r|&r["persisted_status"])})
+        json!({"id":id,"known":known.is_some(),"dropped_by":reasons.get(id),"drop_reason":drop.map(|d|&d.reason),"rank":rank,"never_a_candidate":known.is_some()&&rank.is_none()&&!reasons.contains_key(id),"status":known.map(|r|&r["status"])})
     } else {
         json!({})
     };
@@ -166,7 +166,7 @@ fn routing(node: Option<&Value>, model: Option<&str>) -> Value {
     let Some(node) = node else {
         return json!({"chain":[],"candidate":null,"inputs":{},"routing":"unarmed","skipped":[]});
     };
-    let command = crate::backlog_ready::effective_command(node)
+    let command = crate::backlog_ready::effective_command_for_row(node)
         .ok()
         .and_then(|v| v.0)
         .unwrap_or_else(|| "target".into());

@@ -1,203 +1,116 @@
-# The Target Pipeline
+# The target pipeline
 
-Target is the autonomous delivery loop. It takes an idea or a plan and ships a PR.
+Target takes an idea or a plan and works until the pull request (PR) is green and reviewed. It runs in your agent session. In Codex, type `$fno:target` where this page shows `/fno:target`.
 
-## How to use it
+## Start a run
 
-### From an idea
+> **Warning:** Target edits files, commits, pushes a branch and opens a real PR. It spends tokens on your account while it runs.
 
-```
-/fno:target "add user authentication with OAuth"
-```
+| You have | Command |
+|---|---|
+| An idea | `/fno:target "add user authentication with OAuth"` |
+| A plan file | `/fno:target path/to/plan.md` |
+| A backlog node | `/fno:target <node-id>` |
+| A run that stopped early | `/fno:target resume` |
 
-Target runs the full pipeline: think, plan, do, review, ship.
+A plan is one Markdown file. [Think and plan](think-and-plan.md) shows how to write one.
 
-### From an existing plan
+## What happens during a run
 
-```
-/fno:target path/to/plan/
-```
+| Step | What target does |
+|---|---|
+| Plan | From an idea, blueprint writes the plan file. With a ready plan, this step does not run. |
+| Investigate | It measures the facts that the plan lists as unknown. |
+| Build | It writes a failing test, makes the test pass and commits. |
+| Review | One reviewer reads the whole diff in the same session. |
+| Ship | It opens the PR and waits for continuous integration (CI). |
+| Finish | It proves the run is done, or it fixes what is missing. |
 
-Skips think and plan, goes straight to execution.
+### The review
 
-### Unattended, walk-away runs
+`/fno:review` runs one reviewer in the session by default. It records its verdict against the current commit. Two other forms exist:
 
-Target's own loop is designed to keep going whether or not you're watching. For long overnight runs, set `config.target.restart_after_n_turns` (Phase 6 daemon) so the loop restarts with fresh context instead of degrading under compaction.
+- `/fno:review --fresh` gives the same review to one subagent that did not build the change.
+- `/fno:review peer` asks a model from another vendor for a second opinion.
 
-If you run many `/target` sessions across git worktrees of one repo and want the stop hook to clean up provably-dead duplicate state files, set `config.target.dedupe_dead_duplicates: true` (default `false`). When enabled, after the stop hook backfills a session's `claude_transcript_id`, a sibling worktree holding an `IN_PROGRESS` state with the same transcript id is renamed to `target-state.md.superseded` (recoverable) only when it is not the live worktree, its `owner_pid` is dead, and its state is older than the current one. The default-off resolution-time tiebreak already prevents false-orphans; this is an opt-in hygiene layer that narrows the duplicate set over time without ever touching a live sibling.
+`config.review.max_rounds` sets the number of review rounds for one PR. The default is 2. [Review](review.md) compares the forms.
 
-## What happens during a target run
+## Choose a size
 
-```
-think    Design exploration, ask questions, BDD acceptance criteria
-  |
-plan     Wave-based implementation plan with task breakdown
-  |
-do       TDD execution - write failing test, implement, verify
-  |
-review   6 parallel agents check code quality, UX, types, tests
-  |
-validate Build, lint, typecheck
-  |
-ship     Create PR, push to remote
-  |
-external Poll for Gemini/CodeRabbit review, address feedback
-  |
-docs     Generate architecture docs and how-to guides
-```
+The size sets how many extra steps a run takes. Put it before the idea. Medium is the default.
 
-Each phase updates `.fno/target-state.md` with progress. If the session crashes or compacts, target picks up where it left off.
-
-## Size Profiles
-
-Target uses t-shirt sizes to control ceremony level:
-
-| Size | Flag | What it does |
-|------|------|-------------|
-| Small | `-S` | Uses /execute executor. Build, review, PR. No docs, no external review, no verification. For bug fixes and quick features. |
-| Medium | `-M` | Uses /execute waves. Adds fresh verification, external review, docs. This is the default. |
-| Large | `-L` | Uses /execute waves with everything: research phase, adversarial challenge, browser testing, goal verification, clean pass, how-to guide. For critical production features. |
-
-No flag means medium. Set a project default with `default_size: M` in `.fno/config.toml`.
-
-### Overrides
-
-Any individual flag works on top of a size:
+| Size | What it adds |
+|---|---|
+| `S` | Build, review and PR. |
+| `M` | Documentation and the external review. |
+| `L` | An adversarial review, browser checks, a cleanup pass and a how-to guide. |
 
 ```
-/target -L --no-browser "feature"    # large without browser testing
-/target -S --docs "quick fix"        # small but generate docs anyway
-/target -M --adversarial "feature"   # medium plus adversarial challenge
+/fno:target S "fix the link in the footer"
 ```
 
-### Legacy Flags
+No setting stores a default size, so give the size each time you want `S` or `L`.
 
-Old flags still work. `--lean` and `--quick` are aliases for `-S`. Individual skip flags (-D, -E, -G, -B, -H, -W) work as overrides on any size.
+To change one step, add its word or flag:
 
-### Other Flags
+```
+/fno:target L --no-browser "rebuild billing"
+/fno:target M adversarial "change the login flow"
+```
 
 | Flag | Effect |
-|------|--------|
-| `--resume` | Continue from saved state |
-| `--cancel` | Stop an active target session |
-| `--max-iterations N` | Iteration cap |
-| `--budget N` | Cost cap in USD |
+|---|---|
+| `--no-docs` | Skip the documentation step. |
+| `--no-external` | Skip the wait for an external review. |
+| `--no-browser` | Skip the browser checks. |
+| `--no-ship` | Keep the work local and open no PR. |
+| `--budget N` | Stop when the run has spent N US dollars. |
 
-## Quality gates
+## How a run ends
 
-Target will not mark a run complete until ALL of these pass:
+The agent cannot end a run by saying that it is done. Each time the session tries to stop, a stop hook reads the PR, its CI and its review. If something is missing, the hook names it and the session continues. At the cost or the time limit, the run ends as `Budget`, and the work is not done. [How done is decided](how-done-is-decided.md) lists each check.
 
-| Gate | Required | Can skip with | Notes |
-|------|----------|---------------|-------|
-| `quality_check_passed` | Always | - | Deferred: set only after all sigma-review agents return results and critical/high findings are addressed |
-| `output_validated` | Always | - | External truth: CI green on the PR (`fno do pr status <n>`, whose rollup dedupes to the latest run per check name so a superseded run never reads as current - a bare `gh pr checks` does not); degraded fallback to the state boolean when gh/PR are unavailable |
-| PR created | Always | - | |
-| External review | Default yes | `--no-external` | Cron-based: two one-shot checks at +5 and +10 minutes |
-| Goal verification | Opt-in | `--no-goals` (default) | |
-| Browser testing | If has UI | `--no-browser` | |
-| Docs generated | Default yes | `--no-docs` | |
+Target opens the PR and leaves the merge to you. If `config.auto_merge.enabled` is `true`, target can also merge the PR after the review and CI pass.
 
-If a gate fails, target fixes the issue and retries. After 3 identical failures, a circuit breaker trips and asks you what to do.
+## Inspect a run
 
-## The stop hook
+When a run starts, target writes a manifest. The manifest records the inputs of the session: the node, the plan path and the merge setting. It does not record progress, and nothing updates it as the run moves forward. Never edit it.
 
-The stop hook is what makes target autonomous. When target is running (status: IN_PROGRESS), the hook blocks session exit. The AI literally cannot quit until:
-
-1. All quality gates pass
-2. A `<promise>` tag confirms completion
-
-**Session-scoped state preservation:** `init-target-state.sh` runs before the first tool call of every session. If it finds a `COMPLETE` or `BLOCKED` state file, it checks the `created_at` timestamp. State files newer than 300 seconds are left untouched - this prevents the hook from looping infinitely when a session completes normally within a short period. State files older than 300 seconds are treated as stale (left over from a previous session) and reset.
-
-This is the core innovation. Other tools suggest code. Target ships it.
-
-## Resume after interruption
-
-```
-/fno:target --resume
+```bash
+fno do state show      # the inputs of this run
+fno whoami status      # what this session is working on
+fno do pr status 123   # the CI result of PR 123
 ```
 
-Reads `.fno/target-state.md` and continues from the last completed phase.
+Use `fno do state show` instead of opening the file. The manifest is in the fno state folder of the project, outside your checkout. An old install can still have it at `.fno/target-state.md`, and the command also finds it there.
 
-## Common patterns
+## Cancel a run
 
-### Feature from idea
-```
-/fno:target "add drag-and-drop kanban board"
-```
+Type `/fno:target cancel` in the session. The command writes a cancel signal, and it keeps the manifest. At the next stop, the stop hook reads the signal, ends the run as `Interrupted` and releases the backlog node.
 
-### Feature from plan (skip design phase)
-```
-/fno:target path/to/kanban-plan/
-```
+If you work from another terminal, use [the cancel file](how-done-is-decided.md#stop-it-yourself).
 
-### Quick feature, skip ceremony
-```
-/fno:target --lean "add health check endpoint"
+## Work through a backlog
+
+The backlog holds features, their order and the features that block them. Target builds one feature at a time.
+
+```bash
+fno backlog next        # the next ready feature
+fno backlog get <id>    # its status and details
 ```
 
-### Bug fix
-```
-/fno:fix investigate "users can't log in on Safari"
-/fno:fix
-```
+Then run `/fno:target <node-id>`. The [backlog guide](../backlog-usage.md) covers the rest.
 
-## The Execution Hierarchy
+## Related commands
 
-footnote has five levels of execution, each wrapping the one below:
+| Command | Use it when |
+|---|---|
+| `/fno:execute path/to/plan.md` | You want the code from a plan, with no review and no PR. |
+| `/fno:fix` | The build or a test is red. |
+| `/fno:fix investigate "the bug"` | You do not know the cause yet. |
 
-| Level | Skill | What it does | When to use |
-|-------|-------|-------------|-------------|
-| 5 | `/fno:target` per node | Multi-feature roadmap: pick ready features (`fno backlog next`), run `/fno:target` on each. | Multi-feature roadmap |
-| 4 | `/target` | Idea to PR for one feature. | Single feature |
-| 3 | `/execute waves` | Execute multi-phase plans with waves and verification. | Plan already exists |
-| 2 | `/execute` | Execute a focused plan in one shot. | Bug fix, small change |
-| 1 | `archer` (agent) | Execute a single task with TDD. | Called by operator |
+## Next steps
 
-Each level composes the one below. A roadmap runs `/fno:target` per node. Target calls operator. Operator dispatches archer. You pick the level that matches your task.
-
-Most of the time you'll use target (S/M/L). Megawalk is removed; for a vision document and multiple features shipped continuously, use a roadmap run (`fno backlog next`, then `/fno:target` per node) instead. See [megawalk-migration](../architecture/megawalk-migration.md).
-
-## Multi-feature roadmaps
-
-For multi-feature work, `fno backlog` is the PM layer and target is the tech lead for each feature.
-
-The backlog graph (`~/.fno/graph.json`) stores features with `blocked_by` dependencies and derived status. Key commands:
-
-| Command | What it does |
-|---------|-------------|
-| `fno backlog next` | Pick the next ready feature |
-| `fno backlog get <id>` | Per-feature status and details |
-
-### Size Routing
-
-Each backlog node has a `size` field (S/M/L, set via `fno backlog update <id> size=<s>`):
-
-- **Estimated points 1-3** or **1 phase plan**: `/fno:target -S`
-- **Estimated points 4-8** or **2-3 phase plan**: `/fno:target -M`
-- **Estimated points 9+** or **4+ phase plan**: `/fno:target -L`
-
-Domain modifiers adjust the size: infrastructure, security, and migration tasks go up one size, docs tasks go down one size.
-
-## Reliability features
-
-Target runs two reliability passes that did not exist in the original loop. They reduce iterations spent on environmental issues and cross-phase context drift.
-
-### Preflight
-
-At the start of every `/target` run, the `target-preflight` step runs a fast environment audit (under 3 seconds, read-only). It checks: working tree clean, branch state, dependencies installed, `gh` authenticated, disk space, and (opt-in) test suite green at HEAD.
-
-If any check fails, target touches `.fno/.target-cancelled` and emits a `<promise>MISSION BLOCKED: preflight failure ...</promise>` so the stop hook writes `status: BLOCKED` cleanly. Total wall-clock cost on a fast-fail: a few seconds. Without preflight, the same run would have spent 15-20 minutes hitting the same problem at ship time.
-
-To bypass preflight on a known-safe condition, pass `--skip-preflight`. The bypass is recorded in state for forensic review.
-
-The full check catalog and contract are documented in `skills/target/references/preflight-checks.md`. Architecture deep-dive: `docs/architecture/target-reliability-core.md`.
-
-### Phase handoff artifacts
-
-Every target phase (`think`, `plan`, `do`, `clean`, `review`, `validate`, `ship`, `external`, `docs`) writes a small structured handoff artifact at `.fno/artifacts/handoff/{phase}-{session_id}.md`. The next phase reads its predecessor's artifact at start. This gives every transition a clean handoff without changing the state machine.
-
-Each artifact is YAML frontmatter (per-phase schema) plus a short markdown summary, soft-capped at 500 tokens with a truncation marker for over-budget cases. They are additive context, not gates - a missing artifact never blocks target; the next phase just proceeds with reduced context and logs the gap.
-
-Artifact paths are namespaced under `handoff/` to avoid collision with the gate-attestation artifacts that already live at `.fno/artifacts/{phase}-{session_id}.md` (the ones the stop hook reads for three-factor gate verification).
-
-If you want to inspect what a phase passed to its successor, the helpers at `scripts/lib/phase-handoff.sh` (`ph_read`, `ph_read_latest`, `ph_list`) can be sourced directly from any shell.
+- [How done is decided](how-done-is-decided.md)
+- [PR lifecycle](pr-lifecycle.md)
+- [Troubleshooting](../troubleshooting.md)

@@ -18,6 +18,8 @@ pub(super) enum Intent {
         pr: Option<String>,
         timeout: Option<String>,
         task_id: Option<String>,
+        /// What a wait on a person names: a question id, `lead` or `freeze`.
+        on: Option<String>,
     },
     None,
 }
@@ -98,6 +100,7 @@ pub(super) fn detect_intent_from_text(text: &str) -> Intent {
                 pr: parse_xml_attr(tag_text, "pr"),
                 timeout: parse_xml_attr(tag_text, "timeout"),
                 task_id,
+                on: parse_xml_attr(tag_text, " on"),
             };
         }
         from = w_start + "<watching".len();

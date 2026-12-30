@@ -61,4 +61,4 @@ A user-facing feature also updates `fno-web/fno-sh-docs` (guide or reference, li
 
 ## Completion contract
 
-Docs files written to disk are the proof this phase happened. No artifact write and no `fno gate` call is needed. If no docs were written (no affected roles configured), report that clearly so the user can provide explicit role configuration and re-run.
+Docs files written to disk are the proof this phase happened. No additional artifact write is needed. If no docs were written (no affected roles configured), report that clearly so the user can provide explicit role configuration and re-run.

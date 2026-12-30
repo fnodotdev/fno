@@ -13,8 +13,6 @@ pub mod bootstrap;
 #[cfg(feature = "app")]
 pub mod command_names;
 #[cfg(feature = "app")]
-pub mod fleet_route;
-#[cfg(feature = "app")]
 pub mod group_help;
 #[cfg(feature = "app")]
 pub mod lead_refresh_canon;

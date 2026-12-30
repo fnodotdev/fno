@@ -102,7 +102,7 @@ pub(crate) fn evaluate(
     store: &Path,
     graph: &dyn Fn(i64) -> Result<Vec<Value>, String>,
     list: &mut dyn FnMut(&Path) -> Result<Vec<Value>, String>,
-    mail: &mut dyn FnMut(&str, &str) -> bool,
+    mail: &mut dyn FnMut(&str, &str, bool) -> bool,
     mut seat: Option<Seat>,
     now_unix: u64,
 ) -> SettleOutcome {
@@ -110,11 +110,11 @@ pub(crate) fn evaluate(
     let mut notes: Vec<String> = Vec::new();
     let mut mailed: u64 = 0;
     let mut reads: u64 = 0;
-    let Some(teams) = payload.get("teams").and_then(Value::as_array) else {
+    let Some(teams) = payload.get("roles").and_then(Value::as_array) else {
         return SettleOutcome {
             mailed: 0,
             reads: 0,
-            note: "the org payload carries no teams list".to_string(),
+            note: "the org payload carries no roles list".to_string(),
         };
     };
     let mut scopes_seen: Vec<(String, bool)> = Vec::new();
@@ -246,7 +246,8 @@ pub(crate) fn evaluate(
             "lead settle",
             &text,
             None,
-            || mail(&scope_for_mail, &text),
+            // Blockers are the worker's to clear; the ready token mails live.
+            || mail(&scope_for_mail, &text, !view.ready),
         ) {
             crate::operator_notice::Verdict::Sent => mailed += 1,
             crate::operator_notice::Verdict::SendFailed => notes.push(format!(
@@ -361,7 +362,7 @@ pub(crate) fn evaluate(
                         "lead settle",
                         &text,
                         None,
-                        || mail(&scope_for_mail, &text),
+                        || mail(&scope_for_mail, &text, true),
                     ) {
                         crate::operator_notice::Verdict::Sent => {
                             mailed += 1;
@@ -457,8 +458,13 @@ pub fn run(payload: &Value, config_cwd: &Path, now_unix: u64) -> SettleOutcome {
         serde_json::from_slice(&out.stdout)
             .map_err(|e| format!("the open-PR listing did not parse: {e}"))
     };
-    let mut mail = |scope: &str, text: &str| -> bool {
-        crate::lead_mail::send(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
+    let mut mail = |scope: &str, text: &str, routine: bool| -> bool {
+        let urgency = if routine {
+            crate::lead_mail::Urgency::Inform
+        } else {
+            crate::lead_mail::Urgency::Act
+        };
+        crate::lead_mail::send_to_scope(urgency, crate::lead_mail::SETTLE_SENDER, scope, text)
     };
     let seat_name = crate::frontier_review::seat_name(config_cwd);
     let is_frontier = |model: &str| crate::frontier_review::is_frontier(config_cwd, model);

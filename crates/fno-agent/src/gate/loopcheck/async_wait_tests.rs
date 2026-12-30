@@ -115,7 +115,7 @@ fn frozen_pr() -> PrInfo {
 }
 
 #[test]
-fn merge_hold_idles_a_frozen_green_pr() {
+fn merge_hold_parks_a_frozen_green_pr_with_no_watcher() {
     // The legal wait this node exists to grant: a green, shipped,
     // finding-free PR under a recorded freeze idles on the hold, instead
     // of the gate re-invoking a worker the user froze until it
@@ -127,7 +127,11 @@ fn merge_hold_idles_a_frozen_green_pr() {
     let reason = build_block_reason(&frozen_pr(), "abc", true, true);
     assert!(reason.contains("merge freeze holds"), "got: {reason}");
     assert!(reason.contains("a legal wait"), "got: {reason}");
-    assert!(reason.contains("reason=\"merge_hold\""), "got: {reason}");
+    assert!(
+        reason.contains("<watching reason=\"person\" on=\"freeze\" pr=\"404\">"),
+        "got: {reason}"
+    );
+    assert!(!reason.contains("fno do pr wait"), "got: {reason}");
 }
 
 #[test]

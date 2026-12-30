@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::claude_ask::AskOutcome;
 use crate::paths::AgentsHome;
-use crate::state::{load_registry, update_registry, RegistryEntry};
+use crate::state::{finalize_create_row, load_registry, update_registry, RegistryEntry};
 
 use super::name_collision::{self as spawn_collision, Resolution};
 
@@ -117,7 +117,8 @@ fn run_turn(
     timeout: Option<Duration>,
     name: &str,
     session: Option<&str>,
-) -> Result<crate::zcode::ZcodeTurn, (String, i32)> {
+    watch_stamp: Option<(&AgentsHome, &str, bool)>,
+) -> Result<(crate::zcode::ZcodeTurn, u32), (String, i32)> {
     use std::process::Stdio;
 
     let tee_fh = crate::subprocess_ask::open_tee(log_path)
@@ -133,8 +134,12 @@ fn run_turn(
     cmd.stderr(Stdio::piped());
     cmd.current_dir(cwd);
     crate::claims::stamp_command_env(&mut cmd, Some(name), "zcode", session);
+    crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The watch opt-in is this spawn's alone, so the child never passes it
+    // on to a spawn of its own.
+    cmd.env_remove(crate::claude_ask::SHOW_ROW_ENV);
     // Own process group so SIGTERM/SIGKILL/SIGINT reach zcode's children.
     unsafe {
         cmd.pre_exec(|| {
@@ -154,6 +159,7 @@ fn run_turn(
         };
 
     let pid = child.id();
+    stamp_and_arm(watch_stamp, name, cwd, pid);
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
     let stdout_pipe = child.stdout.take().expect("stdout piped");
     let stderr_pipe = child.stderr.take().expect("stderr piped");
@@ -209,15 +215,83 @@ fn run_turn(
     watchdog.join();
     let stderr_text = stderr_handle.join().unwrap_or_default();
     let was_timed_out = watchdog.timed_out() || sigkill_escalated;
+    let turn = settle_turn(
+        exit_code,
+        was_timed_out,
+        stdout_text,
+        stderr_text,
+        watch_stamp,
+        name,
+        pid,
+    )?;
+    Ok((turn, pid))
+}
 
+/// Stamp the row and arm the daemon watch before the wait: the row exists
+/// from the child's first moment and carries the pid and the watch opt-in,
+/// so the child's session report joins it instead of minting a twin the end
+/// write would have to refuse.
+fn stamp_and_arm(watch_stamp: Option<(&AgentsHome, &str, bool)>, name: &str, cwd: &Path, pid: u32) {
+    if let Some((stamp_home, from_name, watch_row)) = watch_stamp {
+        crate::runtime::headless_row::stamp_spawn(
+            stamp_home,
+            name,
+            "zcode",
+            &cwd.to_string_lossy(),
+            pid,
+            watch_row,
+            None,
+        );
+        // If this lane dies before the wait returns, the daemon speaks for it.
+        crate::runtime::headless_exit_watch::arm(stamp_home, name, from_name, pid);
+    }
+}
+
+/// Past the wait the exit is observed, so an error return settles the stamp
+/// row and drops the watch record here: the end write settles the success
+/// path. Left alone, an error row would sit Spawning over a dead pid, and a
+/// node-bound watch record would page the lead for an exit the lane saw.
+fn settle_turn(
+    exit_code: i32,
+    was_timed_out: bool,
+    stdout_text: String,
+    stderr_text: String,
+    watch_stamp: Option<(&AgentsHome, &str, bool)>,
+    name: &str,
+    pid: u32,
+) -> Result<crate::zcode::ZcodeTurn, (String, i32)> {
+    let settle = |code: i32| {
+        if let Some((stamp_home, _, _)) = watch_stamp {
+            crate::runtime::headless_row::stamp_exit(stamp_home, name, Some(code));
+            crate::runtime::headless_exit_watch::disarm(stamp_home, name, pid);
+        }
+    };
     if crate::subprocess_ask::ask_interrupted() {
+        settle(130);
         return Err(("interrupted".to_string(), 130));
     }
     if was_timed_out {
+        settle(exit_code);
         return Err(("zcode turn timed out".to_string(), 12));
     }
-    crate::zcode::parse_turn_output(exit_code == 0, Some(exit_code), &stdout_text, &stderr_text)
-        .map_err(|e| (e, 2))
+    let turn = match crate::zcode::parse_turn_output(
+        exit_code == 0,
+        Some(exit_code),
+        &stdout_text,
+        &stderr_text,
+    ) {
+        Ok(turn) => turn,
+        Err(e) => {
+            settle(exit_code);
+            return Err((e, 2));
+        }
+    };
+    // The lane survived the wait, so the daemon must not keep speaking for
+    // the pid.
+    if let Some((stamp_home, _, _)) = watch_stamp {
+        crate::runtime::headless_exit_watch::disarm(stamp_home, name, pid);
+    }
+    Ok(turn)
 }
 
 fn derive_log_path(home: &AgentsHome, name: &str) -> PathBuf {
@@ -270,8 +344,26 @@ pub fn dispatch_zcode_once(
         Ok(argv) => argv,
         Err(error) => return AskOutcome::error(error, 2),
     };
-    let turn = match run_turn(&argv, &log_path, cwd, timeout, name, None) {
-        Ok(turn) => turn,
+    // The watch opt-in is this spawn's alone; run_turn strips the child's
+    // copy before exec.
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
+    let turn_pid;
+    let turn = match run_turn(
+        &argv,
+        &log_path,
+        cwd,
+        timeout,
+        name,
+        None,
+        Some((home, from_name, watch_row)),
+    ) {
+        Ok((turn, pid)) => {
+            turn_pid = pid;
+            turn
+        }
         Err((error, code)) => {
             emit_event(
                 &events,
@@ -290,9 +382,10 @@ pub fn dispatch_zcode_once(
         .session_id
         .expect("run_turn refuses a turn without a usable session id");
 
-    // Identity row. Written after the turn because the id is read back from
-    // the turn's own stream (callee-minted); the process is already gone, so
-    // the row is born Exited and carries no pid.
+    // Row facts only the turn's end knows: the id read back from the turn's
+    // own stream (callee-minted), the log, the lineage. The row itself is
+    // already on disk (run_turn's pre-wait stamp); the end write adopts it
+    // and fills these in, or inserts this literal when no row exists.
     let spawned_by = crate::spawn_lineage::ambient_lineage();
     let new_entry = RegistryEntry {
         route_provider_id: None,
@@ -331,6 +424,7 @@ pub fn dispatch_zcode_once(
         status: crate::AgentStatus::Exited,
         last_message_at: None,
         created_at: crate::daemon::now_rfc3339_like(),
+        watch: watch_row,
         pid: None,
         pid_start_time: None,
         keeper_child_pid: None,
@@ -351,12 +445,7 @@ pub fn dispatch_zcode_once(
     };
     let registry_path = home.registry_json();
     match update_registry(&registry_path, |reg| {
-        if reg.find(name).is_some() {
-            false
-        } else {
-            reg.entries.push(new_entry.clone());
-            true
-        }
+        finalize_create_row(reg, name, &new_entry, &session_id, turn_pid, watch_row)
     }) {
         Ok(true) => {}
         Ok(false) => {
@@ -463,8 +552,16 @@ pub fn maybe_run_zcode_ask(
             return Some(2);
         }
     };
-    match run_turn(&argv, &log_path, &cwd, timeout, name, Some(&session_id)) {
-        Ok(turn) => {
+    match run_turn(
+        &argv,
+        &log_path,
+        &cwd,
+        timeout,
+        name,
+        Some(&session_id),
+        None,
+    ) {
+        Ok((turn, _)) => {
             print!("{}", turn.reply.unwrap_or_default());
             let _ = crate::state::update_registry(&home.registry_json(), |reg| {
                 if let Some(e) = reg.find_mut(name) {

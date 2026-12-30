@@ -93,9 +93,15 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
             nid.map(|n| pnodes.contains(n)).unwrap_or(false)
         }
     };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let touch_paths = super::readers::touch_paths(&inputs.events_paths, &cwd);
     let read = |kinds: &[&str]| {
-        let (events, coverage) =
-            super::readers::read_events_with_coverage(&inputs.events_paths, kinds);
+        let paths = if kinds.contains(&"human_touch") {
+            &touch_paths
+        } else {
+            &inputs.events_paths
+        };
+        let (events, coverage) = super::readers::read_events_with_coverage(paths, kinds);
         let events: Vec<Value> = events.into_iter().filter(|e| in_scope(e)).collect();
         (events, coverage)
     };
@@ -169,7 +175,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // In-process here: the keeper op and the door share one fold, so the
         // Python leg's "keeper predates the op" downgrade path cannot fire.
         let params = json!({
-            "entries": inputs.graph_nodes,
+            "entries": inputs.graph_nodes.as_slice(),
             "rows": inputs.rows,
             "since_days": parsed.since_days,
             "now": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),

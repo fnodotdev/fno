@@ -1465,6 +1465,15 @@ $2
 HEREDOC
 }
 
+PLAN_PROBE_MAP="$TMPDIR_BASE/probe_map.md"
+probe_fixture "$PLAN_PROBE_MAP" $'done_probes:\n  - name: children_terminal\n    command: echo done'
+OUTPUT=$(bash "$VALIDATE" "$PLAN_PROBE_MAP" 2>&1) && EXIT_CODE=0 || EXIT_CODE=$?
+if [[ $EXIT_CODE -eq 1 ]] && grep -q "mapping-form items are unsupported" <<< "$OUTPUT"; then
+    pass "AC15: mapping-form probes are refused"
+else
+    fail "AC15: mapping-form probe should be refused (exit $EXIT_CODE): $OUTPUT"
+fi
+
 PLAN_PROBE_BB="$TMPDIR_BASE/probe_bb.md"
 probe_fixture "$PLAN_PROBE_BB" $'done_probes:\n  - "git grep -c -E \'\\\\bgoal\\\\b\' -- \'*.py\'"'
 OUTPUT=$(bash "$VALIDATE" "$PLAN_PROBE_BB" 2>&1) && EXIT_CODE=0 || EXIT_CODE=$?

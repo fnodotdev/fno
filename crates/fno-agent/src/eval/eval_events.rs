@@ -321,7 +321,11 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "eval_events",
+            std::time::Duration::from_secs(INTERVAL_S),
+        );
         match resolve(&cwd) {
             Resolved::Off { forced_off_by } => {
                 let why = forced_off_by

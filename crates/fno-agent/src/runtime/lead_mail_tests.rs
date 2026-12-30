@@ -75,13 +75,15 @@ fn read_bus(tmp: &Path) -> Vec<Value> {
 }
 
 #[test]
-fn one_live_holder_gets_one_durable_envelope_addressed_to_its_name() {
+fn project_lead_gets_one_envelope_and_epic_leads_get_none() {
     let tmp = tempfile::TempDir::new().unwrap();
     let _pin = pin_home(tmp.path());
     write_registry(
         tmp.path(),
         json!([
-            team_row("lead-a", "x-aaaa", 2, "live"),
+            team_row("lead-a", "fno", 1, "live"),
+            team_row("epic-a", "x-aaaa", 2, "live"),
+            team_row("epic-b", "x-bbbb", 2, "live"),
             worker_row("worker-1")
         ]),
     );
@@ -90,7 +92,7 @@ fn one_live_holder_gets_one_durable_envelope_addressed_to_its_name() {
         &bus_path(tmp.path()),
         &chats_dir(tmp.path()),
         SETTLE_SENDER,
-        "x-aaaa",
+        "fno",
         "PR #7 on x-1 settled green at abc123.",
     )
     .unwrap();
@@ -146,4 +148,85 @@ fn a_split_team_refuses_instead_of_mailing_two_holders() {
     .unwrap_err();
     assert!(err.contains("split team"), "{err}");
     assert!(!bus_path(tmp.path()).exists());
+}
+
+/// An inform notice is one stored row that wakes nothing and renders at the
+/// holder's next prompt. An act notice, and an inform notice to a session that
+/// holds no role, take the live wake.
+#[test]
+fn inform_notice_is_stored_and_wakes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dot_fno = tmp.path().join(".fno");
+    let _pinned = pin_home(tmp.path());
+    let home = dot_fno.join("agents");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut sessionless = team_row("lead-b", "x-eeee", 2, "live");
+    sessionless
+        .as_object_mut()
+        .unwrap()
+        .insert("harness_session_id".into(), json!(""));
+    crate::registry_store::seed_raw(
+        &home.join("registry.json"),
+        json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [team_row("lead-a", "fno", 1, "live"), sessionless],
+        })
+        .to_string(),
+    );
+    let live = std::cell::RefCell::new(0usize);
+    let mut runner: crate::burn_watch::Runner = &mut |_argv: &[String], _cwd: &str| {
+        *live.borrow_mut() += 1;
+        (0, "queued (durable)".to_string(), String::new())
+    };
+
+    let stored = notify_session(
+        Urgency::Inform,
+        "sess-lead-a",
+        "fno/notice-router",
+        "merged already",
+        &mut runner,
+    );
+    assert_eq!(stored, (false, "durable"));
+    assert_eq!(*live.borrow(), 0);
+    let bus_dir = crate::mail_paths::bus_log_path(&dot_fno)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let msgs = crate::mail_notify_self::read_bus(&bus_dir);
+    assert_eq!(msgs.len(), 1);
+    assert!(!crate::lead_wake_triggers::has_wake_mail(
+        &bus_dir,
+        &msgs,
+        "sess-lead-a"
+    ));
+    let pending =
+        crate::mail_notify_self::pending(&bus_dir, &msgs, "sess-lead-a", tmp.path(), &[], false);
+    assert!(pending.lines.join("\n").contains("merged already"));
+    // A plain row beside the stored one does wake, and a holder with no
+    // session id has no address the drain reads.
+    let mut plain = msgs.clone();
+    plain.push(json!({"id": "plain-1", "to": "sess-lead-a", "from": "w", "body": "x"}));
+    assert!(crate::lead_wake_triggers::has_wake_mail(
+        &bus_dir,
+        &plain,
+        "sess-lead-a"
+    ));
+    assert!(!store_routine("fno/notice-router", "lead-b", "no session"));
+
+    notify_session(
+        Urgency::Act,
+        "sess-lead-a",
+        "fno/notice-router",
+        "decide this",
+        &mut runner,
+    );
+    notify_session(
+        Urgency::Inform,
+        "sess-nobody",
+        "fno/notice-router",
+        "no role here",
+        &mut runner,
+    );
+    assert!(*live.borrow() >= 2);
+    assert_eq!(crate::mail_notify_self::read_bus(&bus_dir).len(), 1);
 }

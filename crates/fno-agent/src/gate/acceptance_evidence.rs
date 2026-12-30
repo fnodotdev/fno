@@ -17,10 +17,10 @@
 
 use serde_json::Value;
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::Path;
 
-use crate::bounded_spawn::{kill_process_group, killpg};
+use crate::bounded_spawn::killpg;
+use crate::pid::Pid;
 
 // ── done_probes ──────────────────────────────────────────────────────
 //
@@ -354,6 +354,21 @@ fn keep_last_on_char_boundary(s: &mut String, cap: usize) -> Option<usize> {
 /// network with a host credential.
 const HOST_PROBE_WORDS: [&str; 5] = ["gh", "fno", "fno-agent", "curl", "ssh"];
 
+/// A probe copied from the board can carry a node's display form, the number
+/// then the hex id in parentheses, which is a shell syntax error. Probes run
+/// with the bare id.
+fn bare_node_ids(cmd: &str) -> std::borrow::Cow<'_, str> {
+    static DISPLAY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    DISPLAY
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"\b[a-z][a-z0-9]*-\d+(?:@[A-Za-z0-9._-]+)? \(([a-z][a-z0-9]*-[0-9a-f]+)\)",
+            )
+            .expect("display-id regex")
+        })
+        .replace_all(cmd, "$1")
+}
+
 /// One probe for a sandbox-origin decision. The host checkout holds none of
 /// the sandbox's work, so the probe runs inside the container, never here.
 /// A probe that needs host state blocks with its name: run inside, it has no
@@ -385,6 +400,7 @@ fn run_probe_inside(
             }
         }
     };
+    let cmd = bare_node_ids(cmd);
     let script = format!("set -o pipefail 2>/dev/null; {cmd}");
     match engine.exec_raw(
         &origin.id,
@@ -407,21 +423,16 @@ fn run_probe_inside(
     }
 }
 
-/// Run one probe under a native timeout.
+/// Run one probe under a native timeout, through `fno_proto::capture`.
 ///
-/// Two things here are load-bearing rather than defensive. stderr is drained by
-/// a reader thread because reading a piped stderr only after exit deadlocks any
-/// probe that writes past the pipe buffer. And the child leads its own process
-/// group, which is killed on EVERY exit path - not just the timeout.
-///
-/// The group kill has to cover normal exit too, because `sh` is not the only
-/// process holding the stderr write end. A pipeline (`... | grep -q x`) forks,
-/// and a probe that backgrounds anything (`sleep 3600 &`, or any command that
-/// daemonizes) lets `sh` exit IMMEDIATELY while the descendant keeps the pipe
-/// open. `try_wait` then reports success and leaves the timeout loop, so the
-/// timer is never consulted again and the drain join blocks for the
-/// descendant's whole lifetime - wedging the stop hook well past the 60s the
-/// gate promises. Killing the group closes the pipe and bounds the join.
+/// The child leads its own process group, which is killed on EVERY exit path,
+/// not just the timeout. A probe that backgrounds anything (`sleep 3600 &`, or
+/// any command that daemonizes) lets `sh` exit at once while the descendant
+/// keeps the pipe open; killing the group closes it. That kill runs before the
+/// reap, while the zombie leader still reserves the group id: after the reap
+/// the id can belong to another process. A holder that called setsid is
+/// outside the group, so its pipe holds until the deadline and the probe
+/// reads Blocked, never Pass.
 fn run_probe(cmd: &str, cwd: &Path, timeout: std::time::Duration) -> ProbeOutcome {
     // The pipefail preamble closes the `| tail -5` trap at the runner: a
     // pipeline whose real command fails can no longer read as pass through
@@ -432,6 +443,8 @@ fn run_probe(cmd: &str, cwd: &Path, timeout: std::time::Duration) -> ProbeOutcom
     // redirect can swallow), so the preamble would kill every probe before
     // its command ran. A no-bash host falls back to plain sh with NO
     // preamble, losing only the pipeline-trap closure, not the probe.
+    let bare = bare_node_ids(cmd);
+    let cmd: &str = &bare;
     let bash_wrapped = format!("set -o pipefail 2>/dev/null; {cmd}");
     // Through `spawn_bounded` for the same reason `run_bounded` goes through
     // it: a done_probe is the strongest rung loop-check has, and a fork that
@@ -449,7 +462,7 @@ fn run_probe(cmd: &str, cwd: &Path, timeout: std::time::Duration) -> ProbeOutcom
         }
     };
 
-    let mut child = match spawned {
+    let child = match spawned {
         Ok(c) => c,
         Err(kind) => {
             return ProbeOutcome::Blocked {
@@ -459,79 +472,46 @@ fn run_probe(cmd: &str, cwd: &Path, timeout: std::time::Duration) -> ProbeOutcom
         }
     };
 
-    // Capture the pgid before any wait() could reap the leader.
     let pgid = child.id() as i32;
-
-    let mut out_pipe = child.stdout.take();
-    let out_drain = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(ref mut p) = out_pipe {
-            let _ = p.read_to_string(&mut buf);
-        }
-        buf
-    });
-    let mut err_pipe = child.stderr.take();
-    let err_drain = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(ref mut p) = err_pipe {
-            let _ = p.read_to_string(&mut buf);
-        }
-        buf
-    });
-
-    let start = std::time::Instant::now();
-    let outcome = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                // Exit 0 alone is not a PASS: the run must also have produced
-                // its own output, the positive marker. A silent success is
-                // SKIP - held, never counted.
-                break if status.success() {
-                    ProbeOutcome::Pass {
-                        stdout: String::new(),
-                    }
-                } else {
-                    ProbeOutcome::Fail {
-                        code: status.code(),
-                        stderr: String::new(),
-                        stdout: String::new(),
-                    }
-                };
-            }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    kill_process_group(&mut child);
-                    break ProbeOutcome::Blocked {
-                        kind: "timeout",
-                        why: format!("timed out after {}s (killed)", timeout.as_secs()),
-                    };
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(e) => {
-                kill_process_group(&mut child);
-                break ProbeOutcome::Blocked {
-                    kind: "wait",
-                    why: format!("probe wait failed: {e}"),
-                };
+    let limits = fno_proto::capture::Limits::until(std::time::Instant::now() + timeout);
+    let captured = match fno_proto::capture::capture_with(
+        child,
+        None,
+        limits,
+        Pid::kill_child_group,
+        |child| crate::bounded_spawn::exited_unreaped(child),
+        // The zombie leader still reserves the group id, so this reaches
+        // only the probe's own helpers, and their pipes close.
+        |_| killpg(pgid),
+    ) {
+        Ok(captured) => captured,
+        Err(e) => {
+            return ProbeOutcome::Blocked {
+                kind: "wait",
+                why: format!("probe wait failed: {e}"),
             }
         }
     };
-
-    // Reap any descendant still holding a pipe's write end, so the drains see
-    // EOF. Without this a backgrounding probe blocks the join indefinitely even
-    // though the shell itself exited cleanly.
-    killpg(pgid);
-
-    // On a runner failure the output tail is worthless (the reason names the
-    // block) and joining risks the very hang we just escaped if anything
-    // outlived the group kill. Drop the handles instead: the threads end when
-    // the pipes close.
-    if matches!(outcome, ProbeOutcome::Blocked { .. }) {
-        return outcome;
+    let output = captured.output;
+    match captured.cut {
+        None => {}
+        Some(fno_proto::capture::Cut::TimedOut) => {
+            return ProbeOutcome::Blocked {
+                kind: "timeout",
+                why: format!("timed out after {}s (killed)", timeout.as_secs()),
+            }
+        }
+        // A pipe held past the deadline, or past the keep limit, is an
+        // unanswered probe: its output is not the whole run.
+        Some(cut) => {
+            return ProbeOutcome::Blocked {
+                kind: "held",
+                why: fno_proto::capture::CutError { cut, output }.to_string(),
+            }
+        }
     }
 
-    let mut stdout = out_drain.join().unwrap_or_default();
+    let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stdout_total = keep_last_on_char_boundary(&mut stdout, PROBE_OUTPUT_CAP);
     if let Some(total) = stdout_total {
         // The truncation marker travels IN the captured text: a reader of the
@@ -542,17 +522,23 @@ fn run_probe(cmd: &str, cwd: &Path, timeout: std::time::Duration) -> ProbeOutcom
             &format!("[fno probe: truncated, last {PROBE_OUTPUT_CAP} of {total} bytes] "),
         );
     }
-    let mut stderr = err_drain.join().unwrap_or_default();
+    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let _stderr_total = keep_last_on_char_boundary(&mut stderr, PROBE_STDERR_CAP);
-    match outcome {
-        ProbeOutcome::Pass { .. } if stdout.trim().is_empty() => ProbeOutcome::Skip,
-        ProbeOutcome::Pass { .. } => ProbeOutcome::Pass { stdout },
-        ProbeOutcome::Fail { code, .. } => ProbeOutcome::Fail {
-            code,
+    // Exit 0 alone is not a PASS: the run must also have produced its own
+    // output, the positive marker. A silent success is SKIP - held, never
+    // counted.
+    if output.status.success() {
+        if stdout.trim().is_empty() {
+            ProbeOutcome::Skip
+        } else {
+            ProbeOutcome::Pass { stdout }
+        }
+    } else {
+        ProbeOutcome::Fail {
+            code: output.status.code(),
             stderr,
             stdout,
-        },
-        other => other,
+        }
     }
 }
 /// Event payload for a refusal where probes were DECLARED but none ran (plan

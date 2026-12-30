@@ -209,37 +209,37 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "sinks_empty",
-            argv: &["config", "status-sinks"],
+            argv: &["config", "remote", "sinks"],
             env: &[],
             fixture: "empty_project",
         },
         Case {
             name: "sinks_json",
-            argv: &["config", "status-sinks", "--json"],
+            argv: &["config", "remote", "sinks", "--json"],
             env: &[],
             fixture: "work_map",
         },
         Case {
             name: "sinks_help",
-            argv: &["config", "status-sinks", "--help"],
+            argv: &["config", "remote", "sinks", "--help"],
             env: &[],
             fixture: "work_map",
         },
         Case {
             name: "backlog_empty_object",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_empty",
         },
         Case {
             name: "backlog_rows",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_rows",
         },
         Case {
             name: "backlog_list_shape",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_list",
         },
@@ -459,8 +459,8 @@ fn leaf_help_answers_natively() {
             "Usage: fno config build-dir [OPTIONS]",
         ),
         (
-            &["config", "active-backlog", "--help"][..],
-            "Usage: fno config active-backlog [OPTIONS]",
+            &["backlog", "active", "--help"][..],
+            "Usage: fno backlog active [OPTIONS]",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_fno"))

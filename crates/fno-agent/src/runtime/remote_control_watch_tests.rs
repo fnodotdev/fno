@@ -58,10 +58,7 @@ fn the_drop_row_carries_pid_and_load() {
     assert!(log.contains("\"load_5m\""), "log: {log}");
     assert!(log.contains("\"load_15m\""), "log: {log}");
     assert!(log.contains("\"cores\""), "log: {log}");
-    assert!(
-        log.contains("\"command\":\"/usr/local/bin/claude agents\""),
-        "log: {log}"
-    );
+    assert!(log.contains("\"command\":\"claude agents\""), "log: {log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

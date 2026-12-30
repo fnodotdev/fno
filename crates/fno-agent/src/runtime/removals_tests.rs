@@ -17,6 +17,7 @@ fn receipt(sid: &str, name: &str, reaped_at: &str) -> (PathBuf, ReapReceipt) {
             ledger: Some(serde_json::json!({"graph_node_id": "x-aaaa"})),
             removed_by: "gc-sweep".into(),
             removal_trigger: "unattended".into(),
+            retire_rule: None,
             schema_version: Some(2),
             identity: None,
             native_locator: None,

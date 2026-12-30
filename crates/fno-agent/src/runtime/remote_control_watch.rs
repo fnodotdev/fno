@@ -135,7 +135,7 @@ fn maybe_tick_with(
     let flag = Arc::clone(&arm.in_flight);
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "remote_control_watch", interval);
         emit_one(&home, &state, pass(&state));
     });
 }
@@ -326,11 +326,6 @@ fn now_load() -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
     }
 }
 
-/// Cap a command excerpt so the row stays inside the event payload cap.
-fn excerpt(command: &str) -> String {
-    command.chars().take(120).collect()
-}
-
 /// One pass of the arm body: the journal rows for every transition, then
 /// exactly one tick row on every path, so a silent tick cannot be told
 /// from one that never ran.
@@ -383,7 +378,7 @@ fn emit_one(home: &AgentsHome, state: &WatchState, outcome: PassOutcome) {
                 let payload = serde_json::json!({
                     "pid": t.key.pid,
                     "proc_start_us": t.key.start_us,
-                    "command": excerpt(&t.command),
+                    "command": crate::footprint_cause::program_label(&t.command),
                     "load_1m": load.0,
                     "load_5m": load.1,
                     "load_15m": load.2,

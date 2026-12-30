@@ -19,7 +19,7 @@ Options:
   --difficulty TEXT       Intrinsic work difficulty: low|medium|high.
   --wave-of TEXT          Append this finding to an existing live node without
                           minting a new id. It stays open until disposed: fno
-                          backlog list wave-notes.
+                          backlog wave-notes.
   --separate              Force a separate node when a pre-mint fold offer or a
                           duplicate refusal is shown.
   --peer TEXT             File even though an existing node reads as the same
@@ -83,3 +83,5 @@ Options:
 
   Paired command: `fno backlog remove <id>` deletes it (hidden; run its own
   --help).
+
+Agent filings name an epic with --parent <id>, or explain why they stand alone with --no-epic <reason> (at least 8 characters). A new small epic is another answer.

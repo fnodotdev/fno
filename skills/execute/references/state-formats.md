@@ -34,6 +34,8 @@ verification:
   issues: list (optional)
 ```
 
+Wave start sets `current_wave` in the frontmatter through `fno agent internal target wave start --state <path> --wave <number>`. Add `--node <id>` to project the same position onto the node for HQ planning. STATE.md remains the execution truth.
+
 ## Example STATE.md
 
 ```markdown

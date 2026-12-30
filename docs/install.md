@@ -17,44 +17,54 @@ In any Claude Code session:
 /plugin install fno@fno
 ```
 
-The catalog pins the fno entry to the newest release tag with its commit sha, and the release job moves that pin. Turn on auto-update so releases reach you: in `/plugin`, open **Marketplaces**, select **fno**, and choose **Enable auto-update** (it is off by default). Without it, run `/plugin marketplace update fno` after a release.
+The catalog pins the fno entry to a folder inside the release tag, not the whole repository. It holds no git history and no Rust source, only the skills and hooks a session actually loads. The release job moves that pin. Turn on auto-update so releases reach you: in `/plugin`, open **Marketplaces**, select **fno**, and choose **Enable auto-update** (it is off by default). Without it, run `/plugin marketplace update fno` after a release.
 
 The add clones the repository, so a slow connection can hit the 120-second "Add marketplace" timeout. Retrying usually lands it.
 
-The add can refuse with `Cannot add marketplace "fno": its source doesn't match its extraKnownMarketplaces entry`. That means an older dev install registered your local stage under the name `fno`. Run `fno doctor update` or `fno config plugin install claude` once. Each moves the stage to its own name, `fno-dev`. Then the add works.
+The add can refuse with `Cannot add marketplace "fno": its source doesn't match its extraKnownMarketplaces entry`. That means an older dev install registered your local stage under the name `fno`. Run `fno update` or `fno config plugin install claude` once. Each moves the stage to its own name, `fno-dev`. Then the add works.
 
-The previous stage path, `~/.fno/plugin-stage`, remains readable during migration. `fno doctor update` rebuilds the new stage, repoints configured harnesses, and keeps the old stage until earlier sessions exit and no config names that old path.
+The previous stage path, `~/.fno/plugin-stage`, remains readable during migration. `fno update` rebuilds the new stage, repoints configured harnesses, and keeps the old stage until earlier sessions exit and no config names that old path.
 
 `fno config plugin install claude` is the dev channel: it installs your local checkout for development. It registers the stage at `~/.fno/install/plugin-stage/fno` as the marketplace `fno-dev`, and installs `fno@fno-dev`. The public `fno` name stays free for the GitHub catalog, so both installs can sit side by side. Only one copy loads. If `fno@fno` is installed, the dev install turns it off. Its receipt names the command that turns it back on. For Codex, both channels share the one id `fno@fno`, so a Codex dev install refuses with exit 3 over a release install. Pass `--dev` to switch.
 
 An install made before the marketplace rename reads `fno@footnote`. It keeps working, and `fno doctor` reads it and names the move. To move a GitHub install to `fno@fno`, run `/plugin uninstall fno@footnote` and `/plugin marketplace remove footnote`, then the two commands above. The dev install, `fno config plugin install claude`, moves a local `footnote` stage by itself. For Codex, `fno config setup run --only harness-wiring` moves a release install and `fno config plugin install codex` moves a dev install.
 
-On the first session after install, footnote prints the install plan and starts nothing: a person's yes is what runs it. Install the plugin mid-session and the same notice arrives on the session's next prompt. On a yes, run `bash <plugin root>/.claude-plugin/postinstall.sh`. Its output ends with `installer exit 0` on success. The installer edits no shell profile. The installing session can use `fno` right away: call it as `~/.local/bin/fno`. When your PATH already carries `~/.local/bin`, bare `fno` works too. No new session is needed. The `curl -fsSL fno.sh | sh` route is the one route that edits a shell profile. There, new terminals get bare `fno`. When your PATH lacked `~/.local/bin`, the current shell needs the export the installer output prints.
+On the first session after install, footnote prints the install plan and starts nothing: a person's yes is what runs it. Install the plugin mid-session and the same notice arrives on the session's next prompt. On a yes, run `bash <plugin root>/.claude-plugin/postinstall.sh`. Its output ends with `installer exit 0` on success. The installer edits no shell profile. The installing session can use `fno` right away: call it as `~/.local/bin/fno`. When your PATH already carries `~/.local/bin`, bare `fno` works too. No new session is needed. The `curl -fsSL https://fno.sh | sh` route is the one route that edits a shell profile. There, new terminals get bare `fno`. When your PATH lacked `~/.local/bin`, the current shell needs the export the installer output prints.
 
 ### Codex, opencode, agy and other harnesses
 
 Codex CLI:
 
 ```
-codex plugin marketplace add fnodotdev/fno
+codex plugin marketplace add fnodotdev/fno --sparse .agents/plugins
 codex plugin add fno@fno
 ```
+
+This route follows `main`: Codex syncs the marketplace each time its daemon starts, and each new version needs your approval again. With the fno CLI installed, run `fno config plugin install codex --release` instead. It pins the plugin to your installed release, and `fno update` moves it.
+
+When fno's own setup installs the plugin, it also approves fno's own hooks in Codex, so Codex does not ask you to review them. Your own hooks are untouched. To see the approvals, read the `trusted_hash` entries under `[hooks.state]` in `~/.codex/config.toml`.
+
+The `--sparse .agents/plugins` flag matters. Without it Codex clones the whole repository as its catalog, instead of the one folder the catalog entry names. Codex asks for your approval again whenever a new fno version changes a hook's contents. Approve the version you expect. Never approve a version you did not expect to change.
 
 Antigravity (`agy`): run `bash scripts/install/agy-plugin.sh` from a clone. It installs a staged payload and checks that `agy plugin list` names Footnote. For a slow install, set `AGY_PLUGIN_INSTALL_TIMEOUT_S=120`.
 
 Every other harness has its own page under [harnesses/](harnesses/). [HARNESSES.md](HARNESSES.md) says what works on each one.
 
+### What fno reads from your own conversations
+
+fno does not learn from the agent conversations it did not start, unless you turn that on. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. An agent cannot do it for you. A second setting, `user.save_conversations`, keeps a readable copy of each Claude Code or pi session. It is off by default too. [PRIVACY.md](../PRIVACY.md) lists what fno reads and keeps with each setting on and off, and how to delete it.
+
 ### The CLI alone
 
-`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the three `fno-agent` binaries. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). On a real terminal of a machine fno has not set up, the install stops after the binaries and prints `next: run fno`. The first bare `fno` opens the setup wizard. Its first screen lists the agent CLIs on PATH, and Enter wires them all with the recommended settings. The second choice walks through setup and wires the CLIs at its end. Ctrl-X skips the questions, still wires the CLIs, and marks the wizard done. Ctrl-C cancels it, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. Never repair a dev or cargo install with the wheel. `uv tool install fno` installs the frozen 0.4.8 binary again. Use `fno doctor update`, or rebuild with `cargo install fno fno-agent`. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the three `fno-agent` binaries into the cargo bin dir with your Rust toolchain.
+`curl -fsSL https://fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds one program, `fno`, and the link `fno-agent` that starts it as the agent client. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). On a real terminal of a machine fno has not set up, the install stops after the binaries and prints `next: run fno`. The first bare `fno` opens the setup wizard. Its first screen lists the agent CLIs on PATH, and Enter wires them all with the recommended settings. The second choice walks through setup and wires the CLIs at its end. Ctrl-X skips the questions, still wires the CLIs, and marks the wizard done. Ctrl-C cancels it, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. Never repair a dev or cargo install with the wheel. `uv tool install fno` installs the frozen 0.4.8 binary again. Use `fno update`, or rebuild with `cargo install fno fno-agent`. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the `fno-agent` client into the cargo bin dir with your Rust toolchain.
 
 ### Local clone
 
 Clone, run setup, get the CLI:
 
 ```bash
-git clone https://github.com/fnodotdev/fno.git footnote
-cd footnote
+git clone https://github.com/fnodotdev/fno.git
+cd fno
 bash scripts/setup.sh
 ```
 
@@ -78,7 +88,7 @@ Then open the Ubuntu shell and work from there. Install `gh` and `jq`. Run Claud
 fno --version          # prints a version
 ```
 
-If `fno` is "command not found", your install predates the complete payload or is a source/editable dev build (those are development artifacts and carry no binaries). Every supported channel ships the Rust **`fno` front door**: the plugin's first-session installer, `fno.sh`, and Homebrew. Repair: run `curl -fsSL fno.sh | sh`, or build the front door from a clone with `cargo install --path crates/fno` (needs a **Rust toolchain**, `rustup`). When the front door is missing, a Claude Code session also reminds you. To see what is missing, run the zero-binary doctor from the installed plugin tree: `bash ~/.claude/plugins/cache/footnote/fno/*/scripts/install/bootstrap.sh`. It prints every prerequisite's state and exact fix as JSON. `--repair` runs the plugin's own installer and never edits shell rc files. `--from-source <checkout>` builds and installs from a clone.
+If `fno` is "command not found", your install predates the complete payload or is a source/editable dev build (those are development artifacts and carry no binaries). Every supported channel ships the Rust **`fno` front door**: the plugin's first-session installer, `fno.sh`, and Homebrew. Repair: run `curl -fsSL https://fno.sh | sh`, or build the front door from a clone with `cargo install --path crates/fno` (needs a **Rust toolchain**, `rustup`). When the front door is missing, a Claude Code session also reminds you. To see what is missing, run the zero-binary doctor from the installed plugin tree: `bash ~/.claude/plugins/cache/footnote/fno/*/scripts/install/bootstrap.sh`. It prints every prerequisite's state and exact fix as JSON. `--repair` runs the plugin's own installer and never edits shell rc files. `--from-source <checkout>` builds and installs from a clone.
 
 Inside Claude Code, type `/fno:` and skill autocomplete appears (`target`, `think`, `blueprint`, ...).
 
@@ -126,7 +136,7 @@ fno config doctor                                    # what resolved, and any su
 
 ### The settings to touch first
 
-These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno config schema --markdown` for the complete reference:
+These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno doctor schema --markdown` for the complete reference:
 
 | Key | What it does | Default |
 |-----|--------------|---------|
@@ -182,7 +192,7 @@ When a person runs the wizard, a preset sets the pace. The preset screen opens w
 
 ## Keeping fno on the machine: codesign and updates
 
-On macOS, `fno update` signs each binary it places, and the signature sets what every launch costs. A notarized binary from a CI release keeps its signature, since a local re-sign strips the notarization. The `fno` image (launchd launches it for the daemon lane) takes the Developer ID identity in your keychain. Its grants and its Login Items label survive every update. Every other binary is signed ad-hoc under a fixed identifier (dev.fno.fno, dev.fno.fno-agent, and so on). The fleet launches those several times a second. Under load, an un-notarized Developer ID copy of `fno` started in 9.7 s on average, against 7.3 s ad-hoc. An ad-hoc signature is keyed to the file hash. A permission granted to `fno` or `fno-agent` itself resets on update. A command run from a terminal uses the terminal's grants. Notarized release binaries remove the tradeoff. The real identity checks are `codesign --verify --strict` and the Authority chain in `codesign -dv`. An `spctl -a` rejection on a bare CLI binary comments on the file shape, never on the identity. The Python `fno` console script cannot carry this signature: it is a script, not a Mach-O binary. If the repository holds the two certificate secrets below, CI signs the macOS release binaries. If it also holds the three App Store Connect secrets, CI notarizes them. Without the certificate secrets, CI prints one notice and ships binaries without a Developer ID signature.
+On macOS, `fno update` signs each binary it places, and the signature sets what every launch costs. A notarized binary from a CI release keeps its signature, since a local re-sign strips the notarization. The `fno` image (launchd launches it for the daemon lane) takes the Developer ID identity in your keychain. Its grants and its Login Items label survive every update. Every other binary is signed ad-hoc under a fixed identifier (dev.fno.fno, dev.fno.fno-agent, and so on). The fleet launches those several times a second. Under load, an un-notarized Developer ID copy of `fno` started in 9.7 s on average, against 7.3 s ad-hoc. An ad-hoc signature is keyed to the file hash. A permission granted to `fno` or `fno-agent` itself resets on update. A command run from a terminal uses the terminal's grants. Notarized release binaries remove the tradeoff. The real identity checks are `codesign --verify --strict` and the Authority chain in `codesign -dv`. An `spctl -a` rejection on a bare CLI binary comments on the file shape, never on the identity. If the repository holds the two certificate secrets below, CI signs the macOS release binaries. If it also holds the three App Store Connect secrets, CI notarizes them. Without the certificate secrets, CI prints one notice and ships binaries without a Developer ID signature.
 
 | Secret | Holds |
 |---|---|
@@ -215,17 +225,44 @@ gh secret set APPLE_NOTARY_ISSUER_ID --repo fnodotdev/fno --body "<issuer-uuid>"
 
 ## Keeping fno up to date
 
-On a release install, run `fno update`. On a legacy wheel install (`uv tool install fno`, frozen at 0.4.8), `fno update` runs twice. The first run upgrades the wheel. The next run performs the move to the binary install in `~/.fno/install/bin`. On 0.4.4 and older, the first update stops with "Could not locate the fno CLI source", so run `uv tool upgrade fno` yourself first. After the move, `fno update` installs the newest GitHub release. A failed move names `fno update` and waits an hour before trying again. The plugin's session start runs the same move for a wheel whose plugin tree is newer. `fno update --adopt <dir>` is the staged-release door postinstall uses. Each release also ships a `min_supported` floor in `fno-release.json`. Below it, `fno` refuses every command except `fno update` and `fno doctor` with one line naming the fix. Plugin updates are separate: in Claude Code, run `/plugin update`.
+### Update a release install
 
-From a clone, the full refresh has three steps. `fno doctor update` refreshes the binaries. The long-running mux server and agents daemon keep old code until restarted:
+Run `fno update`. It installs the newest GitHub release. After it, run `fno restart` once. Your agents keep running. The update and the install line restart an older daemon themselves. Each release also sets the oldest version that still works. Below that version, `fno` refuses every command except `fno update` and `fno doctor`, and it prints the fix.
+
+Plugin updates are separate. In Claude Code, run `/plugin update`.
+
+### Update a source build
+
+From the clone, pull the changes and rebuild:
 
 ```bash
 git pull
-fno doctor update          # reinstall the Python CLI + cargo binaries (fno mux + fno-agent) from source
-fno agent session restart --mux   # restart the daemon AND the mux server onto the fresh binaries
+fno update             # rebuild the Rust binaries from the clone
+fno restart       # restart the daemon on the new build
 ```
 
-`fno agent session restart` on its own restarts only the agents daemon (PTY workers survive). The `--mux` flag also restarts the mux server, which is **destructive**: it ends live mux sessions, so it is opt-in. Reattach afterward. `fno doctor` flags a running mux server that predates the installed binary and reminds you to run it. In a running Claude Code session, bump the plugin (or relaunch) to pick up new skills and hooks after a pull.
+A running process keeps its old code until it restarts. `fno restart` restarts the agents daemon. It also restarts each mux server that has an old protocol version and shows no live pane. Your workers keep running.
+
+> **Warning:** `fno restart --mux` restarts every live mux server, including those that show live panes. Each attached screen disconnects, so attach again afterward. The panes keep running, and the command refuses to end a pane that cannot survive the restart. If `fno doctor` reports that a running mux server is older than the installed binary, use it. Otherwise, leave it out.
+
+In a running Claude Code session, update the plugin or start a new session to load new skills and hooks.
+
+### A source install that refuses to update
+
+A source install built before the Python removal refuses `fno update`. The installed binary asks for a `pyproject.toml` that the checkout no longer has. The check rides the installed binary, so no rebuild inside the checkout clears it. Install the published release instead:
+
+```bash
+curl -fsSL https://fno.sh | sh
+```
+
+The script installs the release tarball into `~/.fno/install/bin` and links it from `~/.local/bin`. If `PATH` lacks the directory, the script adds `~/.local/bin` to your shell profile (set `FNO_NO_MODIFY_PATH` to skip it). The script never removes an old `~/.cargo/bin/fno`. Check which binary wins: open a new terminal and run `command -v fno`. If it prints `~/.cargo/bin/fno`, the old cargo binary still comes first. Remove it with `cargo uninstall fno`, or put `~/.local/bin` first in `PATH`.
+
+### Move from the old Python wheel
+
+The wheel from `uv tool install fno` is frozen at 0.4.8. Run `fno update` twice. The first run upgrades the wheel. The second run installs the release binaries in `~/.fno/install/bin`.
+
+- If the first run stops with `Could not locate the fno CLI source`, run `uv tool upgrade fno`. Then run `fno update` again. Version 0.4.4 and older stop this way.
+- If the move fails, `fno` names the command and waits one hour before it tries again.
 
 ## Uninstall
 
@@ -240,13 +277,13 @@ fno uninstall --yes        # no question; needed when stdin is not a terminal
 It removes each item through its own uninstall command, in this order:
 
 1. The launchd agents (`~/Library/LaunchAgents/sh.fno.*.plist`), plus any autocorrect agents or crontab block an old install left.
-2. The Claude Code and Codex plugins, their `fno` or older `footnote` marketplaces, and the OpenCode plugin files.
+2. The Claude Code and Codex plugins, their `fno` or older `footnote` marketplaces, Claude Code's leftover copy of the plugin, and the OpenCode plugin files.
 3. The hooks fno added to `~/.claude/settings.json`, `~/.gemini/settings.json` and `~/.codex/config.toml`. Your own hooks stay.
 4. The `uv` tool, the Homebrew formula and the bootstrap cache. When the install script installed `uv` itself, `uv` is listed too.
-5. The daemon and the mux sessions, which it stops.
+5. The daemon and the mux sessions, which it stops. Then fno's own files in its cache folder (`~/Library/Caches/fno`, or `~/.cache/fno` on Linux). A file there that fno did not write stays, and the leftover list names it.
 6. The `cargo` binaries, `fno` last.
 
-`~/.fno` stays. `--purge` deletes it too, after you type `purge`. It holds your backlog and any worktrees under `~/.fno/worktrees`, so commit or push that work first. The run ends with a list of anything named fno that is still on `PATH`, in `LaunchAgents`, in a plugin cache or running. Exit 0 means that list is empty. It also names each `~/.local/bin` PATH line in your shell profiles by file and line. Other `uv` tools share that line, so uninstall never removes it, and it does not change the exit.
+`~/.fno` stays, and so do the logs in `~/.local/state/fno`. `--purge` deletes it too, after you type `purge`. It holds your backlog and any worktrees under `~/.fno/worktrees`, so commit or push that work first. The run ends with a list of anything named fno that is still on `PATH`, in `LaunchAgents`, in a plugin cache or running. Exit 0 means that list is empty. It also names each `~/.local/bin` PATH line in your shell profiles by file and line. Other `uv` tools share that line, so uninstall never removes it, and it does not change the exit.
 
 ## Next
 

@@ -31,6 +31,33 @@ fn hook_row(key: &str, plugin: &str, status: &str, enabled: bool) -> Value {
     })
 }
 
+/// A codex home whose marker vouches for the bundle its fno hooks load from.
+/// Returns the hooks file each `fno@fno` row names.
+fn staged_home(home: &Path) -> std::path::PathBuf {
+    let bundle = home.join("plugins/cache/fno/fno/0.3.0");
+    let hooks = bundle.join("hooks/codex-hooks.json");
+    std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    std::fs::write(&hooks, "{}").unwrap();
+    let digest = crate::codex_converge::payload_digest(&bundle).unwrap();
+    let marker = home.join("footnote/plugin-channel.json");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(
+        marker,
+        json!({"channel": "dev", "marketplace": "fno", "source": "/s", "payload_digest": digest})
+            .to_string(),
+    )
+    .unwrap();
+    hooks
+}
+
+fn staged_row(key: &str, hooks: &Path, status: &str, enabled: bool) -> Value {
+    let mut row = hook_row(key, "fno@fno", status, enabled);
+    row.as_object_mut()
+        .unwrap()
+        .insert("sourcePath".into(), json!(hooks));
+    row
+}
+
 /// Complete the app-server handshake on the server side, read one request,
 /// and hand back the socket so the test scripts the reply.
 async fn accept_initialized(listener: UnixListener) -> WebSocketStream<UnixStream> {
@@ -100,6 +127,7 @@ async fn trust_check_counts_every_state_over_a_fake_daemon() {
 #[tokio::test]
 async fn trust_writes_only_untrusted_enabled_fno_hooks_then_rereads() {
     let temp = tempfile::tempdir().unwrap();
+    let hooks = staged_home(temp.path());
     let socket = temp.path().join("codex.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
@@ -108,10 +136,11 @@ async fn trust_writes_only_untrusted_enabled_fno_hooks_then_rereads() {
         assert_eq!(list["method"], "hooks/list");
         ws.send(Message::Text(
             json!({"id":"fno-hook-trust-list","result":{"data":[{"hooks":[
-                hook_row("fno@fno:session_start:0", "fno@fno", "trusted", true),
-                hook_row("fno@fno:stop:0", "fno@fno", "modified", true),
-                hook_row("fno@fno:pre_tool_use:0", "fno@fno", "untrusted", true),
-                hook_row("fno@fno:session_end:0", "fno@fno", "modified", false),
+                staged_row("fno@fno:session_start:0", &hooks, "trusted", true),
+                staged_row("fno@fno:stop:0", &hooks, "modified", true),
+                staged_row("fno@fno:pre_tool_use:0", &hooks, "untrusted", true),
+                staged_row("fno@fno:session_end:0", &hooks, "modified", false),
+                hook_row("fno@footnote:stop:0", "fno@footnote", "untrusted", true),
                 hook_row("x", "other@x", "untrusted", true)
             ]}]}})
             .to_string()
@@ -125,8 +154,8 @@ async fn trust_writes_only_untrusted_enabled_fno_hooks_then_rereads() {
         let edit = &write["params"]["edits"][0];
         assert_eq!(edit["keyPath"], "hooks.state");
         assert_eq!(edit["mergeStrategy"], "upsert");
-        // Only the enabled, not-yet-trusted fno rows: never the disabled row,
-        // the already-trusted one, or another plugin's row.
+        // Only the enabled, not-yet-trusted fno@fno rows: never the disabled
+        // row, the already-trusted one, a legacy fno plugin or another plugin.
         assert_eq!(
             edit["value"],
             json!({
@@ -161,6 +190,36 @@ async fn trust_writes_only_untrusted_enabled_fno_hooks_then_rereads() {
     assert_eq!(report.trusted, 3);
     assert_eq!(report.not_trusted, 0);
     assert!(report.reason.is_none());
+    assert_eq!(report.failure(), None);
+}
+
+/// The fake answers one listing and then hangs up, so a trust write would
+/// fail the flow instead of returning a report.
+#[tokio::test]
+async fn a_bundle_that_moved_since_the_install_is_never_trusted() {
+    let temp = tempfile::tempdir().unwrap();
+    let hooks = staged_home(temp.path());
+    std::fs::write(&hooks, r#"{"hooks":{}}"#).unwrap();
+    let socket = temp.path().join("codex.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_initialized(listener).await;
+        next_request(&mut ws).await;
+        let rows = [staged_row("fno@fno:stop:0", &hooks, "modified", true)];
+        ws.send(Message::Text(
+            json!({"id":"fno-hook-trust-list","result":{"data":[{"hooks":rows}]}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    });
+    let report = super::trust_flow(&socket, temp.path(), true).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(report.status, "untrusted");
+    let line = report.failure().unwrap();
+    assert!(line.contains("refuses 1 of 1 fno hooks"), "{line}");
+    assert!(line.contains("differs from the bytes fno staged"), "{line}");
 }
 
 #[tokio::test]
@@ -217,6 +276,8 @@ async fn an_empty_hooks_list_reports_ok_with_zero_counts() {
     assert_eq!(report.not_trusted, 0);
     assert_eq!(report.disabled, 0);
     assert!(report.reason.is_none());
+    // After an install, no fno hook at all means Codex is not reading it.
+    assert!(report.failure().unwrap().contains("lists no fno hooks"));
 }
 
 #[test]
@@ -258,4 +319,25 @@ fn counts_bucket_every_trust_state() {
     assert_eq!(report.not_trusted, 3);
     assert_eq!(report.checked, 4);
     assert_eq!(report.disabled, 1);
+}
+
+#[test]
+fn only_a_measured_refusal_stops_a_spawn_and_it_names_the_fix() {
+    let mut report = HookTrustReport::counts(&[]);
+    assert_eq!(refusal_of(&report), None);
+    report.status = "error";
+    assert_eq!(refusal_of(&report), None, "no answer is no refusal");
+    report.status = "untrusted";
+    (report.not_trusted, report.checked) = (42, 42);
+    let text = refusal_of(&report).unwrap();
+    assert!(text.contains("42 of 42"), "{text}");
+    assert!(text.contains("fno doctor --codex-hooks --fix"), "{text}");
+    assert!(text.contains("under 0.148.0"), "{text}");
+    assert!(text.contains("bypass_hook_trust=false"), "{text}");
+
+    let flag = vec!["--dangerously-bypass-hook-trust".to_string()];
+    let off = vec!["-c".to_string(), "bypass_hook_trust = false".to_string()];
+    assert!(bypasses_hook_trust(&flag, &[]));
+    assert!(!bypasses_hook_trust(&flag, &off));
+    assert!(!bypasses_hook_trust(&[], &[]), "an old codex has no flag");
 }

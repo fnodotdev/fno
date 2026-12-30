@@ -19,7 +19,7 @@ for candidate in \
     "$PWD/crates/fno-agent/target/debug/fno-agent"; do
     [ -n "$candidate" ] || continue
     [ -x "$candidate" ] || continue
-    printf '%s' "$PAYLOAD" | "$candidate" hook posttooluse-bash >/dev/null 2>&1
+    printf '%s' "$PAYLOAD" 2>/dev/null | "$candidate" hook posttooluse-bash >/dev/null 2>&1
     rc=$?
     [ "$rc" -le 1 ] && exit 0
 done

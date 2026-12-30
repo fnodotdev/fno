@@ -158,7 +158,7 @@ pub(super) fn build_block_reason(
                 "PR is closed. Reopen with `gh pr reopen`, or create a new PR: `gh pr create`. If this deliverable owes no PR, restart with `fno do target init --advisory`, or set `gates: advisory` in the plan frontmatter."
             }
             PrState::None => {
-                "No PR for HEAD yet. An unplanned node plans first (`/fno:blueprint <node>`) and commits; then create one: `/fno:ship pr create`, or `gh pr create`. If this deliverable owes no PR, restart with `fno do target init --advisory`, or set `gates: advisory` in the plan frontmatter."
+                "No PR for HEAD yet. An unplanned node is scoped first and committed: on opus, fable, gpt-5.6-sol or gpt-6-astra run `/fno:blueprint <node>`, on any other model write the ask and unknowns on the node and build; then create one: `/fno:ship pr create`, or `gh pr create`. If this deliverable owes no PR, restart with `fno do target init --advisory`, or set `gates: advisory` in the plan frontmatter."
             }
             _ => "PR state is not open or merged - verify on GitHub and update locally",
         };

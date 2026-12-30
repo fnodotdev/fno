@@ -77,6 +77,7 @@ fn quoted_and_bare_tags_are_prose_not_intent() {
             pr: None,
             timeout: Some("15m".into()),
             task_id: None,
+            on: None,
         }
     );
     assert_eq!(
@@ -86,6 +87,7 @@ fn quoted_and_bare_tags_are_prose_not_intent() {
             pr: None,
             timeout: Some("15m".into()),
             task_id: None,
+            on: None,
         }
     );
     assert_eq!(

@@ -5,8 +5,8 @@
 #       [--window-size smallest|latest|largest] [--peer 120x40] [--no-fit]
 #       [--hold] [--group <axis>] [--remote-pane] [--web [--web-port <port>]]
 #       [--hold] [--group <axis>] [--remote-pane] [--flat-pins] [--sort <col:dir>] [--layout list] [--lead-nesting] [--holds]
-#       [--install-card data|code] [--mod-pane review-ledger] [--app [--app-theme <theme>]]
-#       [--app-mode chat|terminal] [--board-family]
+#       [--install-card data|code] [--mod-pane review-ledger|review-desk] [--app [--app-theme <theme>]]
+#       [--app-mode chat|terminal] [--board-family] [--worktree-thread]
 #
 # Builds a throwaway server in a temp state root: its own config, graph,
 # agent registry, view prefs and socket dir. It seeds invented backlog nodes,
@@ -90,16 +90,21 @@ FNO_DEMO_LEAD_NESTING=""
 # --second-workspace adds `notes` (open), `archive` (folded by hand) and `ledger`
 # (mostly exited, so it paints the live-only caret) beside the active `checkout`.
 FNO_DEMO_SECOND_WS=""
+# --worktree-thread adds a parent-folder workspace (~/code) and one working
+# thread in a linked worktree of the checkout that sits outside it, so the
+# shot shows which workspace the worktree session groups under.
+FNO_DEMO_WORKTREE_THREAD=""
 # --board-family seeds the epic family a board-frame doc shot needs: parents,
 # children, one completed child, plus a details node carrying plan, PR, two
 # adoptable sessions and a comment, so the backlog views paint the full
 # detail panel without one live-system fact.
 BOARD_FAMILY=""
-# --install-card data|code runs a real `fno config plugins install` of a
+# --install-card data|code runs a real `fno config plugin install` of a
 # throwaway local pack in the first pane, so the shot shows its consent card.
 INSTALL_CARD=""
 # --mod-pane review-ledger activates the first-party pack and opens that feed
-# mod in the first pane over invented review_attestation rows.
+# mod in the first pane over invented review_attestation rows. review-desk
+# grafts the same pack's layout at a fresh pane instead, over the same rows.
 MOD_PANE=""
 for a in "$@"; do
   if [ "$PREV" = "--out" ]; then
@@ -136,6 +141,8 @@ for a in "$@"; do
     :
   elif [ "$a" = "--second-workspace" ]; then
     export FNO_DEMO_SECOND_WS=1
+  elif [ "$a" = "--worktree-thread" ]; then
+    export FNO_DEMO_WORKTREE_THREAD=1
   elif [ "$a" = "--board-family" ]; then
     BOARD_FAMILY=1
   elif [ "$a" = "--lead-nesting" ]; then
@@ -154,7 +161,6 @@ for a in "$@"; do
     WEB=1
   elif [ "$a" = "--app" ]; then
     APP=1
-    export FNO_DEMO_APP=1
   elif [ "$a" = "--no-fit" ]; then
     FIT=()
   else
@@ -163,8 +169,8 @@ for a in "$@"; do
   PREV="$a"
 done
 case "$MOD_PANE" in
-  ""|review-ledger) ;;
-  *) echo "mux-demo-snapshot: --mod-pane supports: review-ledger" >&2; exit 2 ;;
+  ""|review-ledger|review-desk) ;;
+  *) echo "mux-demo-snapshot: --mod-pane supports: review-ledger, review-desk" >&2; exit 2 ;;
 esac
 export FNO_DEMO_FLATPINS FNO_DEMO_SORT FNO_DEMO_LAYOUT FNO_DEMO_LEAD_NESTING FNO_DEMO_HOLDS FNO_DEMO_DND
 # bash 3.2 (stock macOS) reads an empty array under set -u as unbound.
@@ -186,6 +192,12 @@ cleanup() {
   # the tool calls below, and a serve has no children of its own to orphan.
   for sp in "${WARM_PID:-}" "${SERVE_PID:-}" "${WEB_PID:-}"; do
     [ -n "$sp" ] && kill -TERM "$sp" 2>/dev/null || true
+  done
+  # A pane run into a new folder opens a workspace whose first shell no run
+  # returned: the server's own list names it, and it is this rig's server.
+  for p in $("$FNO" mux pane ls --server "$SERVER" --json 2>/dev/null \
+    | python3 -c 'import json,sys; print(" ".join(str(p.get("pane_id", p.get("id", ""))) for p in json.load(sys.stdin)))' 2>/dev/null); do
+    PANES+=("$p")
   done
   for p in "${PANES[@]+"${PANES[@]}"}"; do
     "$FNO" mux pane kill "$p" --server "$SERVER" >/dev/null 2>&1 || true
@@ -218,11 +230,13 @@ cleanup() {
   # landing as the proof runs, so give the dying members a short grace
   # before reading the table; a member mid-death is not a stray. Killing a
   # real survivor by pattern could hit another session's process, so the
-  # root stays and the survivors are named instead.
-  local gi
-  for gi in 1 2 3 4 5 6 7 8; do
+  # root stays and the survivors are named instead. A killed keeper worker
+  # takes seconds to exit on a loaded host, so the grace runs to 10s.
+  local gi=0
+  while [ "$gi" -lt 40 ]; do
     pgrep -f -- "$ROOT/" >/dev/null 2>&1 || break
     sleep 0.25
+    gi=$((gi + 1))
   done
   if pgrep -f -- "$ROOT/" >/dev/null 2>&1; then
     echo "mux-demo-snapshot: processes this rig did not track still name $ROOT; root kept:" >&2
@@ -627,6 +641,11 @@ if [ -n "$FNO_DEMO_SECOND_WS" ]; then
     git init -q -b main "$ROOT/code/$extra"
   done
 fi
+if [ -n "$FNO_DEMO_WORKTREE_THREAD" ]; then
+  git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m demo
+  git worktree add -q -b demo-wt "$ROOT/code/.trees/x-demo"
+fi
 # Invented work. The board's lanes come from priority, and its scope from
 # the server's project, so these stay unscoped.
 IDS=()
@@ -769,7 +788,7 @@ for i in 0 1 2; do
   # identity", skips the claim, and the board's sweep surfaces the gap
   # as a live error in the shot.
   "$FNO" backlog session add "${IDS[$i]}" --phase execute --harness "${HARNESSES[$i]}" --session-id "${SIDS[$i]}" >/dev/null
-  "$FNO" agents claim acquire "node:${IDS[$i]}" --holder "target-session:${SIDS[$i]}" --ttl 2h --pid-unavailable >/dev/null
+  "$FNO" agent claim acquire "node:${IDS[$i]}" --holder "target-session:${SIDS[$i]}" --ttl 2h --pid-unavailable >/dev/null
 done
 # The selected card carries a plan and a rank. --operator: this script is
 # the operator's own tool, writing a graph that dies with the shot.
@@ -920,7 +939,7 @@ YAML
   git -C "$PACK" -c commit.gpgsign=false \
     commit --quiet -m "demo pack"
   run --cwd "$ROOT/code/checkout" -- \
-    sh -c "'$FNO' config plugins install 'file://$PACK'; while :; do sleep 1; done"
+    sh -c "'$FNO' config plugin install 'file://$PACK'; while :; do sleep 1; done"
   run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
     sh -c "$(show codex)"
   RUN_AT="${PANES[1]}"
@@ -948,12 +967,22 @@ with open(f"{root}/.fno/events.jsonl", "w") as f:
             "verdict": verdict, "review_round": rnd,
             "findings_blocking": blocking, "findings_nonblocking": 0}}) + "\n")
 PY
-  "$FNO" config plugins activate "$REPO_ROOT/plugins/fno-panels" >/dev/null
-  run --cwd "$ROOT/code/checkout" -- \
-    sh -c "'$FNO' config plugins open fno-panels/review-ledger; while :; do sleep 1; done"
-  run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
-    sh -c "$(show codex)"
-  RUN_AT="${PANES[1]}"
+  "$FNO" config plugin activate "$REPO_ROOT/plugins/fno-panels" >/dev/null
+  if [ "$MOD_PANE" = review-desk ]; then
+    # The real --layout graft task 2.1 built, so the shot is the production
+    # geometry (caller at weight 2, review-ledger at weight 1), not a
+    # hand-built stand-in split.
+    run --cwd "$ROOT/code/checkout" -- sh -c "$(show codex)"
+    "$FNO" mux layout graft --server "$SERVER" --at "${PANES[0]}" \
+      --layout fno-panels/review-desk >/dev/null
+    RUN_AT="${PANES[0]}"
+  else
+    run --cwd "$ROOT/code/checkout" -- \
+      sh -c "'$FNO' config plugin open fno-panels/review-ledger; while :; do sleep 1; done"
+    run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
+      sh -c "$(show codex)"
+    RUN_AT="${PANES[1]}"
+  fi
 elif [ -n "$REMOTE_PANE" ]; then
   run --cwd "$ROOT/code/checkout" -- \
     env FNO_AGENT_SELF=kestrel@mac2 sh -c "$(show remote)"
@@ -974,6 +1003,9 @@ if [ -n "$FNO_DEMO_SECOND_WS" ]; then
   run --cwd "$ROOT/code/archive" -- sh -c "$(show opencode)"
   run --cwd "$ROOT/code/ledger" -- sh -c "$(show claude)"
 fi
+if [ -n "$FNO_DEMO_WORKTREE_THREAD" ]; then
+  run --cwd "$ROOT/code" -- sh -c "$(show claude)"
+fi
 # The registry seed skips the seat pane: its row count shifts by one.
 SEED_OFF=0
 if [ -n "$REMOTE_PANE" ] || [ -n "$INSTALL_CARD" ]; then
@@ -988,79 +1020,41 @@ fi
 # rows live in the graph store's registry table, and the document envelope
 # they fold into rides beside them in registry_meta. A seed that writes rows
 # without the envelope reads as InvalidData, i.e. no registry at all.
-# The mux server reads each agent's running cost and tokens from the daemon's
-# agent.list RPC. This stub answers that one call: invented readings for the
-# seeded rows, and for any row the world GAINED since seeding (a composer
-# launch) facts computed from the row's own transcript, so the launched row
-# shows model, cost, tokens and age like its neighbors. The server finds it
-# at supervisor.sock under FNO_AGENT_HOME; cleanup kills it with the root's
-# other processes, because its argv names the root.
+# The mux server reads each agent's truth age from the daemon's agent.list
+# RPC. This stub answers that one call from the registry rows the seed
+# wrote: each row's own last_message_at becomes last_event_at and its age
+# against the demo epoch, so the seed is the only writer of an age. No cost,
+# tokens, model or basis is served, so no other cell moves. The server finds
+# it at supervisor.sock under FNO_AGENT_HOME; cleanup kills it with the
+# root's other processes, because its argv names the root.
 cat >"$ROOT/fleetbin/agents-stub.py" <<'PY'
-import json, os, socket, struct, sys, time
-path, sids = sys.argv[1], sys.argv[2:5]
-# The last column is seconds since the agent last acted, so no two read alike.
-rows = [
-    ("archer", sids[1], 8130, 402000, 64),
-    ("scout", sids[0], 4497, 184000, 380),
-    ("reviewer", sids[2], 312, 21000, 175),
-    ("pager", None, 126, 52000, 840),
-    ("scribe", None, 88, 9000, 2290),
-]
-static_names = {r[0] for r in rows}
-agents = []
-for name, sid, cost, tokens, age in rows:
-    row = {"name": name, "session_cost_cents": cost, "session_tokens": tokens,
-           "last_activity_age_s": age}
-    if sid:
-        row["harness_session_id"] = sid
-    agents.append(row)
+import datetime, json, os, socket, sqlite3, struct, sys
 
-def launched_rows():
-    # Rows the world gained after seeding: a composer launch writes one into
-    # the graph store. Its facts come from the transcript the shim wrote.
-    out = []
+path = sys.argv[1]
+
+def registry_rows():
     db = os.environ.get("FNO_DEMO_GRAPH", "")
-    projects = os.environ.get("FNO_CLAUDE_PROJECTS_DIR", "")
     epoch = int(os.environ.get("FNO_DEMO_EPOCH", "0") or 0)
-    if not db or not projects:
+    out = []
+    if not db:
         return out
-    import sqlite3
     try:
         conn = sqlite3.connect(db)
-        for ident, payload in conn.execute("SELECT identity, payload FROM registry"):
+        for (payload,) in conn.execute("SELECT payload FROM registry ORDER BY identity"):
             try:
                 src = json.loads(payload)
             except ValueError:
                 continue
-            name = src.get("name")
-            if not name or name in static_names:
+            name, at = src.get("name"), src.get("last_message_at")
+            if not name or not at:
                 continue
-            row = {"name": name}
-            sid = src.get("harness_session_id") or ""
-            if sid:
-                row["harness_session_id"] = sid
-            transcript = os.path.join(
-                projects, (src.get("cwd") or "").replace("/", "-"), sid + ".jsonl"
-            ) if sid and src.get("cwd") else ""
-            if transcript and os.path.exists(transcript):
-                row["last_activity_age_s"] = max(0, epoch - int(os.stat(transcript).st_mtime))
-                inp = outp = 0
-                model = None
-                with open(transcript) as f:
-                    for line in f:
-                        try:
-                            j = json.loads(line)
-                        except ValueError:
-                            continue
-                        msg = j.get("message") or {}
-                        usage = msg.get("usage") or {}
-                        inp += usage.get("input_tokens") or 0
-                        outp += usage.get("output_tokens") or 0
-                        model = msg.get("model") or model
-                row["session_tokens"] = inp + outp
-                row["session_cost_cents"] = round(inp * 3e-4 + outp * 15e-4, 2)
-                if model:
-                    row["observed_model"] = {"kind": "observed", "model": model}
+            stamp = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc
+            ).timestamp()
+            row = {"name": name, "last_event_at": at,
+                   "last_activity_age_s": max(0, epoch - int(stamp))}
+            if src.get("harness_session_id"):
+                row["harness_session_id"] = src["harness_session_id"]
             out.append(row)
         conn.close()
     except Exception:
@@ -1068,7 +1062,7 @@ def launched_rows():
     return out
 
 def answer():
-    return {"id": 1, "result": {"agents": agents + launched_rows()}}
+    return {"id": 1, "result": {"agents": registry_rows()}}
 
 err = json.dumps({"id": 1, "error": "demo stub answers agent.list only"}).encode()
 if os.path.exists(path):
@@ -1093,45 +1087,13 @@ while True:
             method = json.loads(req).get("method")
         except ValueError:
             method = None
-        if method == "agent.list":
-            out = json.dumps(answer()).encode()
-        else:
-            out = err
+        out = json.dumps(answer()).encode() if method == "agent.list" else err
         conn.sendall(struct.pack("<I", len(out)) + out)
     conn.close()
 PY
-# Only the desktop app shots get it: the mux shots keep their cards as they were.
-if [ -n "$APP" ]; then
-  FNO_DEMO_GRAPH="$ROOT/.fno/db/graph.db" \
-    python3 "$ROOT/fleetbin/agents-stub.py" "$FNO_AGENT_HOME/supervisor.sock" "${SIDS[@]}" >/dev/null 2>&1 &
-  STUB_PID=$!
-  # The launch's post-create preflight reads Claude's daemon roster and
-  # proves its supervisor pid is a live process holding a worker whose
-  # ptySock walks up to a control.sock. No real daemon exists here, so the
-  # seed plays one: this script's pid (alive for the whole shot window) and
-  # scout's session behind a control.sock the seed creates.
-  DAEMOND="$ROOT/.claude/daemon"
-  mkdir -p "$DAEMOND/fake-pty/spare"
-  : > "$DAEMOND/fake-pty/control.sock"
-  python3 - "$DAEMOND/roster.json" "$$" "$ROOT/code/checkout" <<'PY'
-import json, os, sys
-path, pid, cwd = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-base = path.rsplit("/", 1)[0]
-worker = {
-    "sessionId": "7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6",
-    "pid": pid, "cwd": cwd,
-    "ptySock": base + "/fake-pty/spare/7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6.sock",
-}
-roster = {
-    "proto": 1,
-    "supervisorPid": pid,
-    "updatedAt": int(os.environ.get("FNO_DEMO_EPOCH", "0") or 0),
-    "workers": {"7d1e2f3a": worker},
-}
-with open(path, "w") as f:
-    json.dump(roster, f)
-PY
-fi
+FNO_DEMO_GRAPH="$ROOT/.fno/db/graph.db" \
+  python3 "$ROOT/fleetbin/agents-stub.py" "$FNO_AGENT_HOME/supervisor.sock" >/dev/null 2>&1 &
+STUB_PID=$!
 python3 - "$ROOT/.fno/db/graph.db" "$SERVER" "$ROOT/code/checkout" "$SEED_OFF" "${SIDS[@]}" "${PANES[@]}" <<'PY'
 import json, os, sys, datetime
 db, server, cwd, seed_off = sys.argv[1:5]
@@ -1193,22 +1155,19 @@ agents = [
 # --flat-pins adds the pin-order fixture: two pinned leads with
 # workers and one unpinned lead. The names sort atlas, orion, vega, so a
 # name sort that ignored pins would open on the unpinned row.
-# The app shots age each agent: minutes since its last message and since it
-# started, so no two rows read the same and none reads 0s.
-if os.environ.get("FNO_DEMO_APP"):
-    epoch = int(os.environ["FNO_DEMO_EPOCH"])
-    def ago(mins):
-        return datetime.datetime.fromtimestamp(
-            epoch - mins * 60, datetime.timezone.utc
-        ).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ages = {"archer": (1, 47), "scout": (6, 132), "reviewer": (3, 21),
-            "pager": (14, 95), "scribe": (38, 260), "rowan": (9, 410),
-            "wren": (22, 305), "planner": (64, 180), "indexer": (120, 600),
-            "migrator": (240, 900)}
-    for a in agents:
-        if a["name"] in ages:
-            last, up = ages[a["name"]]
-            a["last_message_at"], a["created_at"] = ago(last), ago(up)
+# Each seeded agent carries a distinct truth age, so no row reads 0s: the
+# last turn lies 60s plus a step back, strictly more for earlier names (all
+# under the 600s working bound), and the row started a few hours before it.
+# The agent.list stub derives its ages from these stamps.
+epoch = int(os.environ["FNO_DEMO_EPOCH"])
+def ago(secs):
+    return datetime.datetime.fromtimestamp(
+        epoch - secs, datetime.timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+step = max(1, 520 // max(len(agents) - 1, 1))
+for rank, a in enumerate(sorted(agents, key=lambda r: r["name"])):
+    last = 60 + step * (len(agents) - 1 - rank)
+    a["last_message_at"], a["created_at"] = ago(last), ago(3 * 3600 + last)
 if os.environ.get("FNO_DEMO_FLATPINS"):
     # Working, so no idle fold hides a row the shot exists to show.
     live = {"inside_leg": {"state": "working", "seq": 1, "received_at": now}}
@@ -1222,17 +1181,25 @@ if os.environ.get("FNO_DEMO_FLATPINS"):
     agents += [
         lead("atlas", "demo-sid-atlas"),
         worker("atlas-w1", "demo-sid-atlas", "demo-sid-atlas-w1"),
-        lead("orion", "demo-sid-orion"),
+        lead("orion", "demo-sid-orion") | {"command_code": "t"},
         worker("orion-w1", "demo-sid-orion", "demo-sid-orion-w1"),
         worker("orion-w2", "demo-sid-orion", "demo-sid-orion-w2"),
         lead("vega", "demo-sid-vega"),
-        worker("vega-w1", "demo-sid-vega", "demo-sid-vega-w1"),
+        worker("vega-w1", "demo-sid-vega", "demo-sid-vega-w1") | {"command_code": "bp"},
     ]
 # --holds adds the hold fixture: keeper carries a live conversation hold
 # (the fno-mail hold record), sentinel carries the user-set do-not-disturb
 # hold the row menu's arm writes, sentry takes mail only (the register
 # door's bus-only capability), and eval-once is a headless one-shot that
 # paints no row.
+# The board's reply session: a registry name the requests fold resolves,
+# headless so no sideline row shifts.
+agents += [
+    thread("t-board-worker", "claude", "idle")
+    | {"inside_leg": {"state": "working", "seq": 1, "received_at": now},
+       "substrate": "headless",
+       "harness_session_id": "2222bbbb-2222-4bbb-9bbb-bbbbbbbbbb2"},
+]
 if os.environ.get("FNO_DEMO_HOLDS"):
     live = {"inside_leg": {"state": "working", "seq": 1, "received_at": now}}
     hold_dir = os.path.join(os.path.dirname(db), "mail", "mail-hold")
@@ -1273,6 +1240,14 @@ if os.environ.get("FNO_DEMO_DND"):
     with open(os.path.join(hold_dir, pager_sid + ".json"), "w") as f:
         json.dump({"session": pager_sid, "until": ceiling, "set_by": "user",
                    "reason": "sideline_menu", "clock": {"kind": "wall"}}, f)
+if os.environ.get("FNO_DEMO_WORKTREE_THREAD"):
+    code = cwd.rsplit("/", 1)[0]
+    agents += [
+        thread("wt-worker", "claude", "idle", attach="demo-wt-worker") | {
+            "cwd": code + "/.trees/x-demo",
+            "inside_leg": {"state": "working", "seq": 1, "received_at": now},
+            "harness_session_id": "demo-sid-wt-worker"},
+    ]
 if os.environ.get("FNO_DEMO_SECOND_WS"):
     ledger = cwd.rsplit("/", 1)[0] + "/ledger"
     agents += [
@@ -1472,6 +1447,13 @@ write("chat-demo-keys", [
 write("chat-demo-scope", [
     msg(3, 21, "wren", "archer", "Webhook retry landed behind a flag; the dead-letter queue drains nightly."),
 ])
+# A live agent and an exited one mailing each other: the chat lists on the
+# same tab from either side. The shots open it as fmail-demo-15 (migrator
+# selected) and fmail-demo-16 (wren selected).
+write("chat-demo-migrate", [
+    msg(15, 30, "wren", "migrator", "Is the ledger backfill done before the schema flip?"),
+    msg(16, 28, "migrator", "wren", "Done: 41,200 rows moved, checksums match. Exiting."),
+])
 # Broadcasts: an announce row lands on the bell (fleet-incident) or the #fno
 # channel (a lead's team row). A plain send to fleet: never does, and a pair
 # row it is not, so the demo seeds real announce rows.
@@ -1584,7 +1566,7 @@ for sid, body in marks.items():
 PY
 
 # FNO_DEMO_PIN=1 pins the scout row: a keep marker on its session id, the
-# file `fno agent reap --keep` writes.
+# file `fno agent registry reap --keep` writes.
 if [ -n "${FNO_DEMO_PIN:-}" ]; then
   mkdir -p "$FNO_AGENT_HOME/keep"
   printf '{"session_id":"%s","name":"scout","set_at":"2026-10-28T12:00:00Z","set_by":"human"}' \
@@ -1665,8 +1647,57 @@ TR_B="$ROOT/transcript-answered.jsonl"
   printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"${TS_BASE}:01.000Z\",\"message\":{\"role\":\"assistant\",\"content\":\"landed in #4621; both asks share the mention\"},\"stop_reason\":\"end_turn\"}"
 } > "$TR_B"
 printf '{"transcript": "%s"}\n' "$TR_A" > "$CAPTURE/aaa11111-1111-4aaa-9aaa-aaaaaaaaaaa1.scan.json"
+# The board's fixture asks: seven rows so the leaderboard reads as a board,
+# one of each judged outcome - one linked ask typed in four sessions
+# (the rank leader, acknowledged but forgotten), one re-ask of a done node
+# (regression), one solved ask on a second done node, one lost bare ask,
+# one bare ask with a reply, and a pair sharing a PR mention for the
+# by-topic toggle (one ask pasted under a markdown heading). The repeats
+# carry their own date: the open-days the row shows is now minus the
+# newest ask.
+# The fold's 30-day window reads the wall clock, so the board's asks are
+# dated back from now, not from the pinned demo epoch: rows never age out.
+board_day() { python3 -c 'import datetime, sys; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%d"))' "$1"; }
+D25="$(board_day 25)"; D21="$(board_day 21)"; D18="$(board_day 18)"
+BOARD_A="$ROOT/transcript-board-ask.jsonl"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D25}T08:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"ship the requests board on the hq page and the mux this week\"}}" > "$BOARD_A"
+BOARD_B1="$ROOT/transcript-board-rep1.jsonl"
+BOARD_B2="$ROOT/transcript-board-rep2.jsonl"
+BOARD_B3="$ROOT/transcript-board-rep3.jsonl"
+BOARD_B4="$ROOT/transcript-board-rep4.jsonl"
+REP_TEXT="what blocks ${IDS[0]} on the requests board"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D21}T09:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"$REP_TEXT\"}}" > "$BOARD_B1"
+{
+  printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D21}T09:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"$REP_TEXT\"}}"
+  printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"${D21}T09:01:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":\"the fold landed in #483; the board paints this week\"},\"stop_reason\":\"end_turn\"}"
+} > "$BOARD_B2"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D21}T10:30:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"$REP_TEXT\"}}" > "$BOARD_B3"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D21}T14:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"$REP_TEXT\"}}" > "$BOARD_B4"
+"$FNO" backlog done "${IDS[11]}" --force --reason "demo fixture done node for the regression row" --note "demo fixture completed node" --skip-stamp >/dev/null
+"$FNO" backlog done "${IDS[10]}" --force --reason "demo fixture solved node for the outcome rows" --note "demo fixture completed node" --skip-stamp >/dev/null
+BOARD_R="$ROOT/transcript-board-regress.jsonl"
+RNOW="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:00.000Z"))')"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"$RNOW\",\"message\":{\"role\":\"user\",\"content\":\"did ${IDS[11]} land already\"}}" > "$BOARD_R"
+BOARD_T1="$ROOT/transcript-board-rel1.jsonl"
+BOARD_T2="$ROOT/transcript-board-rel2.jsonl"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D25}T08:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"## merge #483 and cut the release notes today\"}}" > "$BOARD_T1"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D25}T08:00:30.000Z\",\"message\":{\"role\":\"user\",\"content\":\"the release notes for #483 are still missing\"}}" > "$BOARD_T2"
 printf '{"transcript": "%s"}\n' "$TR_B" > "$CAPTURE/bbb22222-2222-4bbb-9bbb-bbbbbbbbbb2.scan.json"
-touch "$TR_A" "$TR_B"
+BOARD_SOLVED="$ROOT/transcript-board-solved.jsonl"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D18}T09:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"close out the ${IDS[10]} doc gaps\"}}" > "$BOARD_SOLVED"
+BOARD_LOST="$ROOT/transcript-board-loss.jsonl"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"${D18}T10:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"write the onboarding guide for new machines\"}}" > "$BOARD_LOST"
+BOARD_SIDS=(ccc33333-3333-4ccc-9ccc-ccccccccccc3 1111aaaa-1111-4aaa-9aaa-aaaaaaaaaaa1 2222bbbb-2222-4bbb-9bbb-bbbbbbbbbb2 3333cccc-3333-4ccc-9ccc-ccccccccccc3 4444dddd-4444-4ddd-9ddd-ddddddddddd4 eeee5555-5555-4eee-9eee-eeeeeeeeeee5 ffff6666-6666-4fff-9fff-fffffffffff6 abab7777-7777-4aba-9aba-abababababa7 cccc8888-8888-4ccc-9ccc-ccccccccccc8 dddd9999-9999-4ddd-9ddd-dddddddddd9)
+BOARD_FILES=("$BOARD_A" "$BOARD_B1" "$BOARD_B2" "$BOARD_B3" "$BOARD_B4" "$BOARD_R" "$BOARD_T1" "$BOARD_T2" "$BOARD_SOLVED" "$BOARD_LOST")
+# The windowed requests fold (ask_turns_since) enumerates transcripts under
+# FNO_CLAUDE_PROJECTS_DIR, not the capture-dir scan files (those feed only
+# the unwindowed asks walk), so every board ask lands in both places.
+BOARD_SLUG="demo"
+mkdir -p "$FNO_CLAUDE_PROJECTS_DIR/$BOARD_SLUG"
+for i in "${!BOARD_SIDS[@]}"; do
+  cp "${BOARD_FILES[$i]}" "$FNO_CLAUDE_PROJECTS_DIR/$BOARD_SLUG/${BOARD_SIDS[$i]}.jsonl"
+  printf '{"transcript": "%s"}\n' "${BOARD_FILES[$i]}" > "$CAPTURE/${BOARD_SIDS[$i]}.scan.json"
+done
 
 sleep 6
 

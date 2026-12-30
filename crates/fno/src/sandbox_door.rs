@@ -115,7 +115,7 @@ fn refused(words: &[&str]) -> String {
     format!(
         "`fno {}` has no sandbox op. A sandboxed worker may run fno backlog get and note, \
          fno do target start and status, fno agent claim status, fno do plan settle, \
-         fno agent mail send, fno do pr push, create, status, comments and reply. \
+         fno mail send, fno do pr push, create, status, comments and reply. \
          The lead does everything else, including merge, review attestation, spawn and \
          backlog updates.",
         words.iter().take(3).copied().collect::<Vec<_>>().join(" ")

@@ -8,7 +8,7 @@
 //! presence-preserving `Value`; string-only readers take the typed string.
 //! docs/rust-style.md R1.
 
-use crate::lenient_de::{opt_bool, opt_i64, opt_string, opt_value_present};
+use crate::lenient_de::{opt_bool, opt_i64, opt_string, opt_value_present, opt_vec_lenient};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -82,6 +82,16 @@ pub(crate) struct RowTail {
     pub(crate) bucket: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) workflow: Option<String>,
+}
+
+/// One run of the head's `actions/runs` listing, cut to the fields the red
+/// cancel sorts by: the run id and the event that started it.
+#[derive(Deserialize, Default)]
+pub(crate) struct RunEvent {
+    #[serde(default)]
+    pub(crate) id: u64,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) event: Option<String>,
 }
 
 /// One element of the issue-labels read (`repos/<slug>/issues/<n>/labels`).
@@ -237,6 +247,8 @@ pub(crate) struct JobIdTail {
 pub(crate) struct CountsTail {
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) total: Option<i64>,
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) unsettled: Option<i64>,
 }
 
 /// The failure-cause scan's answer.
@@ -265,6 +277,22 @@ pub(crate) struct StepRowTail {
 pub(crate) struct StepsTail {
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) steps: Option<Value>,
+}
+
+/// One job row of a run's jobs response.
+#[derive(Deserialize, Default)]
+pub(crate) struct JobRowTail {
+    #[serde(default, deserialize_with = "opt_i64")]
+    pub(crate) id: Option<i64>,
+    #[serde(default, deserialize_with = "opt_value_present")]
+    pub(crate) steps: Option<Value>,
+}
+
+/// The run's jobs response, each job with its steps block.
+#[derive(Deserialize, Default)]
+pub(crate) struct JobsTail {
+    #[serde(default, deserialize_with = "opt_vec_lenient")]
+    pub(crate) jobs: Option<Vec<JobRowTail>>,
 }
 
 /// The detail entry the failure collector builds, presence-probed between
@@ -323,7 +351,8 @@ pub(crate) struct ReceiptTail {
     pub(crate) detail: Option<String>,
 }
 
-/// The receipt's blocker rows, cut to the code and detail the hold-only read keys on.
+/// The receipt's blocker rows, cut to the code, detail and class the
+/// hold-only read and next_action key on.
 #[derive(Deserialize, Default)]
 pub(crate) struct ReceiptBlockersTail {
     #[serde(default)]
@@ -336,6 +365,8 @@ pub(crate) struct BlockerTail {
     pub(crate) code: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) detail: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) class: Option<String>,
 }
 
 /// The hold fact a composed payload carries beside a red verdict.
@@ -343,6 +374,14 @@ pub(crate) struct BlockerTail {
 pub(crate) struct CiHoldTail {
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) ci_hold: Option<String>,
+}
+
+/// The review_coverage row's own coverage word, for the terse `approval`
+/// field the status payload mirrors it into.
+#[derive(Deserialize, Default)]
+pub(crate) struct CoverageWordTail {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) coverage: Option<String>,
 }
 
 /// The composed status payload the green memo writes from.

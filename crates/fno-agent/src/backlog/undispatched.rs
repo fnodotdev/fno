@@ -19,7 +19,7 @@ pub(crate) const CLAIMS_UNREADABLE_KEY_NOT_A_STRING: &str =
     "claims unreadable: claim key is not a string";
 
 const USAGE: &str =
-    "usage: fno-agent backlog undispatched [--project P] [--roadmap-id R] [--parent ID] [--mission M]";
+    "usage: fno backlog undispatched [--project P] [--roadmap-id R] [--parent ID] [--mission M]";
 
 /// Transitive children of `parent_id` over the `parent` edge.
 fn descendants(entries: &[Value], parent_id: &str) -> BTreeSet<String> {
@@ -153,7 +153,6 @@ pub(crate) fn classify_planned_unclaimed(
             }
         }
         let claim_state = claimed.get(node_id).cloned();
-        let status_ready = entry.get("status").and_then(Value::as_str) == Some("ready");
         let plan_finalized = entry
             .get("plan_path")
             .and_then(Value::as_str)
@@ -165,8 +164,7 @@ pub(crate) fn classify_planned_unclaimed(
         let batch_owner = truthy(entry.get("batch"));
         let blocked = blocked(entry, &by_id);
         let contained = truthy(entry.get("contained_in"));
-        let offerable = status_ready
-            && plan_finalized
+        let offerable = plan_finalized
             && leaf
             && !completed
             && !has_pr
@@ -178,6 +176,11 @@ pub(crate) fn classify_planned_unclaimed(
             continue;
         }
         if crate::backlog_ready::dispatch_hold_verdict(entry, &by_id).is_some() {
+            continue;
+        }
+        // Asked last: it can open the plan file.
+        let status_ready = crate::graph_store::live_status(entry) == Some("ready");
+        if !status_ready {
             continue;
         }
         let facts = json!({

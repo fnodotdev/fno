@@ -35,9 +35,7 @@ this decision reads RETIRED: the Python engine that once mirrored it died
 when its last callers (the graph CLI's collisions sub-app and the Python
 triage health) went native.
 
-What stays in Python is the plan-file parser and the task-grain partition,
-both under `cli/src/fno/graph/collision.py`, because the plugin skills
-(which sit outside cli/src) import them:
+The native implementation owns the plan-file parser and task-grain partition.
 
 | Symbol | Consumer | Purpose |
 |--------|----------|---------|
@@ -154,7 +152,6 @@ against ship history; the user opens a follow-up node instead.
 ## References
 
 - Native engine: `crates/fno-agent/src/backlog/collision.rs`
-- Python helpers: [cli/src/fno/graph/collision.py](../../cli/src/fno/graph/collision.py)
-- Tests: [cli/tests/integration/test_collision.py](../../cli/tests/integration/test_collision.py)
+- Tests: [crates/fno-agent/src/backlog/collision_tests.rs](../../crates/fno-agent/src/backlog/collision_tests.rs)
 - Dual inventory: [docs/architecture/dual-implementation-inventory.md](dual-implementation-inventory.md) (the file-collision row)
 - Spec wiring: [skills/blueprint/SKILL.md](../../skills/blueprint/SKILL.md) (Quick step 3a, Full step 11a)

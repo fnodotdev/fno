@@ -1,4 +1,4 @@
-Usage: fno config status-sinks [OPTIONS]
+Usage: fno config remote sinks [OPTIONS]
 
   Resolve which projects the status-fanout supervisor should tick.
 

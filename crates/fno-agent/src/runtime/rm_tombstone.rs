@@ -1,5 +1,5 @@
 //! The rm tombstone: one JSON file beside the registry naming the sessions
-//! `fno agent rm` removed, so the harness-store healer refuses to adopt a
+//! `fno agent session rm` removed, so the harness-store healer refuses to adopt a
 //! removed session back under a fresh short-id name (rm dropped the row, a
 //! resolve healed the same codex session, and the adopted duplicate blocked
 //! resume).

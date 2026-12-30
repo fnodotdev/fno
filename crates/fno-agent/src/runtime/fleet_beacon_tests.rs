@@ -73,6 +73,67 @@ fn fleet_beacon_each_machine_replaces_only_its_own_rows() {
 }
 
 #[test]
+fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
+    let primary = test_primary::start();
+    let mut a = machine("mac-a", "mbp", 1000);
+    a.display_name = Some("desk".into());
+    a.login = Some("jn".into());
+    let mut w1 = session("mac-a", "w1", "aaaa1111", None);
+    w1.route = Some("zai".into());
+    w1.model = Some("opus".into());
+    w1.last_message = Some("done".into());
+    w1.workspace = Some("fno".into());
+    w1.badge = Some("idle".into());
+    publish(&primary.remote, &a, &[w1.clone()]).unwrap();
+    // Left by an older beat, so it must stay behind.
+    primary
+        .remote
+        .script("INSERT INTO fleet_turn (machine_id, name, last_message, beat_at) VALUES ('mac-a', 'gone', 'old', 900);")
+        .unwrap();
+    for beat_at in [1240, 1480] {
+        a.beat_at = beat_at;
+        touch(&primary.remote, &a).unwrap();
+    }
+
+    let fleet = read(&primary.remote).unwrap();
+    assert_eq!(fleet.seat_error, None);
+    let row = fleet.machines.first().unwrap();
+    assert_eq!((row.beat_at, row.sessions_read_at), (1480, Some(1000)));
+    assert_eq!(row.display_name.as_deref(), Some("desk"));
+    assert_eq!(row.login.as_deref(), Some("jn"));
+    assert_eq!(fleet.sessions, vec![w1]);
+    // The relay asks for one host. The newest row of that name answers, so a
+    // machine whose daemon files no login never gets the login of an old row.
+    let login = |host: &str| login_of(&primary.remote, host);
+    assert_eq!(login("MBP.local").as_deref(), Some("jn"));
+    assert_eq!(login("elsewhere"), None);
+    primary
+        .remote
+        .script("INSERT INTO fleet_machine (machine_id, host, owner, role, beat_at, takes_work) VALUES ('mac-z', 'mbp', 'zed', 'worker', 1490, 1);")
+        .unwrap();
+    assert_eq!(login("mbp"), None);
+    let stale = primary
+        .remote
+        .execute("SELECT beat_at FROM fleet_turn WHERE name = 'gone'", &[])
+        .unwrap();
+    let stale = stale.rows.first().and_then(|r| r.first()).unwrap();
+    assert_eq!(stale.integer(), Some(900));
+
+    let map = map_json(
+        &fleet.machines,
+        &fleet.sessions,
+        "mac-a",
+        1500,
+        DEFAULT_FRESH_S,
+    );
+    let row = map.pointer("/machines/0").unwrap();
+    assert_eq!(row.pointer("/fresh"), Some(&json!(true)));
+    assert_eq!(row.pointer("/sessions_age_s"), Some(&json!(500)));
+    let line = machine_line(row);
+    assert!(line.contains("online") && line.contains("sessions read 8m ago"));
+}
+
+#[test]
 fn fleet_beacon_stale_machine_reads_offline_and_child_names_cross_machine_parent() {
     let machines = vec![
         machine("mac-a", "mbp", 1000),
@@ -94,7 +155,7 @@ fn fleet_beacon_stale_machine_reads_offline_and_child_names_cross_machine_parent
 }
 
 #[test]
-fn fleet_beacon_route_roundtrips_and_nulls_for_a_beat_without_it() {
+fn fleet_beacon_route_roundtrips_carries_through_a_missed_beat_and_drops_a_gone_session() {
     let primary = test_primary::start();
     let a = machine("mac-a", "mbp", 1000);
     let mut routed = session("mac-a", "w1", "aaaa1111", None);
@@ -115,6 +176,56 @@ fn fleet_beacon_route_roundtrips_and_nulls_for_a_beat_without_it() {
         .and_then(|s| s.first())
         .and_then(|s| s.get("route"));
     assert_eq!(seat_route, Some(&json!("zai")));
+
+    // A full beat whose census misses the provider keeps the live session's
+    // last route.
+    let route_of = |remote: &Remote, name: &str| {
+        read(remote)
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| s.name == name)
+            .and_then(|s| s.route.clone())
+    };
+    let a = machine("mac-a", "mbp", 1100);
+    publish(
+        &primary.remote,
+        &a,
+        &[session("mac-a", "w1", "aaaa1111", None)],
+    )
+    .unwrap();
+    assert_eq!(route_of(&primary.remote, "w1").as_deref(), Some("zai"));
+
+    // A reused name under another session id inherits nothing.
+    let a = machine("mac-a", "mbp", 1150);
+    publish(
+        &primary.remote,
+        &a,
+        &[session("mac-a", "w1", "cccc3333", None)],
+    )
+    .unwrap();
+    assert_eq!(route_of(&primary.remote, "w1"), None);
+
+    // A session that left the beat loses its row.
+    let a = machine("mac-a", "mbp", 1175);
+    let mut routed = session("mac-a", "w1", "aaaa1111", None);
+    routed.route = Some("zai".into());
+    publish(&primary.remote, &a, &[routed]).unwrap();
+    let a = machine("mac-a", "mbp", 1200);
+    publish(
+        &primary.remote,
+        &a,
+        &[session("mac-a", "w3", "dddd4444", None)],
+    )
+    .unwrap();
+    let rows = primary
+        .remote
+        .execute(
+            "SELECT name FROM fleet_route WHERE machine_id = 'mac-a'",
+            &[],
+        )
+        .unwrap();
+    assert!(rows.rows.is_empty());
 
     // A machine whose beat predates the table files no route row; the read
     // keeps null rather than mounting a wrong lane.
@@ -183,4 +294,31 @@ fn a_beat_samples_an_activity_ring_and_the_card_wins() {
     sample_beat_rings(&mut rings, &mut sessions3);
     let s3 = sessions3.iter().find(|s| s.name == "a").unwrap();
     assert_eq!(s3.activity, Some(json!([[1, 1], [2, 2]])));
+}
+
+#[test]
+fn fleet_beacon_demo_host_renames_only_the_local_machine_row() {
+    let machines = [
+        machine("mac-a", "studio-a", 1000),
+        machine("mac-b", "laptop-b", 1000),
+    ];
+    let map = map_json_as(
+        &machines,
+        &[],
+        "mac-a",
+        1010,
+        DEFAULT_FRESH_S,
+        Some("demo-host".into()),
+    );
+    let hosts = |map: &Value| -> Vec<String> {
+        map.get("machines")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("host").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    };
+    assert_eq!(hosts(&map), ["demo-host", "laptop-b"]);
+    let plain = map_json_as(&machines, &[], "mac-a", 1010, DEFAULT_FRESH_S, None);
+    assert_eq!(hosts(&plain), ["studio-a", "laptop-b"]);
 }

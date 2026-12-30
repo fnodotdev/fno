@@ -4,6 +4,13 @@
 # Injects project vision into session context.
 # Wraps existing Claude Code-specific hooks and re-formats output per platform.
 
+in_codex_plugin_cache() {
+    local cache root
+    cache="$(cd "${CODEX_HOME:-$HOME/.codex}/plugins/cache" 2>/dev/null && pwd -P)" || return 1
+    root="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    [[ "$root" == "$cache"/* ]]
+}
+
 # ── Plugin-root pointer (best-effort, idempotent) ────────────────────
 # Persist the plugin root to ~/.fno/install/plugin-root so `fno do target init`
 # and `fno gate set` can find their plugin scripts when run from a foreign
@@ -27,7 +34,15 @@ prime_plugin_root_pointer() {
     [[ -f "$PLUGIN_ROOT/.git" ]] && return 0
     local home="${FNO_HOME:-$HOME/.fno}"
     local ptr="$home/install/plugin-root"
-    if [[ -f "$ptr" ]] && [[ "$(cat "$ptr" 2>/dev/null)" == "$PLUGIN_ROOT" ]]; then
+    local have
+    have="$(cat "$ptr" 2>/dev/null)" || have=""
+    [[ "$have" == "$PLUGIN_ROOT" ]] && return 0
+    # Claude workers load the copy the pointer names and write into it, and
+    # codex then refuses every fno hook. So codex's cached bundle is recorded
+    # only when the pointer names no live copy outside that cache.
+    if in_codex_plugin_cache "$PLUGIN_ROOT" \
+        && [[ -f "$have/.claude-plugin/plugin.json" ]] \
+        && ! in_codex_plugin_cache "$have"; then
         return 0
     fi
     mkdir -p "$home/install" 2>/dev/null || return 0
@@ -119,6 +134,19 @@ detect_platform() {
 
 PLATFORM=$(detect_platform)
 
+# The cached codex leg runs this script with FNO_RUN_GROUP=codex-session-start
+# to refresh the 24h context cache. Its answer is shared across sessions, so
+# nothing session-bound may run in it: registration, the mail drain, the
+# outstanding list and the spawn-seed envelope would drain one session's mail
+# into the cache for another session to read. The live codex group
+# (codex-session-start-live) and a direct harness run keep every section
+# below: the live group is under another group name, and a direct harness run
+# leaves it unset.
+skip_session_bound=0
+if [[ "${FNO_RUN_GROUP:-}" == "codex-session-start" ]]; then
+    skip_session_bound=1
+fi
+
 # Claude registers through its dedicated SessionStart hook in hooks.json.
 # Codex and Gemini use this shared wrapper as their sole SessionStart entry, so
 # register the addressable thread here exactly once, each through its OWN
@@ -126,10 +154,10 @@ PLATFORM=$(detect_platform)
 # GEMINI_PROJECT_DIR / CODEX_PLUGIN_ROOT, and a codex marker on a gemini
 # session would misdetect the harness. Supplying the root locally also covers
 # the user-config fallback, which sets only FNO_PLATFORM.
-if [[ "$PLATFORM" == "codex" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && "$PLATFORM" == "codex" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
     CODEX_PLUGIN_ROOT="${CODEX_PLUGIN_ROOT:-$PLUGIN_ROOT}" \
         bash "${SCRIPT_DIR}/register-session-start.sh" || true
-elif [[ "$PLATFORM" == "gemini" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
+elif [[ "$skip_session_bound" != "1" && "$PLATFORM" == "gemini" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
     GEMINI_PROJECT_DIR="${GEMINI_PROJECT_DIR:-$PWD}" \
         bash "${SCRIPT_DIR}/register-session-start.sh" || true
 fi
@@ -250,7 +278,20 @@ if [[ -f "$hygiene_helper" ]]; then
         loc_branch="$(printf '%s\n' "$loc_out" | sed -n 's/^branch=//p' | head -1)"
         loc_nested="$(printf '%s\n' "$loc_out" | sed -n 's/^nested_count=//p' | head -1)"
         hygiene_notes=""
-        if [[ "$loc_verdict" == "canonical-protected" ]]; then
+        loc_scope=""
+        # The same answer the write guard reads, so an unmanaged repo hears
+        # no footnote rule. No answer keeps the note.
+        if [[ "$loc_verdict" == "canonical-protected" ]] \
+            && source "${SCRIPT_DIR}/lib/guard-scope.sh" 2>/dev/null; then
+            # The cached codex pass is shared across sessions, so it asks
+            # about the repo alone.
+            if [[ "$skip_session_bound" == "1" ]]; then
+                loc_scope="$(unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID; fno_guard_scope "" "$PWD" 3)"
+            else
+                loc_scope="$(fno_guard_scope "$(cat "${CONTEXT_HOOK_INPUT:-/dev/null}" 2>/dev/null || true)" "$PWD" 3)"
+            fi
+        fi
+        if [[ "$loc_verdict" == "canonical-protected" && "$loc_scope" != "open" ]]; then
             hygiene_notes="- You are on canonical \`${loc_branch:-main}\` in the shared checkout. Implementation work should run in a worktree (\`fno agent workspace worktree ensure --repo . --name <slug> --harness <yours>\` picks the location your policy resolves to); sibling terminals share \`.fno/\`."
         fi
         if [[ -n "$loc_nested" && "$loc_nested" != "0" ]]; then
@@ -297,21 +338,11 @@ fi
 
 # 6. cross-harness mail drain (US5) — deliver this session's own a2a
 #    mail. Drains the durable bus for messages addressed to this session's
-#    <short-id> handle so a codex/gemini session RECEIVES `fno agent mail send`,
+#    <short-id> handle so a codex/gemini session RECEIVES `fno mail send`,
 #    not just becomes addressable. Silent when empty / no harness identity.
 mail_content=""
-if [[ -f "${SCRIPT_DIR}/inject-mail-drain-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && -f "${SCRIPT_DIR}/inject-mail-drain-session-start.sh" ]]; then
     mail_content=$(bash "${SCRIPT_DIR}/inject-mail-drain-session-start.sh" 2>/dev/null || echo "")
-fi
-
-# 6a. fleet announcements - one bus line every session reads by its
-#     own cursor. The sub-hook maps the SessionStart input's source:compact to
-#     the compact boundary itself, so a compacted session re-sees standing
-#     announcements. Fails open; silent when there is nothing standing.
-announce_content=""
-if [[ -f "${SCRIPT_DIR}/inject-announce.sh" ]]; then
-    announce_content=$(bash "${SCRIPT_DIR}/inject-announce.sh" start \
-        <"${CONTEXT_HOOK_INPUT:-/dev/null}" 2>/dev/null || true)
 fi
 
 # 7. outstanding — unharvested carve-outs + open operator questions. Delegates
@@ -319,7 +350,7 @@ fi
 #    run ONE implementation. `|| true` guards the assignment because this script
 #    runs under `set -e` and an unguarded non-zero would abort every block.
 outstanding_content=""
-if [[ -f "${SCRIPT_DIR}/outstanding-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && -f "${SCRIPT_DIR}/outstanding-session-start.sh" ]]; then
     outstanding_content=$(bash "${SCRIPT_DIR}/outstanding-session-start.sh" 2>/dev/null || true)
 fi
 
@@ -332,7 +363,7 @@ fi
 #     the same hook Claude registers directly in hooks.json, so both harnesses
 #     run ONE implementation.
 seed_prov_content=""
-if [[ -f "${SCRIPT_DIR}/spawn-seed-provenance-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && -f "${SCRIPT_DIR}/spawn-seed-provenance-session-start.sh" ]]; then
     raw_seed_prov=$(bash "${SCRIPT_DIR}/spawn-seed-provenance-session-start.sh" \
         <"${CONTEXT_HOOK_INPUT:-/dev/null}" 2>/dev/null || true)
     if [[ -n "$raw_seed_prov" ]]; then
@@ -439,7 +470,6 @@ append_section "$whoami_content"
 append_section "$hygiene_content"
 append_section "$nudge_content"
 append_section "$mail_content"
-append_section "$announce_content"
 append_section "$outstanding_content"
 append_section "$seed_prov_content"
 append_section "$orphan_content"

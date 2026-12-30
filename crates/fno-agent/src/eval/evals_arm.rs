@@ -411,11 +411,15 @@ fn file_cohort_split_node(o: &Opts) {
             "The declared cohort split pins bank rev {} but the bank changed since, so the split is void. Redeclare bank_rev in evals/bank/cohorts.yaml against the current bank, then re-run: fno doctor evals run --tier regression -y",
             pinned.chars().take(12).collect::<String>()
         ),
-    ])
+    ]).args(crate::backlog::create_cli::machine_filing_args("Repair failed evaluation coverage"))
     .stdin(Stdio::null());
     match crate::bounded_cmd::output_with_timeout_result(cmd, 30) {
         Ok(out) if out.status.success() => {}
-        _ => eprintln!("evals-arm: cohort-split redeclaration node refused"),
+        Ok(out) => eprintln!(
+            "evals-arm: cohort-split redeclaration node refused: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(err) => eprintln!("evals-arm: cohort-split filing failed: {err}"),
     }
 }
 
@@ -495,9 +499,9 @@ fn parse_summary(raw: Option<&str>) -> Summary {
 type Spawner<'a> = &'a dyn Fn(&[String]) -> Result<u32, String>;
 
 pub(crate) fn self_exe() -> String {
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "fno-agent".into())
+    crate::agent_binary::resolve()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// kill(pid, 0): existence probe, no signal delivered. rc==0 reads as alive;
@@ -909,9 +913,17 @@ pub(crate) fn origin_key_rows(
     graph: &Path,
     prefix: &str,
 ) -> Result<Vec<std::collections::BTreeMap<String, Value>>, String> {
+    let ids = crate::backlog::ids_by_origin(graph, prefix).map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     crate::graph_store::read_rows_where(
         graph,
         &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(ids),
+                ..Default::default()
+            },
             fields: Some(
                 ["id", "status", "origin_evidence", "completed_at"]
                     .into_iter()
@@ -1006,10 +1018,23 @@ pub(crate) fn file_failure_nodes(
             "--details",
             &details,
         ])
+        .args(crate::backlog::create_cli::machine_filing_args(
+            "Repair failed evaluation coverage",
+        ))
         .stdin(Stdio::null());
         match crate::bounded_cmd::output_with_timeout_result(cmd, 30) {
             Ok(out) if out.status.success() => filed.push(task),
-            _ => refused.push(task),
+            Ok(out) => {
+                eprintln!(
+                    "evals-arm: filing refused: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                refused.push(task);
+            }
+            Err(err) => {
+                eprintln!("evals-arm: filing failed: {err}");
+                refused.push(task);
+            }
         }
     }
     (filed, refused)

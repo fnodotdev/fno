@@ -30,13 +30,9 @@ pub(crate) fn line(view: &View) -> Result<String, String> {
     // The child carries no thread geometry, so the line adds the equal
     // flags, ahead of the closing `--prompt-file -`.
     if let Some(l) = view.launcher.as_ref() {
-        let flags = placement::Places::read(view, l.squad).flags(l.draft.placement);
+        let flags = placement::Places::read(view, l.squad).flags(l.draft.effective_placement());
         let at = argv.len().saturating_sub(2);
         argv.splice(at..at, flags);
-    }
-    // The launch runs the routing word; the line shows the public spelling.
-    if let Some(word) = argv.get_mut(1).filter(|w| *w == "agents") {
-        *word = "agent".to_string();
     }
     let mut text = shlex::try_join(argv.iter().map(String::as_str)).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var("HOME").ok().filter(|h| h.len() > 1) {
@@ -210,12 +206,14 @@ pub(crate) fn apply(
     }
     let placement = l.places.from_flags(&placed).map_err(|e| e.to_string())?;
     // The line spells no pick as the portal it takes now. That is still no pick.
-    let unpicked = l.draft.placement == Placement::LastPortal && l.places.is_default(placement);
+    let unpicked = !l.draft.placement_explicit
+        && (l.places.is_default(placement) || placement == l.draft.effective_placement());
     d.placement = if unpicked {
         Placement::LastPortal
     } else {
         placement
     };
+    d.placement_explicit = !unpicked;
     d.bump();
     l.draft = d;
     Ok(())

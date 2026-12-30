@@ -1349,10 +1349,26 @@ fn prune_telemetry_due(conn: &mut Connection, now_ms: i64) -> Result<(), EventSt
     stamp_meta(&tx, TELEMETRY_PRUNED_KEY, now_ms)?;
     stamp_meta(&tx, TELEMETRY_BACKLOG_KEY, 1)?;
     tx.commit().map_err(|e| EventStoreError::sql(e))?;
-    if prune_telemetry(conn, now_ms, TELEMETRY_PRUNE_BUDGET)? {
+    let top = top_seq(conn)?;
+    let drained = prune_telemetry(conn, now_ms, TELEMETRY_PRUNE_BUDGET)?;
+    // SQLite hands a deleted top rowid out again. A maxima cache stamped at
+    // the old top would read the next rows as already folded, so it goes.
+    if top_seq(conn)? < top {
+        conn.execute(
+            "DELETE FROM events_meta WHERE key = ?1",
+            params![ARM_MAXIMA_CACHE_KEY],
+        )
+        .map_err(|e| EventStoreError::sql(e))?;
+    }
+    if drained {
         stamp_meta(conn, TELEMETRY_BACKLOG_KEY, 0)?;
     }
     Ok(())
+}
+
+fn top_seq(conn: &Connection) -> Result<i64, EventStoreError> {
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
+        .map_err(|e| EventStoreError::sql(e))
 }
 
 /// Daily counts of the telemetry rows a prune deleted. The row is gone, but
@@ -1934,6 +1950,9 @@ pub struct EventQuery {
     pub head_sha: Option<String>,
     pub repo: Option<String>,
     pub source: Option<String>,
+    /// Keep a row whose line holds one of these texts, matched byte for byte.
+    /// Empty keeps each row.
+    pub names: Vec<String>,
     /// Rejected rows (imports that failed validation) are excluded unless
     /// asked for by name; a gate never satisfies itself on one.
     pub include_rejected: bool,
@@ -2010,6 +2029,13 @@ impl EventQuery {
         }
         if let Some(v) = self.source.clone() {
             push("source = ?".into(), Box::new(v));
+        }
+        if !self.names.is_empty() {
+            let holds = vec!["instr(line, ?) > 0"; self.names.len()].join(" OR ");
+            where_clauses.push(format!("({holds})"));
+            for name in &self.names {
+                args.push(Box::new(name.clone()));
+            }
         }
         if !self.include_rejected {
             where_clauses.push("reject_reason IS NULL".into());
@@ -2137,6 +2163,41 @@ pub fn count_session_rows(
         .map_err(|e| EventStoreError::sql(e))
 }
 
+/// The count of committed rows whose type ends with `suffix` at or after
+/// `since_ms`, rejected rows included, or `None` when no store with an
+/// events table answers (the caller keeps its text read). The
+/// `events_type_ts` covering index answers it without reading one `line`,
+/// so a multi-gigabyte store costs milliseconds. Lines the sync has not yet
+/// taken are not counted; the next read after the sync counts them.
+pub fn count_type_suffix_since(
+    journal: &Path,
+    suffix: &str,
+    since_ms: i64,
+) -> Result<Option<u64>, EventStoreError> {
+    let store = store_path(journal);
+    if !store.is_file() {
+        return Ok(None);
+    }
+    let conn = open_read(&store)?;
+    if !store_has_events(&conn)? {
+        return Ok(None);
+    }
+    let escaped: String = suffix
+        .chars()
+        .flat_map(|c| match c {
+            '\\' | '%' | '_' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE type LIKE ? ESCAPE '\\' AND ts_ms >= ?",
+        params![format!("%{escaped}"), since_ms],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| Some(n.max(0) as u64))
+    .map_err(|e| EventStoreError::sql_at(&store, e))
+}
+
 /// The newest `limit` committed, accepted lines of one type set for one
 /// session, oldest first, or an empty vec when the store is absent. The stop
 /// fire's streak walks them newest first; the bounded newest window is what
@@ -2212,9 +2273,7 @@ fn session_row_sql(
 /// The newest committed seq, or 0 for an empty store: the high-water mark an
 /// incremental reader bounds one pass by and stores as its next cursor.
 pub fn max_seq(journal: &Path) -> Result<i64, EventStoreError> {
-    let conn = open_read(&store_path(journal))?;
-    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
-        .map_err(|e| EventStoreError::sql(e))
+    store_max_seq(&store_path(journal))
 }
 
 fn has_recovery_history(conn: &Connection) -> Result<bool, EventStoreError> {
@@ -2238,14 +2297,25 @@ fn store_has_events(conn: &Connection) -> Result<bool, EventStoreError> {
 /// The no-store read: the journal that was named. A rotated path must
 /// yield its own bytes, not the live file live_journal folds it into -
 /// folding double-counted the live lines under the rotation's name
-/// and blamed a corrupt live line on the rotation.
-fn read_journal_text_direct(journal: &Path, live: &Path) -> Result<String, EventStoreError> {
+/// and blamed a corrupt live line on the rotation. The lines run the
+/// query's type filter; an absent file reads as empty and an unreadable
+/// file is the error it always was.
+fn read_journal_text_direct(
+    journal: &Path,
+    live: &Path,
+    tail_allowed: Option<&[String]>,
+    tail_typeless_ok: bool,
+) -> Result<String, EventStoreError> {
     let direct = if journal.is_file() { journal } else { live };
-    match std::fs::read_to_string(direct) {
-        Ok(text) => Ok(text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(err) => Err(EventStoreError::io_at(direct, err)),
+    let text = match std::fs::read_to_string(direct) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(err) => return Err(EventStoreError::io_at(direct, err)),
+    };
+    if let Some(allowed) = tail_allowed {
+        return Ok(filter_lines(&text, allowed, tail_typeless_ok));
     }
+    Ok(text)
 }
 
 /// Recovery provenance is read metadata. The canonical envelope stays unchanged.
@@ -2504,6 +2574,18 @@ pub(crate) fn review_text(journal: &Path) -> String {
     journal_text(journal, REVIEW_EVENT_TYPES)
 }
 
+/// [`review_text`] for a caller that keeps the lines holding `name`. Live
+/// lines the store has not ingested run the type filter only (they carry no
+/// columns yet): the caller still checks.
+#[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
+pub(crate) fn review_text_naming(journal: &Path, name: &str) -> String {
+    let query = EventQuery {
+        names: vec![name.to_string()],
+        ..EventQuery::of_types(REVIEW_EVENT_TYPES)
+    };
+    journal_text_matching(journal, &query)
+}
+
 /// The journal text for `types`, complete across rotation generations, in
 /// commit order.
 ///
@@ -2515,8 +2597,9 @@ pub(crate) fn review_text(journal: &Path) -> String {
 /// before it answers, so the raw bytes never serve a read directly; a caller
 /// that must see the failure calls [`journal_text_checked`]. Any other
 /// journal's store failure reads the whole journal family, oldest generation
-/// first, so the degrade is never shorter than the store's own answer; the
-/// degrade notice names the failed store and the family that answered.
+/// first, under the query's type filter, so the degrade is never shorter
+/// than the store's own answer; the degrade notice names the failed store
+/// and the family that answered.
 pub fn journal_text(journal: &Path, types: &[&str]) -> String {
     journal_text_since(journal, types, i64::MIN)
 }
@@ -2529,13 +2612,33 @@ pub fn journal_text(journal: &Path, types: &[&str]) -> String {
 /// un-ingested line is newer than the last sync by construction.
 #[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
 pub fn journal_text_since(journal: &Path, types: &[&str], since_ms: i64) -> String {
-    let live = live_journal(journal);
-    let routed = routed_root_journal(&live);
     let query = EventQuery {
         since_ms: (since_ms != i64::MIN).then_some(since_ms),
         ..EventQuery::of_types(types)
     };
-    journal_text_checked(journal, &query).unwrap_or_else(|err| {
+    journal_text_matching(journal, &query)
+}
+
+/// One repo's `review_attestation` rows. Coverage rows are four fifths of
+/// the machine journal's review bytes, so a reader that keeps attestations
+/// alone asks the store for them. Live lines the store has not ingested
+/// carry no columns yet, so only the type filter runs on them: the caller
+/// still checks the repo and the `names` (see [`EventQuery::names`]).
+#[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
+pub(crate) fn repo_attestation_text(journal: &Path, repo: &str, names: &[&str]) -> String {
+    let query = EventQuery {
+        repo: Some(repo.to_string()),
+        names: names.iter().map(|name| name.to_string()).collect(),
+        ..EventQuery::of_types(&["review_attestation"])
+    };
+    journal_text_matching(journal, &query)
+}
+
+/// [`journal_text_checked`] with the degrade [`journal_text`] documents.
+pub(crate) fn journal_text_matching(journal: &Path, query: &EventQuery) -> String {
+    let live = live_journal(journal);
+    let routed = routed_root_journal(&live);
+    journal_text_checked(journal, query).unwrap_or_else(|err| {
         if routed {
             return String::new();
         }
@@ -2545,13 +2648,29 @@ pub fn journal_text_since(journal: &Path, types: &[&str], since_ms: i64) -> Stri
         // the failed store and the family that answered. A family file that
         // itself cannot be read leaves the degrade empty: the store failure
         // above is the named cause and the read must not fail twice.
-        let fallback = family_fallback_text(&live).unwrap_or_default();
+        let (tail_allowed, tail_typeless_ok) = tail_filter(query);
+        let fallback = family_fallback_text(&live, tail_allowed.as_deref(), tail_typeless_ok)
+            .unwrap_or_default();
         eprintln!(
             "{}",
             degrade_notice(&store_path(&live), &err.to_string(), &live)
         );
         fallback
     })
+}
+
+/// The tail type filter one query runs: the expanded allowed set (`None`
+/// reads all) and whether a line with no `"type"` value passes. One builder
+/// so the store-backed tail and the fallback readers run the same rule the
+/// store half runs in SQL.
+fn tail_filter(q: &EventQuery) -> (Option<Vec<String>>, bool) {
+    let allowed = if q.types.is_empty() {
+        None
+    } else {
+        Some(query_types_with_aliases(&q.types))
+    };
+    let typeless_ok = q.types.iter().any(|t| t.is_empty());
+    (allowed, typeless_ok)
 }
 
 /// [`journal_text`] for a full [`EventQuery`], with a failed read reported as
@@ -2565,6 +2684,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
     let live = live_journal(journal);
     let routed = routed_root_journal(&live);
     let store = store_path(&live);
+    let (tail_allowed, tail_typeless_ok) = tail_filter(q);
     if routed && live.is_file() && stray_has_uningested_bytes(&live, &store) {
         // A routed family's raw file is a stray: bytes a pre-store writer
         // (or fixture) left at the retired root. A read checks the ingest
@@ -2582,7 +2702,12 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
             }
             // A stray that is not a readable file (a directory parked on the
             // name) reads as the refusal it is.
-            return read_journal_text_direct(journal, &live);
+            return read_journal_text_direct(
+                journal,
+                &live,
+                tail_allowed.as_deref(),
+                tail_typeless_ok,
+            );
         }
         // No store: a caller that NAMED a rotated path keeps the
         // single-segment read it always got (the day arm enumerates
@@ -2592,9 +2717,14 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
         // rotated legacy chain read as zero verdicts. An unreadable file is
         // the error it always was.
         if journal.file_name() != live.file_name() {
-            return read_journal_text_direct(journal, &live);
+            return read_journal_text_direct(
+                journal,
+                &live,
+                tail_allowed.as_deref(),
+                tail_typeless_ok,
+            );
         }
-        return family_fallback_text(&live);
+        return family_fallback_text(&live, tail_allowed.as_deref(), tail_typeless_ok);
     }
     let conn = open_read(&store)?;
     if !store_has_events(&conn)? {
@@ -2611,7 +2741,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
         // Err fallback. The family read is the honest shape for a store that
         // never was one: the raw journal bytes are the only order of record,
         // and an unreadable file is the error it always was.
-        return family_fallback_text(&live);
+        return family_fallback_text(&live, tail_allowed.as_deref(), tail_typeless_ok);
     }
     let recovery = has_recovery_history(&conn)?;
     let (sql, args) = q.build_sql(recovery);
@@ -2656,12 +2786,6 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
     // pushed after the store rows would out-vote a newer pass with a stale
     // one. The live tail stays after the store rows: those bytes are newer
     // than the last sync.
-    let tail_allowed = if q.types.is_empty() {
-        None
-    } else {
-        Some(query_types_with_aliases(&q.types))
-    };
-    let tail_typeless_ok = q.types.iter().any(|t| t.is_empty());
     for (_, gen) in generation_files(&live) {
         append_uningested_lines(
             &mut text,
@@ -2687,7 +2811,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
 
 /// The arms-fold reduction for one journal's store, computed inside SQLite so
 /// a fold that consumes a handful of per-arm maxima never parses the window.
-/// `fno agent status` paid a ~95k-row `serde_json::Value` parse per read at
+/// `fno agent session status` paid a ~95k-row `serde_json::Value` parse per read at
 /// fleet scale (two ordered-map folds over seven days of tick rows) where the
 /// store already holds the `(type, ts_ms)` index the fold rides; this reads
 /// the maxima and the starvation verdict in the store and hands back only the
@@ -2739,33 +2863,32 @@ fn skip_ok_sql(failure_skips: &[&str]) -> String {
 /// The store's max rowid (`seq` is the rowid), or 0 when the store is empty
 /// or unreadable. O(1): the rowid max is the last row of the main btree.
 pub fn store_max_seq(store: &Path) -> Result<i64, EventStoreError> {
-    let conn = open_read(&store)?;
-    let max: Option<i64> = conn
-        .query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))
-        .map_err(|e| EventStoreError::sql(e))?;
-    Ok(max.unwrap_or(0))
+    top_seq(&open_read(store)?)
 }
 
-/// The rows past a seq boundary: `(seq, line)` in seq order, empty when the
-/// store is unreadable. A rowid range scan, so the incremental fold's tail
-/// read costs only the rows it folds.
-pub fn store_tail_rows(store: &Path, last: i64) -> Vec<(i64, String)> {
-    let Ok(conn) = open_read(store) else {
-        return Vec::new();
-    };
-    let Ok(mut stmt) = conn.prepare("SELECT seq, line FROM events WHERE seq > ?1 ORDER BY seq")
-    else {
-        return Vec::new();
-    };
-    let mut rows = Vec::new();
-    if let Ok(mut walk) = stmt.query(params![last]) {
-        while let Ok(Some(row)) = walk.next() {
-            if let (Ok(seq), Ok(line)) = (row.get::<_, i64>(0), row.get::<_, String>(1)) {
-                rows.push((seq, line));
-            }
-        }
-    }
-    rows
+/// The rows of `types` past a seq boundary: `(seq, line)` in seq order. The
+/// unary plus keeps the type index out of the plan, so this is a rowid range
+/// scan that costs the tail alone. A failed read is an error, never an empty
+/// tail: the caller moves its boundary past what it read.
+pub fn store_tail_rows(
+    store: &Path,
+    last: i64,
+    types: &[&str],
+) -> Result<Vec<(i64, String)>, EventStoreError> {
+    let conn = open_read(store)?;
+    let slots = vec!["?"; types.len()].join(", ");
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT seq, line FROM events WHERE seq > ? AND +type IN ({slots}) ORDER BY seq"
+        ))
+        .map_err(|e| EventStoreError::sql(e))?;
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&last];
+    args.extend(types.iter().map(|t| t as &dyn rusqlite::ToSql));
+    let rows = stmt
+        .query_map(args.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
+        .and_then(|rows| rows.collect::<Result<Vec<(i64, String)>, _>>())
+        .map_err(|e| EventStoreError::sql(e))?;
+    Ok(rows)
 }
 
 /// The store's telemetry-prune stamp (`events_meta` key
@@ -3249,8 +3372,14 @@ fn append_uningested_lines(
 /// so a failed store read is never shorter than the store's own answer. A
 /// generation that is absent is skipped; a file that exists and cannot be
 /// read (a directory parked on the name, invalid UTF-8) is the error it
-/// always was - fail closed, never a silent empty.
-fn family_fallback_text(live: &Path) -> Result<String, EventStoreError> {
+/// always was - fail closed, never a silent empty. A query with types runs
+/// the tail read's filter (`filter_lines`); no types reads all, byte for
+/// byte.
+fn family_fallback_text(
+    live: &Path,
+    tail_allowed: Option<&[String]>,
+    tail_typeless_ok: bool,
+) -> Result<String, EventStoreError> {
     let mut text = String::new();
     let mut sources = generation_files(live)
         .into_iter()
@@ -3260,9 +3389,13 @@ fn family_fallback_text(live: &Path) -> Result<String, EventStoreError> {
     for path in sources {
         match std::fs::read_to_string(&path) {
             Ok(part) => {
-                text.push_str(&part);
-                if !part.is_empty() && !part.ends_with('\n') {
-                    text.push('\n');
+                if let Some(allowed) = tail_allowed {
+                    text.push_str(&filter_lines(&part, allowed, tail_typeless_ok));
+                } else {
+                    text.push_str(&part);
+                    if !part.is_empty() && !part.ends_with('\n') {
+                        text.push('\n');
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -3270,6 +3403,30 @@ fn family_fallback_text(live: &Path) -> Result<String, EventStoreError> {
         }
     }
     Ok(text)
+}
+
+/// The filtered render of one journal file: every line `tail_line_wanted`
+/// keeps, each with its newline. The last line counts even when its
+/// newline is missing: the unfiltered read answers it, so the filter
+/// never drops what the whole-file read would keep. The scan is bytes and
+/// the store parses, so a dropped line that fails serde counts typeless
+/// there, and `tail_typeless_ok` keeps it here the same way.
+fn filter_lines(text: &str, tail_allowed: &[String], tail_typeless_ok: bool) -> String {
+    let mut out = String::new();
+    for piece in text.split('\n') {
+        if piece.is_empty() {
+            continue;
+        }
+        let probe = piece.strip_suffix('\r').unwrap_or(piece);
+        let wanted = tail_line_wanted(probe.as_bytes(), Some(tail_allowed), tail_typeless_ok)
+            || (tail_typeless_ok && serde_json::from_str::<serde::de::IgnoredAny>(probe).is_err());
+        if !wanted {
+            continue;
+        }
+        out.push_str(piece);
+        out.push('\n');
+    }
+    out
 }
 
 /// The one-line degrade notice: which store failed, why, and which journal

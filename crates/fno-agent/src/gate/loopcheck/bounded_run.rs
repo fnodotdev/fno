@@ -2,14 +2,11 @@
 
 use super::*;
 
-use std::io::Read;
-
 use crate::bounded_spawn::AppAuth;
 
-/// Cap on RETAINED stderr per bounded run. Only retention is capped - the
-/// drain itself always runs to EOF, or a child that overflows the pipe would
-/// deadlock before exiting. The tail (not the head) is kept because the end
-/// of a diagnostic stream carries the line that killed the run.
+/// Cap on RETAINED stderr per bounded run. The tail (not the head) is kept
+/// because the end of a diagnostic stream carries the line that killed the
+/// run.
 pub(super) const BOUNDED_STDERR_TAIL_CAP: usize = 2000;
 
 /// A completed bounded run's full classification payload: exit status, stdout,
@@ -42,24 +39,24 @@ pub(super) enum BoundedRun {
     /// from `TimedOut` or a wait failure would misreport as "timed out
     /// after 0s", naming a hang that never happened.
     WaitFailed,
+    /// The child exited, but its output was cut: a descendant still held a
+    /// pipe at the bound, or a stream passed the keep limit. The read is
+    /// unknown, never a clear answer.
+    Cut(fno_proto::capture::Cut),
     /// The fire budget was spent before the read, and its bound sits at the
     /// spent line, so the read refuses without spawning: enough floored
     /// reads would spend the drain's reserved slice.
     Refused,
 }
 
-/// Run `fno_bin args...` under a native wall-clock bound, killing the
-/// child's whole process group on expiry - the same discipline as
-/// `run_probe` (spawn, poll `try_wait`, `kill_process_group`) - and return
-/// the completed payload (exit status, stdout, capped stderr tail). This is
-/// the single transport boundary for synchronous external work on the stop
-/// path: `Command::output()` alone has no timeout, so it blocks until the
-/// child exits however long that takes, which is exactly how a hang three
-/// calls deep in `fno do plan fidelity` turned into loop-check
-/// itself hanging forever and stranding the session behind it. stdout and
-/// stderr are drained on background threads for the same reason `run_probe`
-/// drains stderr that way: reading a pipe only after the child exits
-/// deadlocks against a child that fills the pipe buffer before exiting.
+/// Run `fno_bin args...` under a native wall-clock bound through
+/// `fno_proto::capture`, killing the child's whole process group on expiry,
+/// and return the completed payload (exit status, stdout, capped stderr
+/// tail). This is the single transport boundary for synchronous external
+/// work on the stop path: `Command::output()` alone has no timeout, so it
+/// blocks until the child exits however long that takes, which is exactly
+/// how a hang three calls deep in `fno do plan fidelity` turned into
+/// loop-check itself hanging forever and stranding the session behind it.
 /// One external stop-gate read: a first attempt that may carry an
 /// installation token, then one attempt with the caller's own auth when the
 /// failure names missing visibility (a stale installation scope). The
@@ -125,6 +122,7 @@ pub(crate) fn bounded_read_forced(
             &format!("spawn failed for '{}' ({kind:?})", bin.to_string_lossy()),
         )),
         (BoundedRun::WaitFailed, _) => Err(GhReadError::unrunnable(read_name, "wait failed")),
+        (BoundedRun::Cut(cut), _) => Err(GhReadError::cut(read_name, cut)),
     }
 }
 
@@ -162,6 +160,7 @@ pub(crate) fn bounded_read_without(
             &format!("spawn failed for '{}' ({kind:?})", bin.to_string_lossy()),
         )),
         (BoundedRun::WaitFailed, _) => Err(GhReadError::unrunnable(read_name, "wait failed")),
+        (BoundedRun::Cut(cut), _) => Err(GhReadError::cut(read_name, cut)),
     }
 }
 
@@ -173,116 +172,49 @@ fn run_bounded_attempt(
     auth: crate::bounded_spawn::AppAuth,
     env: &[(&str, &str)],
 ) -> (BoundedRun, bool) {
+    let step = if args.contains(&"push") {
+        "push"
+    } else {
+        args.first()
+            .copied()
+            .unwrap_or_else(|| fno_bin.to_str().unwrap_or("command"))
+    };
+    let timeout = crate::bounded_cmd::push_deadline_limit(timeout, step);
     if timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND {
         return (BoundedRun::Refused, false);
     }
-    let (mut child, injected) =
+    let (child, injected) =
         match crate::bounded_spawn::spawn_bounded_auth(fno_bin, args, cwd, auth, env) {
             Ok(pair) => pair,
             Err(kind) => return (BoundedRun::SpawnFailed(kind), false),
         };
-    let pgid = child.id() as i32;
-
-    let mut stdout_pipe = child.stdout.take();
-    let stdout_drain = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let mut stderr_pipe = child.stderr.take();
-    // The tail travels over a channel, not a bare join, so the timeout arm
-    // can collect it under a short bound: a kill usually ends the writer,
-    // but a straggler holding the pipe write end must cost the tail, never
-    // a hang on the stop path.
-    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let _stderr_drain = std::thread::spawn(move || {
-        // Retain only the LAST `BOUNDED_STDERR_TAIL_CAP` bytes while still
-        // draining to EOF: an unbounded write must not buy an unbounded
-        // allocation, but stopping the read early would block a child that
-        // is still writing, deadlocking the runner before any timeout.
-        let mut tail: Vec<u8> = Vec::new();
-        if let Some(ref mut p) = stderr_pipe {
-            let mut chunk = [0u8; 4096];
-            loop {
-                match p.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        // Always append, THEN trim: a guard on append would
-                        // freeze the buffer at whatever the first chunks
-                        // carried, which for a stream longer than one chunk
-                        // keeps the head, not the tail.
-                        tail.extend_from_slice(&chunk[..n]);
-                        if tail.len() > BOUNDED_STDERR_TAIL_CAP {
-                            let excess = tail.len() - BOUNDED_STDERR_TAIL_CAP;
-                            tail.drain(..excess);
-                        }
-                    }
-                }
-            }
-        }
-        let _ = stderr_tx.send(tail);
-    });
-
-    enum Outcome {
-        Done(std::process::ExitStatus),
-        TimedOut(std::time::Duration),
-        WaitFailed,
+    if args.contains(&"push") {
+        crate::pr_push::mark_push_started();
     }
-
-    let start = std::time::Instant::now();
-    let outcome = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Outcome::Done(status),
-            Ok(None) => {
-                let elapsed = start.elapsed();
-                if elapsed >= timeout {
-                    kill_process_group(&mut child);
-                    break Outcome::TimedOut(elapsed);
+    // The clock runs from the spawn, and a pipe a descendant still holds
+    // after the child exits cuts the read instead of holding the stop path.
+    // Nothing is signalled after the reap: the group id can be reused.
+    let timeout = crate::bounded_cmd::push_deadline_limit(timeout, step);
+    let limits = fno_proto::capture::Limits::until(std::time::Instant::now() + timeout);
+    let captured =
+        fno_proto::capture::capture(child, None, limits, crate::pid::Pid::kill_child_group);
+    let run = match captured {
+        Err(_) => BoundedRun::WaitFailed,
+        Ok(captured) => {
+            let mut stderr_tail = captured.output.stderr;
+            let excess = stderr_tail.len().saturating_sub(BOUNDED_STDERR_TAIL_CAP);
+            stderr_tail.drain(..excess);
+            match captured.cut {
+                Some(fno_proto::capture::Cut::TimedOut) => {
+                    BoundedRun::TimedOut(timeout, stderr_tail)
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                Some(cut) => BoundedRun::Cut(cut),
+                None => BoundedRun::Completed(BoundedOutput {
+                    status: captured.output.status,
+                    stdout: captured.output.stdout,
+                    stderr_tail,
+                }),
             }
-            Err(_) => {
-                // The bound was never reached - this is NOT a timeout, and
-                // must not be reported as one (that would name a hang that
-                // never happened). Still kill the group: an error mid-wait
-                // leaves the child's liveness unknown, and a stray survivor
-                // must not outlive this call.
-                kill_process_group(&mut child);
-                break Outcome::WaitFailed;
-            }
-        }
-    };
-
-    // Reap any descendant still holding a pipe write end (a wrapper script
-    // that forks) so the drain threads see EOF either way.
-    killpg(pgid);
-
-    let run = match outcome {
-        // Captured at the moment the bound was actually crossed, not after
-        // kill_process_group + killpg have run - else the reported duration
-        // is inflated by cleanup cost instead of reflecting the timeout itself.
-        Outcome::TimedOut(elapsed) => BoundedRun::TimedOut(
-            elapsed,
-            // The kill ended the writer, so the drain threads see EOF; a short
-            // bounded collect keeps whatever gh printed before the bound
-            // (the network-vs-GitHub evidence a timeout row would
-            // otherwise drop). A straggler holding the write end costs the
-            // bound below, never a hang on the stop path.
-            stderr_rx
-                .recv_timeout(std::time::Duration::from_millis(250))
-                .unwrap_or_default(),
-        ),
-        Outcome::WaitFailed => BoundedRun::WaitFailed,
-        Outcome::Done(status) => {
-            let stdout = stdout_drain.join().unwrap_or_default();
-            let stderr_tail = stderr_rx.recv().unwrap_or_default();
-            BoundedRun::Completed(BoundedOutput {
-                status,
-                stdout,
-                stderr_tail,
-            })
         }
     };
     (run, injected)
@@ -365,6 +297,11 @@ impl GhReadError {
         }
     }
 
+    /// The child exited but its output was cut: the read is unknown.
+    pub(super) fn cut(read: &str, cut: fno_proto::capture::Cut) -> Self {
+        Self::unrunnable(read, &format!("output cut: {cut}"))
+    }
+
     pub(super) fn unrunnable(read: &str, detail: &str) -> Self {
         GhReadError {
             read: read.to_string(),
@@ -415,10 +352,18 @@ impl GhReadError {
     /// The kill bound when this error is a timeout, so a render site can
     /// classify without parsing the rendered prose.
     pub(crate) fn timeout_bound(&self) -> Option<std::time::Duration> {
+        if self.never_started() {
+            return None;
+        }
         match self.kind {
             ReadErrorKind::TimedOut => self.elapsed,
             _ => None,
         }
+    }
+
+    /// True when the push deadline was gone before this read could start.
+    pub(crate) fn never_started(&self) -> bool {
+        self.stderr_tail == crate::bounded_cmd::NEVER_STARTED
     }
 
     /// True when the fleet request budget refused before the spawn. A
@@ -519,6 +464,12 @@ fn stderr_names_network(stderr: &str) -> bool {
 }
 
 pub(crate) fn bounded_read_diagnostic(context: &str, error: &GhReadError) -> String {
+    if error.never_started() {
+        return format!(
+            "loop-check: {context}: external read '{}' {}",
+            error.read, error.stderr_tail
+        );
+    }
     let elapsed = error
         .elapsed
         .map(|duration| format!("{:.1}", duration.as_secs_f64()))
@@ -560,6 +511,16 @@ pub(crate) fn bounded_read_env(
     timeout: std::time::Duration,
     env: &[(&str, &str)],
 ) -> Result<BoundedOutput, GhReadError> {
+    let timeout = crate::bounded_cmd::push_deadline_limit(
+        timeout,
+        args.first().copied().unwrap_or(read_name),
+    );
+    let never_started = |timeout| {
+        GhReadError::timed_out(read_name, timeout, crate::bounded_cmd::NEVER_STARTED.into())
+    };
+    if crate::bounded_cmd::push_deadline_spent() {
+        return Err(never_started(timeout));
+    }
     // The fleet request budget admits before the spawn: a refusal leaves no
     // child and carries the ledger's refusal line. gh and the loop-check
     // adapters that wrap it are GitHub traffic; fno and git reads are not,
@@ -568,6 +529,15 @@ pub(crate) fn bounded_read_env(
     if let Some(line) = crate::gh_budget::admit_spawn_app(bin, args, cwd) {
         return Err(GhReadError::budget_refused_with_detail(read_name, line));
     }
+    let timeout = crate::bounded_cmd::push_deadline_limit(
+        timeout,
+        args.first().copied().unwrap_or(read_name),
+    );
+    // Admission can wait, so the time can be gone only now.
+    if crate::bounded_cmd::push_deadline_spent() {
+        return Err(never_started(timeout));
+    }
+    let _step = crate::bounded_cmd::push_step(bin, args.iter().map(OsStr::new));
     if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
         return answer.and_then(|out| finish_bounded_read(read_name, out));
     }
@@ -720,6 +690,7 @@ pub(crate) fn bounded_read_env_unadmitted(
             &format!("spawn failed for '{}' ({kind:?})", bin.to_string_lossy()),
         )),
         BoundedRun::WaitFailed => Err(GhReadError::unrunnable(read_name, "wait failed")),
+        BoundedRun::Cut(cut) => Err(GhReadError::cut(read_name, cut)),
     }
 }
 
@@ -863,6 +834,10 @@ pub(crate) fn git_bounded(git_bin: &str, args: &[&str], cwd: &Path) -> Option<Bo
         BoundedRun::WaitFailed => {
             let error = GhReadError::unrunnable(&read_name, "wait failed");
             log_bounded_read_error("git", &error);
+            None
+        }
+        BoundedRun::Cut(cut) => {
+            log_bounded_read_error("git", &GhReadError::cut(&read_name, cut));
             None
         }
         BoundedRun::Refused => {

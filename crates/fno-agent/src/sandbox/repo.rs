@@ -6,7 +6,6 @@
 
 use super::{Refusal, Res};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::engine::Engine;
 use super::CONTAINER_WORK;
@@ -17,8 +16,8 @@ const OUT_DIR: &str = "/tmp/fno-out";
 pub const EXPORT_CAP: u64 = 256 * 1024 * 1024;
 
 fn git(dir: &Path, args: &[&str]) -> Res<String> {
-    let mut c = Command::new("git");
-    c.arg("-C").arg(dir).args(args);
+    let mut c = fno_proto::git::git_at(dir);
+    c.args(args);
     let out = crate::bounded_cmd::output_with_timeout_result(c, 300)
         .map_err(|e| format!("git {}: {e}", args.first().copied().unwrap_or("")))?;
     if !out.status.success() {

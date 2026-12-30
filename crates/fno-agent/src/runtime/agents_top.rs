@@ -1,4 +1,4 @@
-//! `fno agent top`: every live worker process with tree RSS, in one process.
+//! `fno agent fleet top`: every live worker process with tree RSS, in one process.
 //!
 //! The rows are the display union the spawn gate counts: the fno registry's
 //! live rows plus the claude daemon roster, deduped on the claude short id.
@@ -39,7 +39,7 @@ const PANE_COUNTER_FIELDS: [&str; 5] = [
 ];
 
 const PREDICATE: &str = "rows are RUNS holding a process (census LIVE_STATUSES); \
-per-session liveness is fno agent truth <handle>";
+per-session liveness is fno agent fleet truth <handle>";
 
 /// One row of the display union, before the truth and cost joins.
 #[derive(Debug, Clone, PartialEq)]
@@ -476,6 +476,7 @@ fn worker_rows(
         .iter()
         .filter_map(|e| e.harness_session_id.as_deref().map(|sid| (sid, e)))
         .collect();
+    let clock = crate::truth_probe::AgeClock::real_now();
     let mut out: Vec<Value> = census
         .workers
         .iter()
@@ -490,6 +491,7 @@ fn worker_rows(
             let progress = Some(entry.map_or("no-live-row", |e| {
                 crate::daemon::list_rows::progress_from_truth(
                     probe,
+                    clock,
                     outcome,
                     &w.harness,
                     e.route_settings_path.as_deref(),
@@ -530,13 +532,13 @@ fn worker_rows(
                 "status": if harness_blocked {
                     json!("blocked")
                 } else {
-                    json!(crate::daemon::list_rows::rendered_status_from_truth(probe))
+                    json!(crate::daemon::list_rows::rendered_status_from_truth(probe, clock))
                 },
-                "status_age_s": probe.and_then(|p| p.last_activity_age_s),
+                "status_age_s": probe.and_then(|p| p.age_on(clock)),
                 "stored_status": w.stored_status,
                 "status_basis": w.status_basis,
                 "progress": progress,
-                "progress_age_s": entry.and(probe).and_then(|p| p.last_activity_age_s),
+                "progress_age_s": entry.and(probe).and_then(|p| p.age_on(clock)),
                 "reach": opt_str(probe.and_then(|p| p.reachability.as_deref())),
                 "reach_basis": opt_str(probe.and_then(|p| p.basis.as_deref())),
                 // The session's claim or graph row first, the registry row's
@@ -585,10 +587,10 @@ fn attach_receipts(workers: &mut [Value], read: &(dyn Fn(&str, &str) -> Value + 
             .map(|r| {
                 let sid = r["session_id"].as_str().map(str::to_string);
                 let harness = r["harness"].as_str().unwrap_or("").to_string();
-                scope.spawn(move || match sid {
+                scope.spawn(crate::runtime::arm_pass::inherit_work(move || match sid {
                     Some(sid) => read(&harness, &sid),
                     None => json!({"basis": "unmeasured: no session id on the row"}),
-                })
+                }))
             })
             .collect();
         handles
@@ -1038,7 +1040,12 @@ pub fn payload(include_subagents: bool, include_pane_stats: bool) -> Value {
         &handles,
         Some(std::time::Instant::now() + TRUTH_BUDGET),
     );
-    let sessions = crate::session_join::sessions_map();
+    let sessions = crate::session_join::sessions_map(
+        c.workers
+            .iter()
+            .filter_map(|w| w.session_id.as_deref())
+            .filter(|s| !s.trim().is_empty()),
+    );
     let roots: Vec<u32> = c
         .workers
         .iter()
@@ -1220,7 +1227,7 @@ pub fn render(p: &Value) -> String {
     }
     out.push(format!(
         "census: {PREDICATE}. PID/RSS are the process at scan time; REACH reads the \
-         transcript (fno agent truth for the full evidence); NODE reads the graph; \
+         transcript (fno agent fleet truth for the full evidence); NODE reads the graph; \
          DENIED (classifier plus user refusals over the last 50 tool results) and LAST TURN \
          (age, who woke it, tool calls) read the worker's transcript tail \
          (fno-agent intel --receipt --session <id>)"
@@ -1333,7 +1340,7 @@ pub fn run(args: &[String]) -> i32 {
             "--pane-stats" => pane_stats = true,
             "-h" | "--help" => {
                 println!(
-                    "fno agent top [--json] [--subagents] [--pane-stats]\n       fno agent top --machines --help  (every machine on the shared primary)\n\n\
+                    "Usage: fno agent fleet top [--json] [--subagents] [--pane-stats]\n       fno agent fleet top --machines --help  (every machine on the shared primary)\n\n\
                      Every live worker process (fno registry and the claude roster) with pid, \
                      tree RSS (MB), served status and node. --subagents adds claude sidechains; \
                      --pane-stats adds per-pane mux counter deltas."
@@ -1341,7 +1348,7 @@ pub fn run(args: &[String]) -> i32 {
                 return 0;
             }
             other => {
-                eprintln!("fno agent top: unknown flag {other}");
+                eprintln!("fno agent fleet top: unknown flag {other}");
                 return 2;
             }
         }

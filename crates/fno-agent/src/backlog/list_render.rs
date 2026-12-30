@@ -1,4 +1,4 @@
-//! The `fno agent list` table path: fetch the host-local discovered lane,
+//! The `fno agent session list` table path: fetch the host-local discovered lane,
 //! filter it, and draw the registry and discovered tables. Verbatim move out
 //! of bin/client.rs for the file budget (the same shape as client_render.rs,
 //! which banked the first slice of that shrink). No behavior change.
