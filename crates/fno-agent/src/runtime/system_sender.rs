@@ -17,6 +17,7 @@ pub const SYSTEM_ARMS: &[&str] = &[
     "questions",
     "notice-router",
     "help-router",
+    "spawn-watch",
     "update",
 ];
 
@@ -28,6 +29,7 @@ pub const LEGACY_ALIASES: &[(&str, &str)] = &[
     ("burn-watch", "fno/burn-watch"),
     ("fleet-incident", "fno/fleet-incident"),
     ("fno-mail-hold", "fno/mail-hold"),
+    ("fno-spawn-watch", "fno/spawn-watch"),
 ];
 
 /// The `fno/<arm>` name for an arm word (`lead-settle` -> `fno/lead-settle`).

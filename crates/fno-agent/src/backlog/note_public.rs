@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::node_ref::resolve_tiers;
+use super::node_ref::{resolve_node_token, Residency, ResolveMiss};
 use super::settings;
 use super::workflows::text_at;
 use crate::graph_store;
@@ -487,34 +487,37 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
     4
 }
 
-/// Resolve resident rows before consulting the separate archive stores.
-fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, graph_store::StoreError> {
-    if let Some(row) = graph_store::read_one(graph, query)? {
-        return Ok(Some(row));
-    }
-    let rows = graph_store::read_rows(graph)?;
-    Ok(resolve_tiers(&rows, query).cloned())
-}
-
+/// One ladder for reads and writes: the shared resolver answers the spelling
+/// and the residency, and the store path rides on it. Store rows (live or
+/// archived-stamped) serve from the graph, loaded by the canonical id one
+/// keyed read after the resolver names the row: the reader walk reads the
+/// bindings (`contained_in`, `parent`, `project`) the light row drops. Rows
+/// only the archive files carry serve from the file they were found in, and
+/// their resolver row is already the file's full row.
 fn note_entry(
     graph: &Path,
     query: &str,
 ) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
-    if let Some(row) = live_entry(graph, query)? {
-        return Ok(Some((graph.to_path_buf(), row)));
-    }
-    if let Some(state_dir) = settings::state_dir() {
-        for name in ["graph-archive.db", "graph-archive.json"] {
-            let rows = graph_store::archive_rows_from(&state_dir, name);
-            if let Some(row) = resolve_tiers(&rows, query) {
-                return Ok(Some((
-                    graph_store::archive_file_path(&state_dir, name),
-                    row.clone(),
-                )));
-            }
+    match resolve_node_token(graph, query) {
+        Ok(resolved) => {
+            let (path, row) = match resolved.residency {
+                Residency::Live | Residency::Archived => {
+                    match graph_store::read_one(graph, &resolved.id)? {
+                        Some(row) => (graph.to_path_buf(), row),
+                        // The index answered and the keyed read missed: the
+                        // row vanished between the two reads, so the caller
+                        // gets the same miss it prints for a dead token,
+                        // never a half row.
+                        None => return Ok(None),
+                    }
+                }
+                Residency::ArchiveFile(file) => (file, resolved.row),
+            };
+            Ok(Some((path, row)))
         }
+        Err(ResolveMiss::Unreadable { error }) => Err(error),
+        Err(_) => Ok(None),
     }
-    Ok(None)
 }
 
 fn own_session() -> Option<String> {

@@ -1104,7 +1104,8 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
         }
     }
     for (sid, transcript) in capture_sessions(&inputs.capture_dir, now) {
-        if seen.insert(sid.clone()) {
+        let may_read = crate::own_conversations::may_read(&inputs.home_root, &sid);
+        if may_read && seen.insert(sid.clone()) {
             sessions.push((sid, transcript));
         }
     }
@@ -1476,6 +1477,9 @@ pub(crate) fn ask_turns_since(
     let mut turns: Vec<AskTurn> = Vec::new();
     let mut saved_at = std::time::Instant::now();
     for (sid, path, project) in since_transcripts(&inputs.projects_dir, codex_dir, since_epoch) {
+        if !crate::own_conversations::may_read(&inputs.home_root, &sid) {
+            continue;
+        }
         if saved_at.elapsed() >= CHECKPOINT_EVERY {
             store.checkpoint();
             saved_at = std::time::Instant::now();

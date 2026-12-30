@@ -230,7 +230,6 @@ The source prose carried 55 if-then rules across skills/lead, using-fno, target 
 | 7 | Canon doc older than 24h past the compaction ceiling blocks Stop (lead:75) | guard: stop gate |
 | 8 | Repeated ask: file it; reversible + recommended: decide it and tell the user (lead:86) | rows: chat_ask_unfiled (the chat half), decided_ask_fyi, why_user_escape |
 | 9 | A role member reads done: drop it (lead:94) | row (later): event node done, condition role member, action nudge |
-| 10 | refusal_rate RISING: hand off (lead:95) | row (later): event lead_checkin, action nudge |
 | 11 | wake_ratio over 3 to 1: journal attention (lead:96) | guard: check-in journals the attention item |
 | 12 | Overdue escalation: take the recommendation or wait (lead:100) | stays prose (check-in reader; timer, not a turn boundary) |
 | 13 | Control-plane attention: tell the user (lead:101) | stays prose |

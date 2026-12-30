@@ -27,16 +27,17 @@ fn reason_in(
             && row.node_basis.as_deref() != Some("parent")
             && crate::manifest_lookup::paths_eq(Path::new(&row.cwd), cwd)
     })?;
-    // A planning spawn never builds, so a free claim after its close is the finished state, not an unstarted target.
-    if matches!(
-        crate::spawn_phase::seed_phase(row.spawn_payload.as_deref().unwrap_or("")),
-        Some("blueprint" | "think")
-    ) {
+    let seed = row.spawn_payload.as_deref().unwrap_or("");
+    // A review, planning or ship spawn never builds, so it owes no target start.
+    if crate::spawn_phase::seed_phase(seed).is_some_and(|phase| phase != "execute") {
         return None;
     }
     let node = row.node.as_deref().filter(|node| {
         !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })?;
+    if crate::node_bind::only_mentions_node(row) {
+        return None;
+    }
     let entry = crate::backlog::graph_store::read_one(graph, node).ok()??;
     if crate::graph_get::entry_status(&entry) == "done" {
         return None;

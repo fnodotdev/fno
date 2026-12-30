@@ -1,4 +1,5 @@
 use super::*;
+use crate::backlog::node_ref::resolve_tiers;
 use serde_json::json;
 
 fn fixture_entries() -> Vec<Value> {

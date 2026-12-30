@@ -380,15 +380,18 @@ pub(super) fn report_landing(
     false
 }
 
-/// The refusals that can never land. A send fails on these names alone;
-/// every other reason (an unconfirmed inject, a busy recipient's
-/// `not-injectable`, anything unknown) holds for the turn boundary.
-const TERMINAL_REFUSAL_REASONS: [&str; 5] = [
+/// The refusals that typed nothing and that no turn boundary fixes. A send
+/// fails on these names alone; every other reason (an unconfirmed inject, a
+/// busy recipient's `not-injectable`, anything unknown) holds for the turn
+/// boundary.
+const TERMINAL_REFUSAL_REASONS: [&str; 7] = [
     "no-pane-ref",
     "no-lane",
     "no-recipient",
     "stage-failed",
     "turn-parse-failed",
+    "io-error",
+    "permission-denied",
 ];
 
 /// The live-drain verdict gate: a send fails only on a named refusal from

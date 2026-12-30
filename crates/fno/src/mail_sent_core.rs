@@ -71,6 +71,9 @@ usage: fno mail admin sent [--unclaimed] [-u] [--from-name NAME] [--json] [-J] [
 List mail this session sent, with the claim state the recipient's cursor
 implies.
 
+A row still queued past the drain window may read refused on the shared
+store, with its reason: fno mail admin sent-remote shows that view.
+
 options:
   -u, --unclaimed    only mail still unclaimed past the nag window
   --from-name NAME   list mail sent under this handle (default: this session)

@@ -2176,6 +2176,21 @@
           "title": "Base Url",
           "type": "string"
         },
+        "billed_by": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Billed By"
+        },
         "endpoints": {
           "anyOf": [
             {
@@ -2286,6 +2301,22 @@
           ],
           "default": null,
           "title": "Openai"
+        },
+        "peak": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak"
         },
         "protocol": {
           "default": "anthropic",
@@ -4925,10 +4956,20 @@
           "title": "Favorite Skills",
           "type": "array"
         },
+        "learn_from_conversations": {
+          "default": false,
+          "title": "Learn From Conversations",
+          "type": "boolean"
+        },
         "name": {
           "default": "",
           "title": "Name",
           "type": "string"
+        },
+        "save_conversations": {
+          "default": false,
+          "title": "Save Conversations",
+          "type": "boolean"
         },
         "timezone": {
           "default": "",

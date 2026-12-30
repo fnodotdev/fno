@@ -1,6 +1,6 @@
 {
   "name": "fno-opencode-plugin",
-  "version": "0.0.24",
+  "version": "0.0.25",
   "description": "footnote's self-contained opencode orchestration plugin",
   "type": "module",
   "private": true,

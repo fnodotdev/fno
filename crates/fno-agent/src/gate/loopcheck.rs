@@ -22,7 +22,6 @@ use crate::{
 // facade's `disposition_blockers`, and a private import made it unnameable
 // through the facade it is published under.
 use crate::acceptance_evidence::{evaluate_done_probes, ProbeGate, PROBE_TIMEOUT};
-use crate::bounded_spawn::{kill_process_group, killpg};
 pub use crate::disposition_gate::{blockers_withhold, DispositionBlocker};
 use crate::lead_termination::{bound_breached, lead_output, lead_quiet_body};
 use chrono::{DateTime, Utc};
@@ -124,7 +123,7 @@ use async_wait::{arm_watch_hint, async_wait_class, conflicting_reason, merge_slo
 use authorship::carry_author_session_forward;
 pub use authorship::AttestationOrigin;
 use authorship::{classify_attestation_origin, default_attestation_origin};
-pub(crate) use awaiting_merge::main_head_failing_checks;
+pub(crate) use awaiting_merge::{is_pre_existing_main_red, main_head_failing_checks};
 use block_reason::{build_block_reason, sized_self_review_hint};
 pub(crate) use bot_nudge::bot_profile_logins;
 use bot_nudge::{

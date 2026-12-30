@@ -39,7 +39,8 @@ A mux launched from the macOS GUI (Dock, Spotlight, a login item) inherits the `
 A terminal-launched mux does not hit it: zsh raises the soft limit (a shell reports 1048576), so the cap is invisible from a terminal and bites only the GUI-launched process.
 
 With enough live panes, restored workspaces, and subprocess churn, a GUI mux can exhaust the 256-descriptor table and fail as `attach failed: no spawnable shell: ... Too many open files (os error 24)`. State that accumulates across restarts lowers the headroom that makes the default livable. A workspace store that grew one row per restart was one such accumulator. The fix derives a workspace's durable key from its origin, so one repo holds one row across unbounded restarts.
-Raising the ceiling is an operator decision (`launchctl limit maxfiles <soft> <hard>`, or a `SoftResourceLimits` key on a LaunchDaemon), not a code change.
+
+fno raises the soft limit itself. Each `fno` process raises its own at start. The mux server then raises further, to the kernel's per-process ceiling. A low soft limit therefore does not reach panes or workers. Only a hard limit at or under 1024 needs the operator (`sudo launchctl limit maxfiles 65536 unlimited`), and `fno doctor` names it as a blocker.
 
 ## Badge lattice: the three state producers
 

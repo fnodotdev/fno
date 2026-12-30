@@ -32,6 +32,8 @@ struct World {
     /// The state the combined-status read answers for the evals/gate
     /// context; empty means the context is absent.
     gate_status: String,
+    /// Seconds before the tick's `now` that the status was last updated.
+    gate_age_s: i64,
     /// The zai 5h window answer `real_room` would give; None is a failed
     /// probe.
     room: Option<bool>,
@@ -80,6 +82,7 @@ impl World {
             files_b: String::new(),
             armed: false,
             gate_status: String::new(),
+            gate_age_s: 60,
             // The healthy window: a zai pick keeps its lane. The capped
             // and unreadable shapes set their own room.
             room: Some(true),
@@ -129,6 +132,7 @@ impl World {
     fn config(repo: &Path, text: &str) {
         std::fs::create_dir_all(repo.join(".fno")).unwrap();
         std::fs::write(repo.join(".fno/config.toml"), text).unwrap();
+        crate::agents_config::read_as_machine_file(&repo.join(".fno/config.toml"));
     }
 
     fn history(&self) -> PathBuf {
@@ -152,6 +156,23 @@ impl World {
         for pass in passes {
             let row = json!({"task_id": task, "tier": "capability", "pass": pass,
                     "status": "graded", "variant": "v1", "experiment_id": cohort});
+            writeln!(f, "{row}").unwrap();
+        }
+    }
+
+    /// The same rows, stamped with the lane the run launched on: the
+    /// gate reads a cohort's grades per lane.
+    fn rows_lane(&self, cohort: &str, task: &str, lane: &str, passes: &[bool]) {
+        std::fs::create_dir_all(self.history().parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.history())
+            .unwrap();
+        for pass in passes {
+            let row = json!({"task_id": task, "tier": "capability", "pass": pass,
+                    "status": "graded", "variant": "v1", "experiment_id": cohort,
+                    "requested_lane": lane});
             writeln!(f, "{row}").unwrap();
         }
     }
@@ -243,12 +264,21 @@ impl World {
                     ok(&Value::Array(rows).to_string())
                 }
                 ["gh", "api", ..] if args.iter().any(|a| a.contains("/status")) => {
+                    if self.gate_status == "unread" {
+                        return Some(Run {
+                            ok: false,
+                            code: Some(1),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        });
+                    }
                     // GitHub's REST commit-status states are lowercase.
                     let statuses = if self.gate_status.is_empty() {
                         Vec::new()
                     } else {
                         vec![
-                            json!({"context": CONTEXT, "state": self.gate_status, "description": "fixture"}),
+                            json!({"context": CONTEXT, "state": self.gate_status, "description": "fixture",
+                                "updated_at": (now - chrono::Duration::seconds(self.gate_age_s)).to_rfc3339()}),
                         ]
                     };
                     ok(&json!({"statuses": statuses}).to_string())
@@ -846,12 +876,72 @@ fn a_flaky_head_passes_a_stable_main_keeps_the_call_and_an_unstable_main_withhol
     }
 }
 
-#[test]
-fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
+/// A gate world with a second gate task: two tasks let a test grade one
+/// and miss the other.
+fn world_with_g5() -> World {
     let w = World::new("skills/x/SKILL.md\n");
+    std::fs::write(
+        w.dir.path().join("evals/bank/g5.yaml"),
+        "id: g5\ntier: capability\nprompt: p\ngrade:\n  - kind: file-exists\n    path: x\ntags: [gate]\n",
+    )
+    .unwrap();
+    w
+}
+
+/// A two-task gate world whose run launched at `now` with `passes` graded
+/// rows for g1 on the zai lane already in the cohort.
+fn overrun_world(now: DateTime<Utc>, passes: &[bool]) -> World {
+    let w = world_with_g5();
+    w.with_baseline();
+    w.tick(true, now);
+    w.rows_lane(
+        &format!("gate-head-{}", short(SHA)),
+        "g1",
+        "zai-flash",
+        passes,
+    );
+    w
+}
+
+/// A g5 world whose first gate run launched and graded `passes` rows for
+/// `task` on `lane` into `cohort`, then lost its run so the next tick
+/// relaunches.
+fn relaunch_after(cohort: &str, task: &str, lane: &str, passes: &[bool]) -> (World, DateTime<Utc>) {
+    let w = world_with_g5();
     w.with_baseline();
     let now = Utc::now();
     w.tick(true, now);
+    w.rows_lane(cohort, task, lane, passes);
+    w.state(|s| {
+        s.head_run = None;
+        queue_head(s, SHA, now.timestamp());
+    });
+    (w, now)
+}
+
+#[test]
+fn an_overrun_keeps_its_graded_tasks_and_reruns_only_the_missing_ones() {
+    let now = Utc::now();
+    // An overrun that completed new work keeps it: pending, naming the
+    // grades that landed, and the head requeues for the missing task.
+    let w = overrun_world(now, &[true, true, true]);
+    w.tick(true, now + chrono::Duration::seconds(HEAD_LIMIT_S + 1));
+    assert_eq!(*w.kills.borrow(), [4242]);
+    let posts = w.posts.borrow();
+    assert!(
+        posts.iter().any(|p| p.contains("state=pending")
+            && p.contains("graded 1 of 2 before the 20-minute limit")
+            && p.contains("the missing 1")),
+        "no resume post: {posts:?}"
+    );
+    drop(posts);
+    let state = load_state(&dir_of(&w));
+    assert_eq!(state.heads.get(SHA).map(String::as_str), Some(QUEUED));
+    assert!(state.head_run.is_some(), "the head relaunches");
+
+    // An overrun that graded nothing new is still red, and names the
+    // clearing command.
+    let w = overrun_world(now, &[true, true]);
     w.tick(true, now + chrono::Duration::seconds(HEAD_LIMIT_S + 1));
     assert_eq!(*w.kills.borrow(), [4242]);
     let post = w.posts.borrow().last().cloned().unwrap();
@@ -860,13 +950,13 @@ fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
     assert!(post.contains("Clear on "), "{post}");
     assert!(post.contains("20-minute limit"), "{post}");
 
-    let w = World::new("skills/x/SKILL.md\n");
-    w.with_baseline();
-    w.tick(true, now);
-    w.rows(
+    // A run that exited under the limit grades on its rows.
+    let w = overrun_world(now, &[true, true, true]);
+    w.rows_lane(
         &format!("gate-head-{}", short(SHA)),
-        "g1",
-        [true, true, true],
+        "g5",
+        "zai-flash",
+        &[true, true, true],
     );
     w.tick(false, now + chrono::Duration::seconds(HEAD_LIMIT_S + 600));
     assert!(w.kills.borrow().is_empty());
@@ -874,14 +964,12 @@ fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
     assert!(post.contains("state=success"), "{post}");
 
     // Behind another run: no limit runs, and nothing reads red.
-    let w = World::new("skills/x/SKILL.md\n");
-    w.with_baseline();
     let now = Utc::now()
         .date_naive()
         .and_hms_opt(1, 0, 0)
         .unwrap()
         .and_utc();
-    w.tick(true, now);
+    let w = overrun_world(now, &[]);
     let after = |s: i64| now + chrono::Duration::seconds(s);
     let queued = format!("{SLOT_QUEUED} 88; queuing\n");
     let log = |text: &str| std::fs::write(dir_of(&w).join(HEAD_LOG), text).unwrap();
@@ -909,6 +997,106 @@ fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
     assert_eq!(*w.kills.borrow(), [4242]);
     let post = w.posts.borrow().last().cloned().unwrap();
     assert!(post.contains("state=failure") && post.contains("20-minute limit"));
+
+    // A requeued head relaunches with the tasks its cohort already graded
+    // on the launch lane left out: g1 holds, g5 reruns, and the cohort,
+    // lane and selection stay the run's own.
+    let w = world_with_g5();
+    w.with_baseline();
+    let now = Utc::now();
+    w.tick(true, now);
+    let first = w.spawns.borrow().first().expect("first launch").join(" ");
+    assert!(first.contains("--task g1,g5 "), "{first}");
+    let lane = first
+        .split("--lane ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(lane, "zai-flash");
+    let cohort = format!("gate-head-{}", short(SHA));
+    w.rows_lane(&cohort, "g1", &lane, &[true, true, true]);
+    w.state(|s| {
+        s.head_run = None;
+        queue_head(s, SHA, now.timestamp());
+    });
+    w.tick(true, now + chrono::Duration::seconds(60));
+    let spawns = w.spawns.borrow();
+    assert_eq!(spawns.len(), 2, "{spawns:?}");
+    let second = spawns.get(1).expect("the relaunch").join(" ");
+    assert!(second.contains("--task g5 "), "{second}");
+    assert!(second.contains(&format!("--cohort {cohort} ")), "{second}");
+    assert!(second.contains(&format!("--lane {lane} ")), "{second}");
+    drop(spawns);
+    let state = load_state(&dir_of(&w));
+    let run = state.head_run.expect("relaunch seats a run");
+    assert!(run.tasks.contains(&"g1".to_string()) && run.tasks.contains(&"g5".to_string()));
+    assert_eq!(run.tasks.len(), 2, "the run keeps the whole selection");
+    assert_eq!(run.graded_at_launch, 1);
+    assert_eq!(run.lane, lane);
+
+    // Grades on another lane are not this run's sample: the relaunch
+    // carries the whole selection again.
+    let (w2, now) = relaunch_after(&cohort, "g1", "nemochonk", &[true, true, true]);
+    w2.tick(true, now + chrono::Duration::seconds(60));
+    let second = w2.spawns.borrow().get(1).expect("the relaunch").join(" ");
+    assert!(second.contains("--task g1,g5 "), "{second}");
+
+    // A rerun that adds no grade for the short task ends the loop: no
+    // progress reads red, and the head is not queued again.
+    let (w3, now) = relaunch_after(&cohort, "g1", &lane, &[true]);
+    w3.tick(true, now + chrono::Duration::seconds(60));
+    w3.tick(false, now + chrono::Duration::seconds(120));
+    let post = w3.posts.borrow().last().cloned().unwrap();
+    assert!(
+        post.contains("state=failure") && post.contains("no new grade for g1"),
+        "{post}"
+    );
+    let state = load_state(&dir_of(&w3));
+    assert_ne!(state.heads.get(SHA).map(String::as_str), Some(QUEUED));
+}
+
+#[test]
+fn a_verdict_reads_the_whole_selection() {
+    // The verdict reads the whole selection: a task holding a pass but
+    // short of REPEATS grades requeues for a full sample instead of
+    // grading on it, on the compare path as much as the pass-rate path,
+    // and the red buckets keep their refusals.
+    let now = Utc::now();
+    let cohort = format!("gate-head-{}", short(SHA));
+    for (g5, want, requeues, covered) in [
+        (&[true][..], "under 3 grades for g5", true, false),
+        (&[true, true, true][..], "graded 2 of 2", false, false),
+        (
+            &[false, false, false][..],
+            "always fails at this head over 3 runs: g5",
+            false,
+            false,
+        ),
+        (&[true][..], "under 3 grades for g5", true, true),
+    ] {
+        let w = overrun_world(now, &[true, true, true]);
+        if covered {
+            w.rows("base", "g5", [true, true, true]);
+        }
+        w.rows_lane(&cohort, "g5", "zai-flash", g5);
+        w.tick(false, now + chrono::Duration::seconds(60));
+        let hit = {
+            let posts = w.posts.borrow();
+            if requeues {
+                posts.iter().any(|p| p.contains(want))
+            } else {
+                posts.last().is_some_and(|p| p.contains(want))
+            }
+        };
+        assert!(hit, "{want}");
+        let state = load_state(&dir_of(&w));
+        assert_eq!(
+            state.heads.get(SHA).map(String::as_str) == Some(QUEUED),
+            requeues,
+            "{want}"
+        );
+    }
 }
 
 #[test]
@@ -1021,6 +1209,9 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
             tasks: vec!["g1".into()],
             skipped: Vec::new(),
             uncovered: Vec::new(),
+            graded_at_launch: 0,
+            scored_at_launch: 0,
+            lane: String::new(),
         });
     });
     let posts = RefCell::new(Vec::<String>::new());
@@ -1078,11 +1269,85 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
         tasks: vec!["g1".into()],
         skipped: Vec::new(),
         uncovered: Vec::new(),
+        graded_at_launch: 0,
+        scored_at_launch: 0,
+        lane: String::new(),
     });
     settle_head_run(&paths, &deps, &mut stale, slug, &prs);
     assert_eq!(posts.borrow().len(), 1, "the stale grader must not repost");
     // And it synced: the stale clone's run is gone after the re-read.
     assert!(stale.head_run.is_none());
+}
+
+// ── one machine owns a head's evals/gate status ──────────────────────
+
+/// A machine that first sees a head carrying another machine's status
+/// yields it: no post, no run. A pending past two hours is taken over, an
+/// unread status leaves the head for the next tick, and a head this machine
+/// queued yields too once a finished status lands before its launch.
+#[test]
+fn a_head_another_machine_posted_is_yielded_and_never_overwritten() {
+    let now = Utc::now();
+    for state in ["success", "pending", "unread"] {
+        let mut w = World::new("skills/x/SKILL.md\n");
+        w.with_baseline();
+        w.gate_status = state.into();
+        w.tick(true, now);
+        assert!(
+            w.posts.borrow().is_empty(),
+            "{state}: {:?}",
+            w.posts.borrow()
+        );
+        assert!(w.spawns.borrow().is_empty(), "{state}");
+        let held = load_state(&dir_of(&w)).heads.get(SHA).cloned();
+        match state {
+            "unread" => assert_eq!(held, None),
+            _ => assert_eq!(held.as_deref(), Some(ELSEWHERE), "{state}"),
+        }
+    }
+
+    // A pending the owner posted over two hours ago is taken over.
+    let mut w = World::new("skills/x/SKILL.md\n");
+    w.with_baseline();
+    w.gate_status = "pending".into();
+    w.gate_age_s = STALE_ELSEWHERE_S + 3600;
+    w.tick(true, now);
+    let posts = w.posts.borrow().join("\n");
+    assert!(posts.contains("run in flight"), "{posts}");
+    assert_eq!(w.spawns.borrow().len(), 1);
+
+    // A head queued here whose status another machine finished meanwhile
+    // yields at launch; an unread status keeps it queued.
+    let mut w = World::new("skills/x/SKILL.md\n");
+    w.with_baseline();
+    w.tick_as(true, now, false);
+    assert_eq!(w.posts.borrow().len(), 1, "queued pending only");
+    w.gate_status = "unread".into();
+    w.tick(true, now);
+    assert_eq!(
+        load_state(&dir_of(&w)).heads.get(SHA).map(String::as_str),
+        Some(QUEUED)
+    );
+    w.gate_status = "success".into();
+    w.tick(true, now);
+    assert_eq!(w.posts.borrow().len(), 1, "{:?}", w.posts.borrow());
+    assert!(w.spawns.borrow().is_empty());
+    assert_eq!(
+        load_state(&dir_of(&w)).heads.get(SHA).map(String::as_str),
+        Some(ELSEWHERE)
+    );
+
+    // gate-retry queues the yielded head and marks it: it launches here
+    // though the live status still reads success, and the launch clears the mark.
+    w.state(|s| {
+        queue_head(s, SHA, now.timestamp());
+        s.retried.insert(SHA.into());
+    });
+    w.tick(true, now);
+    assert_eq!(w.spawns.borrow().len(), 1);
+    let posts = w.posts.borrow().join("\n");
+    assert!(posts.contains("run in flight"), "{posts}");
+    assert!(load_state(&dir_of(&w)).retried.is_empty());
 }
 
 // ── the disarm sweep ─────────────────────────────────────────────────

@@ -642,7 +642,8 @@ pub fn alias_legacy_keys(raw: &mut Value) {
 
 /// `_aliased_layers`: `(resolved path, alias-applied raw parse)` per existing
 /// parseable candidate, highest precedence first. An unparseable candidate
-/// contributes nothing. Honors a `FNO_CONFIG` pin.
+/// contributes nothing, and a project file never contributes a launch setting
+/// it may not set. Honors a `FNO_CONFIG` pin.
 pub fn aliased_layers(repo_root: &Path) -> Vec<(PathBuf, Value)> {
     let mut layers = Vec::new();
     for candidate in candidate_paths(repo_root) {
@@ -653,7 +654,8 @@ pub fn aliased_layers(repo_root: &Path) -> Vec<(PathBuf, Value)> {
             // The alias pass runs on the RAW parsed shape, before the unwrap
             // lifts the legacy `config:` block - the loader's exact order.
             alias_legacy_keys(&mut raw);
-            let raw = unwrap_config_dict(&raw);
+            let mut raw = unwrap_config_dict(&raw);
+            crate::trusted_config::strip_project_launch(&candidate, &mut raw);
             layers.push((resolve_path(&candidate), raw));
         }
     }
@@ -670,7 +672,8 @@ pub fn aliased_layers_at(root: &Path) -> Vec<(PathBuf, Value)> {
         }
         if let Some(mut raw) = parse_config_file(&candidate) {
             alias_legacy_keys(&mut raw);
-            let raw = unwrap_config_dict(&raw);
+            let mut raw = unwrap_config_dict(&raw);
+            crate::trusted_config::strip_project_launch(&candidate, &mut raw);
             layers.push((resolve_path(&candidate), raw));
         }
     }

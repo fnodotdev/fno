@@ -819,8 +819,9 @@ fn a_fleet_stop_holds_the_whole_arm_and_an_absent_one_does_not() {
 
 #[test]
 fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().to_str().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cwd = dir.to_str().unwrap();
     assert_eq!(command(&["git", "init", "-q"], cwd).0, 0);
     assert_eq!(
         command(&["git", "config", "user.name", "Fixture"], cwd).0,
@@ -834,13 +835,13 @@ fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
         .0,
         0
     );
-    std::fs::write(dir.path().join("tracked"), "base").unwrap();
+    std::fs::write(dir.join("tracked"), "base").unwrap();
     assert_eq!(command(&["git", "add", "tracked"], cwd).0, 0);
     assert_eq!(command(&["git", "commit", "-qm", "base"], cwd).0, 0);
 
     // A linked worktree off the canonical repo above: this is the
     // worker's own tree, AC7-HP's "transcript names its node worktree".
-    let worker_dir = dir.path().join("worker-wt");
+    let worker_dir = dir.join("worker-wt");
     assert_eq!(
         command(
             &[
@@ -1516,4 +1517,79 @@ fn settle_rows_rejects_an_unreadable_graph() {
     std::fs::write(&graph, b"invalid database").unwrap();
     let registry = crate::state::Registry::default();
     assert!(super::super::settle_rows::read(&graph, &registry).is_err());
+}
+
+#[test]
+fn rows_held_at_peak_do_not_use_up_the_pass() {
+    // Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+    const PEAK: i64 = 1_798_444_800;
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let base = tempfile::tempdir().unwrap();
+    let config = base.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let _config = crate::claims::EnvVarGuard::set("FNO_CONFIG", &config.to_string_lossy());
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let quiet_dir = home.root().join("quiet-recovery");
+    std::fs::create_dir_all(&quiet_dir).unwrap();
+    let sid = |n: usize| format!("9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c7{n}");
+    let mut registry = crate::state::Registry::default();
+    let mut nodes = Vec::new();
+    // Four held rows ahead of one the peak hours do not touch.
+    for n in 0..5 {
+        let node = format!("x-quiet-peak-{n}");
+        let mut entry = RegistryEntry::default();
+        entry.name = format!("t-quiet-peak-{n}");
+        entry.harness = Some("claude".into());
+        entry.provider = (n < 4).then(|| "zai".to_string());
+        entry.harness_session_id = Some(sid(n));
+        entry.status = crate::AgentStatus::Exited;
+        entry.node = Some(node.clone());
+        // A gone worktree refuses the restore before any real subprocess.
+        entry.cwd = base.path().join("gone").to_string_lossy().into_owned();
+        registry.entries.push(entry);
+        nodes.push(
+            json!({"id": node, "status": "in_progress", "priority": "p2",
+            "created_at": "2026-12-01T19:00:00+00:00"}),
+        );
+        let seeded = Episode {
+            activity: 86400,
+            ..Default::default()
+        };
+        std::fs::write(
+            quiet_dir.join(format!("{}.json", sid(n))),
+            serde_json::to_vec(&seeded).unwrap(),
+        )
+        .unwrap();
+    }
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let graph = crate::gc_sweep::graph_path(&home);
+    crate::graph_store::locked_mutate(
+        &graph,
+        crate::graph_store::MutateInput {
+            entries: nodes,
+            canonical_path: None,
+            base_version: crate::graph_store::base_version(&graph).unwrap(),
+            plan_rungs: None,
+        },
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    )
+    .unwrap();
+    let rows = super::super::settle_rows::read(&graph, &registry).unwrap();
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    let result = run_at(&home, &registry, &rows, PEAK);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    result.unwrap();
+    for n in 0..5 {
+        let bytes = std::fs::read(quiet_dir.join(format!("{}.json", sid(n)))).unwrap();
+        let episode: Episode = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(episode.recovered, n == 4, "row {n}");
+    }
 }

@@ -11,7 +11,7 @@ The plugin installs from the filtered stage of your checkout: git-tracked files 
 fno config plugin install codex
 ```
 
-The release channel installs `fno@fno` at the release tag the catalog in `fnodotdev/fno` pins (`.agents/plugins/marketplace.json`). The marketplace is added sparse, so Codex clones the catalog and not the whole repo. `fno.sh` wires it after a verified install, through `fno config setup auto-wire`. That step runs `fno agent internal harness plugin-install codex --release`, which leaves a fresh install and any dev-channel install alone and converges anything else onto release. When the channel marker reads `release`, the dev install refuses with exit 3 and names the channel. Pass `--dev` to switch to your local checkout. To repair a release install, run `fno config setup run --only harness-wiring`.
+The release channel installs `fno@fno` at the tag of the installed fno release. fno writes its own one-plugin catalog in `$CODEX_HOME/footnote/release-marketplace` and registers that folder as the `fno` marketplace. A git marketplace of `fnodotdev/fno` follows `main`, and Codex syncs it each time its daemon starts, so the plugin changed with no `fno update`. `fno update` moves the pin to the new release. `fno.sh` wires it after a verified install, through `fno config setup auto-wire`. That step runs `fno agent internal harness plugin-install codex --release`, which leaves a fresh install and any dev-channel install alone and converges anything else onto release. When the channel marker reads `release`, the dev install refuses with exit 3 and names the channel. Pass `--dev` to switch to your local checkout. To repair a release install, run `fno config setup run --only harness-wiring`.
 
 Codex caches plugins by version, so local edits at the same manifest version require an explicit refresh.
 `--force` removes and re-adds the copy through Codex, which deterministically rebuilds its cache.
@@ -110,6 +110,8 @@ Every 5 minutes the daemon compares the installed bundle and its trust rows with
 
 A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config gives the thread the hook-trust bypass, codex memory off, and every plugin but one fno off. Whichever fno client loads the thread, its fno hooks run and its turn reports reach the daemon. A session a person joined by hand carries origin operator, and keeps its own hook review. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
 
+fno launches Codex workers with the hook-trust bypass. A spawn that runs without it refuses while Codex refuses any fno hook in the installed copy, and names `fno doctor --codex-hooks --fix`. That is codex under 0.148.0 or of unknown version, or `bypass_hook_trust=false`. A status read such as `fno doctor` never starts the Codex daemon.
+
 The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 
 Codex may report `loading hooks from both ... hooks.json and ... config.toml` when the
@@ -206,26 +208,6 @@ CODEX_HOME=/private/tmp/fno-continuation-proof/codex \
 bash scripts/diagnostics/harness-command-control-smoke.sh \
   --session <full-disposable-session-id> --harness <codex|claude>
 ```
-
-The independent continuation probe creates its own private Git repository,
-`CODEX_HOME`, and FNO state. It sends one initial prompt and never sends mail
-or queue input. The current runner measures the independent Stop-to-nonce
-journey, but does not collect provider goal/window, quiet-park/wake, or repeated
-boundary receipts yet. It exits blocked without writing a full verification
-receipt; it never fills those fields from expected constants. The verifier
-accepts only the current receipt schema and rejects older synthetic receipts.
-
-```bash
-python3 scripts/diagnostics/codex-lead-continuation-smoke.py --run
-python3 scripts/diagnostics/codex-lead-continuation-smoke.py \
-  --verify-latest --max-age-hours 24
-```
-
-The verifier reports one primary failure class and its failed reader for
-missing plugin/session refresh, disabled hooks, stale lifecycle markers,
-identity misses, malformed or rejected Stop output, explicit park, and wake
-refusals. The observed Escape plus `/compact` sequence is interruption and
-compaction-boundary evidence only; it is not autonomous continuation proof.
 
 Do not copy the full Claude hook manifest into Codex. Codex does not support every
 Claude lifecycle event in `hooks/hooks.json`; `WorktreeCreate`, `CwdChanged`,

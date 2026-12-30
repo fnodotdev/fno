@@ -70,10 +70,11 @@ impl Launch {
 }
 
 /// `scripts/lib/worktree-lifecycle.sh` under the plugin root: the env roots
-/// first, then the install pointer file in the layout's marker order
-/// (`install/plugin-root`, then the legacy spelling), and only a root
-/// carrying the script answers - a stale pointer falls through rather than
-/// naming a dead path.
+/// first, then the install candidates the agent program contributes (the
+/// pointer legs, the Claude registry root, the codex cache), and only a
+/// root carrying the script answers - a stale pointer falls through rather
+/// than naming a dead path, and a fresh install resolves through the
+/// registry leg with no pointer at all.
 fn lifecycle_script() -> Option<PathBuf> {
     for name in ["CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "FNO_REPO_ROOT"] {
         if let Ok(root) = std::env::var(name) {
@@ -86,19 +87,8 @@ fn lifecycle_script() -> Option<PathBuf> {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => home_dir().join(".fno"),
     };
-    pointer_script(&root)
-}
-
-/// The pointer files hold the plugin root's path as text, the way the
-/// session-start hook writes them.
-fn pointer_script(fno_home: &Path) -> Option<PathBuf> {
-    let folded = fno_home.join("install").join("plugin-root");
-    let legacy = fno_home.join("plugin-root");
-    for pointer in [folded, legacy] {
-        let Ok(text) = std::fs::read_to_string(&pointer) else {
-            continue;
-        };
-        if let Some(script) = probe_root(Path::new(text.trim())) {
+    for candidate in fno_agent::plugin_root::plugin_root_candidates(&root) {
+        if let Some(script) = probe_root(&candidate) {
             return Some(script);
         }
     }

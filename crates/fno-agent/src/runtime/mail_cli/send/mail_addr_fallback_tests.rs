@@ -43,6 +43,12 @@ fn mail_addr_option_prompt_never_falls_back() {
     assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
         "turn-parse-failed"
     )));
+    assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
+        "io-error;waited-0s;owner=live-drain"
+    )));
+    assert!(!crate::mail_cli::send::verify::live_drain_holds(Some(
+        "permission-denied"
+    )));
     assert!(crate::mail_cli::send::verify::live_drain_holds(None));
     assert!(crate::mail_cli::send::verify::live_drain_holds(Some(
         "not-injectable"

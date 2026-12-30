@@ -344,13 +344,22 @@ where
         outcome.child_pid
     );
     if let Some(text) = message.map(str::trim).filter(|t| !t.is_empty()) {
-        if let Err(reason) = crate::mail_inject::deliver_via_keeper_socket(
-            session_id,
-            text,
-            crate::mail_inject::DEFAULT_ATTEMPTS,
-            crate::mail_inject::DEFAULT_INTERVAL_MS,
-            crate::mail_inject::enter_delay_for_harness(harness),
-        ) {
+        // The revived TUI paints its composer a moment after it starts.
+        let painted_by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let sent = loop {
+            let sent = crate::mail_inject::deliver_via_keeper_socket(
+                session_id,
+                text,
+                crate::mail_inject::DEFAULT_ATTEMPTS,
+                crate::mail_inject::DEFAULT_INTERVAL_MS,
+                crate::mail_inject::enter_delay_for_harness(harness),
+            );
+            if sent != Err("prompt-unread") || std::time::Instant::now() >= painted_by {
+                break sent;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        };
+        if let Err(reason) = sent {
             eprintln!(
                 "fno agent session resume: revived {row_name}, but the message was not delivered: \
                  {reason}; resend with fno mail send {row_name}"

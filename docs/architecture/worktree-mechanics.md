@@ -106,7 +106,11 @@ When `worktrees_base` is set, the two paths still diverge on WHERE. Autonomous d
 
 ## The unmanaged-repo over-reach
 
-The plugin installs at the user level, so its hooks fire in every git repo on the machine, managed or not. A repo that declares nothing still resolves a policy: the built-in `harness-native`, degraded to `external` without a native harness. A repo whose HEAD sits on `main` or `master` then reads as `canonical-protected` to the location gate. A worker spawned there is blocked from editing and pushed into worktree ceremony the repo never asked for.
+The plugin installs at the user level, so its hooks fire in every git repo on the machine, managed or not. A repo that declares nothing still resolves a policy: the built-in `harness-native`, degraded to `external` without a native harness. A repo whose HEAD sits on `main` or `master` then reads as `canonical-protected` to the location helper.
+
+The write guard does not act on that verdict alone. It asks `fno agent hook guard-scope` (`crates/fno-agent/src/runtime/hook/guard_scope.rs`) and refuses in three cases. The repo is one fno manages (`backlog/tracking.rs`, `chosen`). Its config will not parse, and the refusal names the file. The session is governed (`governed`), whatever the repo. In every other case the edit goes through with no text. No answer keeps the refusal: a missing, older, failed or slow binary (3s bound), or a registry that does not load. A graph that cannot be read counts as no signal. The helper asks only after a target looks unsafe, so a session in its own worktree starts no extra process. The session-start note on Codex and Gemini reads the same answer. A registered linked worktree nested inside the checkout owns its own files.
+
+The verdict itself is unchanged for `init-target-state.sh`, `/execute` and `/fix`. A worker spawned into an undeclared repo can still be pushed into worktree ceremony there.
 
 Measured 2026-09-13 in a fresh `git init` repo with no `.fno` and no config. The policy receipt printed bare `external` with no hint it had degraded. `check-impl-location.sh` from inside printed `verdict=canonical-protected`.
 
@@ -245,7 +249,7 @@ This has two costs. There is no off-machine copy of unfinished work that has no 
 
 ## The save at the end of a session
 
-A session that ends with uncommitted work gets an automatic WIP commit. A codex worker that stops gets a `recovery/` ref. Both hold every tracked change and the new files that are work (`crates/fno-agent/src/gate/wip_stage.rs`). They leave out each folder with a `CACHEDIR.TAG`, and each folder named `.cargo-*`, `node_modules`, `.venv`, `__pycache__` or `site-packages`. The name `target` is not on the list, because this repo has source folders of that name. New files go in smallest first, up to 500 files and 20 MB. A file that is left out stays on disk. The commit message or the salvage receipt counts it.
+A session that ends with uncommitted work gets an automatic WIP commit. A codex worker that stops gets a `recovery/` ref. Both hold every tracked change and the new files that are work (`crates/fno-agent/src/gate/wip_stage.rs`). They leave out each folder with a `CACHEDIR.TAG`, and each folder named `.cargo-*`, `node_modules`, `.venv`, `__pycache__` or `site-packages`. The name `target` is not on the list, because this repo has source folders of that name. New files go in smallest first, up to 500 files and 20 MB. A file that is left out stays on disk. The commit message or the salvage receipt counts it. Git can abort a merge half way. Its files then stay in the worktree with no marker. So both saves also leave out a file that equals the copy on the default branch (local or `origin`) or on the branch's own upstream. Three things must be true. That commit is not in `HEAD`. It changed the file since it forked. The worker did not stage the file. An earlier value of one of those refs counts too, while the ref still contains it. The save reads up to 10 reflog entries. A file equal to any other branch's copy stays in the save. For these copies the message names the ref and the commit that holds them.
 
 ## Cargo build storage
 

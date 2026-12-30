@@ -263,6 +263,198 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
             .any(|a| matches!(a, FoldAction::FileNode { .. })),
         "a spike past three times the 7-day average files: {actions:?}"
     );
+
+    // The doubling question carries a floor: a small count that doubles
+    // stays silent. The probe rows collapse to the same key as the AC13
+    // rows above (the digit vanishes), so k names the same key here.
+    let prow = |age| row(age, "advance_failed", "substrate pane 7");
+    let mut small = FoldState::default();
+    small.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - day),
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..4 {
+        rows.push(prow(100 + 50 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut small, now);
+    assert!(
+        actions
+            .iter()
+            .all(|a| !matches!(a, FoldAction::Question { .. })),
+        "a 2 -> 4 doubling under the floor asks nothing: {actions:?}"
+    );
+
+    // A real ramp clears the floor: 40 fresh rows after 2 prior ask
+    // once, and the question names the filed node.
+    let mut grown = FoldState::default();
+    grown.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - day),
+            last_question_ts: now - 2 * day,
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..40 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut grown, now);
+    let asked: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| match a {
+            FoldAction::Question { node, .. } => Some(node.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.as_slice(), ["fno-abcd"], "{actions:?}");
+
+    // A done node does not age unclaimed: 3 fresh rows over 2 prior
+    // with a 4-day-old created_at would satisfy the old aged arm and
+    // ask; the done gate routes the recurrence through Reopen alone.
+    let mut done_key = FoldState::default();
+    done_key.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - 4 * day),
+            completed_at: Some(now - day),
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..3 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut done_key, now);
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [FoldAction::Reopen { node, .. }] if node == "fno-abcd"
+        ),
+        "{actions:?}"
+    );
+
+    // refresh_from_rows follows the supersession chain: the key's node
+    // retargets to the live successor and a done successor completes
+    // the key, so an alert names a node that can act. The timestamp
+    // builds from the epoch, never as a literal.
+    let done_ts = chrono::DateTime::from_timestamp(now - day, 0)
+        .unwrap()
+        .to_rfc3339();
+    let graph_rows = vec![
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-mid"}),
+        serde_json::json!({"id": "x-mid", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts}),
+    ];
+    let mut chained = FoldState::default();
+    chained.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut chained, &graph_rows, now);
+    let ks = chained.keys.get(&k).unwrap();
+    assert_eq!(ks.node.as_deref(), Some("x-new"));
+    assert_eq!(ks.completed_at, Some(now - day));
+
+    // A dangling successor stops the walk at the last resolvable row:
+    // the cached node stands and the key stays open.
+    let graph_rows = vec![serde_json::json!(
+        {"id": "x-old", "status": "superseded", "superseded_by": "x-gone"}
+    )];
+    let mut dangling = FoldState::default();
+    dangling.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut dangling, &graph_rows, now);
+    let ks = dangling.keys.get(&k).unwrap();
+    assert_eq!(ks.node.as_deref(), Some("x-old"));
+    assert_eq!(ks.completed_at, None);
+
+    // A key that reached a done successor through supersession stays
+    // silent on the small tail: 5 fresh rows reopen nothing, file
+    // nothing, and ask nothing. The flag rides the retarget.
+    let chain = vec![
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-mid"}),
+        serde_json::json!({"id": "x-mid", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts}),
+    ];
+    let mut tail = FoldState::default();
+    tail.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut tail, &chain, now);
+    let mut rows: Vec<FoldRow> = Vec::new();
+    for i in 0..5 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut tail, now);
+    assert!(
+        actions.is_empty(),
+        "a supersession-resolved done successor stays closed on a small tail: {actions:?}"
+    );
+
+    // The same retargeted key at the floor reopens the live successor
+    // once, and names it.
+    let mut ramp = FoldState::default();
+    ramp.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut ramp, &chain, now);
+    let mut rows: Vec<FoldRow> = Vec::new();
+    for i in 0..20 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut ramp, now);
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [FoldAction::Reopen { node, .. }] if node == "x-new"
+        ),
+        "20 fresh rows reopen the live successor once: {actions:?}"
+    );
+
+    // A ledger written before the flag carries no retargeted field and
+    // still loads; the serde default reads false.
+    let ledger = serde_json::json!({
+        "keys": {
+            "agent_send_failed:k": {
+                "node": "x-old",
+                "created_at": now - day,
+                "completed_at": null,
+                "last_encounter_ts": 0,
+                "last_question_ts": 0
+            }
+        }
+    });
+    let loaded: FoldState = serde_json::from_value(ledger).unwrap();
+    let ks = loaded.keys.get("agent_send_failed:k").unwrap();
+    assert!(!ks.retargeted);
 }
 
 #[test]
@@ -673,4 +865,154 @@ fn a_second_hourly_scan_files_no_duplicate() {
         Some("x-1")
     );
     assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
+}
+
+#[test]
+fn a_small_tail_past_the_successors_first_week_is_told_once() {
+    let now = 1_700_000_000_i64;
+    let day = NOTICE_OPEN_SECS;
+    let key = fold_key("agent_send_failed", "unknown-name");
+    let done_ts = |age: i64| {
+        chrono::DateTime::from_timestamp(now - age, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let tail = |done_age: i64, dated: bool| {
+        let head = if dated {
+            serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(done_age)})
+        } else {
+            serde_json::json!({"id": "x-new", "status": "done"})
+        };
+        let rows = [
+            serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+            head,
+        ];
+        let mut state = FoldState::default();
+        state.keys.insert(
+            key.clone(),
+            KeyState {
+                node: Some("x-old".to_string()),
+                created_at: Some(now - 9 * day),
+                ..Default::default()
+            },
+        );
+        refresh_from_rows(&mut state, &rows, now);
+        let seen: Vec<FoldRow> = (0..5)
+            .map(|i| FoldRow {
+                ts: now - 100 - i,
+                etype: "agent_send_failed".to_string(),
+                error: "unknown-name".to_string(),
+                node: None,
+            })
+            .collect();
+        (fold_pass(&seen, &mut state, now), state, seen)
+    };
+
+    // Inside the first week the small tail stays closed; past it the floor
+    // lifts and the live successor reopens, so the tail is told once.
+    assert!(tail(2 * day, true).0.is_empty());
+    let (late, mut state, seen) = tail(8 * day, true);
+    assert!(
+        matches!(late.as_slice(), [FoldAction::Reopen { node, .. }] if node == "x-new"),
+        "{late:?}"
+    );
+
+    // The reopen clears the date, so the tail is not told a second time.
+    refresh_from_rows(
+        &mut state,
+        &[serde_json::json!({"id": "x-new", "status": "triage"})],
+        now,
+    );
+    assert!(state.keys.get(&key).unwrap().completed_at.is_none());
+    assert!(fold_pass(&seen, &mut state, now).is_empty());
+
+    // A done head with no date is dated once and keeps that date.
+    let (_, mut undated, _) = tail(0, false);
+    let first = undated.keys.get(&key).unwrap().completed_at;
+    refresh_from_rows(
+        &mut undated,
+        &[serde_json::json!({"id": "x-new", "status": "done"})],
+        now + 8 * day,
+    );
+    assert_eq!(undated.keys.get(&key).unwrap().completed_at, first);
+
+    // A retarget drops the old node's done date: the successor's own date
+    // decides when the floor lifts.
+    let (_, mut stale, _) = tail(2 * day, true);
+    stale.keys.get_mut(&key).unwrap().node = Some("x-old".to_string());
+    stale.keys.get_mut(&key).unwrap().completed_at = Some(now - 20 * day);
+    let rows = [
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(2 * day)}),
+    ];
+    refresh_from_rows(&mut stale, &rows, now);
+    assert_eq!(
+        stale.keys.get(&key).unwrap().completed_at,
+        Some(now - 2 * day)
+    );
+}
+
+/// A wait-only promise warning is stored for the next prompt, a warning that
+/// needs a move goes live, and neither repeats on the next pass.
+#[test]
+fn wait_only_promise_warning_is_stored() {
+    let root = crate::paths::DeclaredRoot::declare("notice_wait_only");
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &root.path().to_string_lossy());
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    crate::registry_store::seed_raw(
+        &root.path().join("agents/registry.json"),
+        serde_json::json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{
+                "name": "lead-a", "status": "live", "role_scope": "fno", "role_level": 1,
+                "cwd": "/repo", "harness": "claude", "harness_session_id": "sess-lead",
+                "log_path": "/tmp/lead-a.log", "created_at": "2026-09-25T12:00:00Z",
+            }],
+        })
+        .to_string(),
+    );
+    let raw = serde_json::json!({
+        "promise_unmet": [
+            {"node_id": "n-1", "reason": "Refused: n-1 is split across 2 PRs; still unmerged: #548."},
+            {"node_id": "n-2", "reason": "Refused: n-2 close_probe failed."}
+        ]
+    });
+    let groups = || {
+        let mut out = BTreeMap::new();
+        out.insert(
+            "g".to_string(),
+            OwnerGroup {
+                owner: crate::owner_ladder::Owner {
+                    rung: crate::owner_ladder::Rung::NodeLead,
+                    scope: Some("fno".to_string()),
+                    holder: None,
+                    session: Some("sess-lead".to_string()),
+                },
+                warnings: read_reconcile(&raw.to_string()),
+            },
+        );
+        out
+    };
+    let live = std::cell::RefCell::new(Vec::<String>::new());
+    let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
+        live.borrow_mut().push(argv.join(" "));
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    let now = 1_796_000_000_i64;
+    let mut detail = Vec::new();
+    route_groups(groups(), now, &mut detail, &read_sent(), &mut runner);
+    assert_eq!(live.borrow().len(), 1);
+    assert!(live
+        .borrow()
+        .iter()
+        .all(|call| call.contains("close_probe")));
+    let bus = std::fs::read_to_string(crate::mail_paths::bus_log_path(root.path())).unwrap();
+    assert_eq!(bus.lines().count(), 1);
+    assert!(bus.contains("still unmerged") && bus.contains("\"routine\":true"));
+    assert!(!bus.contains("close_probe"));
+
+    route_groups(groups(), now + 20, &mut detail, &read_sent(), &mut runner);
+    assert_eq!(live.borrow().len(), 1);
+    let again = std::fs::read_to_string(crate::mail_paths::bus_log_path(root.path())).unwrap();
+    assert_eq!(again.lines().count(), 1);
 }

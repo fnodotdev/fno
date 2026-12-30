@@ -1222,8 +1222,8 @@ pub fn doctor(json: bool) -> i32 {
 }
 
 /// `fno mux diag stats` body lives in server_stats, beside its answer.
-pub fn stats(json: bool) -> i32 {
-    crate::server_stats::cli(json)
+pub fn stats(server: Option<&str>, json: bool) -> i32 {
+    crate::server_stats::cli(server, json)
 }
 
 // ---------------------------------------------------------------------------

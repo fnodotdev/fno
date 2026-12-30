@@ -66,6 +66,9 @@ fn run_git(
             }
             Ok((out.status.code().unwrap_or(1), stdout, stderr))
         }
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(format!("git {}: {e}", args.join(" ")))
+        }
         Err(e) => Err(format!("git spawn failed: {e}")),
     }
 }
@@ -246,7 +249,10 @@ fn phase_b_continue(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
 pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
     // (1) Refuse on protected branches. A branch read that fails leaves the
     // name unknown, so it refuses too: an unread name is never pushable.
-    let curr = match run_git(git_bin, &["rev-parse", "--abbrev-ref", "HEAD"], cwd, false) {
+    // The read is `branch --show-current`: a tag named like the branch
+    // makes `--abbrev-ref` answer `heads/<name>`, and that name misses
+    // the list.
+    let curr = match run_git(git_bin, &["branch", "--show-current"], cwd, false) {
         Ok((0, out, _)) => out.trim().to_string(),
         Ok((_, _, stderr)) | Err(stderr) => {
             let stderr = stderr.trim();
@@ -257,7 +263,7 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
             );
         }
     };
-    // A read that exits 0 and prints no name (ambiguous HEAD) is no name.
+    // A read that exits 0 and prints no name (a detached HEAD) is no name.
     if curr.is_empty() {
         eprintln!("Error: git branch read failed (empty branch name); refusing");
         return (

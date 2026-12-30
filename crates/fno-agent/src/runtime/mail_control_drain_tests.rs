@@ -67,6 +67,9 @@ fn drain_contract() {
     legacy_tag_ids_still_dedup();
     typed_header_ids_still_dedup();
     hosted_recovery_requires_covered_absence();
+    a_marked_row_is_not_shown_and_the_cursor_stays_before_it();
+    an_expired_or_removed_mark_lets_the_row_show_once();
+    a_retired_marked_row_holds_no_control();
     let (_d, bus) = bus_fixture("ordinary");
     let name = "t-x-1-glm";
     let msgs = vec![
@@ -223,8 +226,9 @@ fn ordinary_lane_contract() {
         assert_eq!(run(&bus, true), "");
         assert!(cursor(&bus).contains(&dup));
 
-        // The header prints the short number; the transcript read maps it
-        // back to the hash, so a delivered mail never shows twice.
+        // A transcript from an older build holds the short number the old
+        // render printed; the transcript read maps it back to the hash, so
+        // a delivered mail never shows twice.
         let (_d, bus) = bus_fixture("ordinary-dup-short");
         let short = msg_id("lead", session, "seen by number");
         append(&bus, "lead", session, "seen by number");
@@ -338,4 +342,73 @@ fn typed_header_ids_still_dedup() {
     .unwrap();
     let present = present_mail_ids(&projects, session).expect("transcript readable");
     assert!(present.contains("msg-typed-header"), "typed header missed");
+}
+
+fn boundary(bus: &Path, session: &str) -> String {
+    let mut out = Vec::new();
+    tool_boundary(bus, session, true, Path::new("/no-projects"), &mut out);
+    String::from_utf8(out).unwrap()
+}
+
+fn a_marked_row_is_not_shown_and_the_cursor_stays_before_it() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    crate::mail_hold::tests::with_hold_env(|_home| {
+        let (_d, bus) = bus_fixture("marked");
+        let [one, two, three] = ["one", "two", "three"].map(|body| {
+            append(&bus, "lead", session, body);
+            msg_id("lead", session, body)
+        });
+        assert!(crate::mail_inflight::mark(session, &two));
+        let out = boundary(&bus, session);
+        assert!(out.contains(&one), "row before the mark missing: {out:?}");
+        assert!(!out.contains(&two) && !out.contains(&three), "{out:?}");
+        assert_eq!(read_cursor_file(&main_cursor(&bus, session)).0, Some(one));
+    });
+}
+
+fn an_expired_or_removed_mark_lets_the_row_show_once() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    crate::mail_hold::tests::with_hold_env(|_home| {
+        for (tag, expire) in [("unmarked", false), ("expired", true)] {
+            let (_d, bus) = bus_fixture(tag);
+            append(&bus, "lead", session, tag);
+            let id = msg_id("lead", session, tag);
+            assert!(crate::mail_inflight::mark(session, &id));
+            assert_eq!(boundary(&bus, session), "");
+            if expire {
+                let file = crate::mail_inflight::mark_dir(session).join(format!("{id}.json"));
+                std::fs::write(file, json!({"row": id, "until_ms": 0}).to_string()).unwrap();
+            } else {
+                assert!(crate::mail_inflight::unmark(session, &id));
+            }
+            assert!(
+                boundary(&bus, session).contains(&id),
+                "{tag}: never arrived"
+            );
+            assert_eq!(boundary(&bus, session), "", "{tag}: shown twice");
+        }
+    });
+}
+
+fn main_cursor(bus: &Path, session: &str) -> PathBuf {
+    let form = crate::spawn_context::session_identity_key(session);
+    bus.join("cursors").join(format!("{form}.json"))
+}
+
+fn a_retired_marked_row_holds_no_control() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    crate::mail_hold::tests::with_hold_env(|_home| {
+        let (_d, bus) = bus_fixture("retired-mark");
+        append(&bus, "lead", session, "arrived live");
+        let sent = msg_id("lead", session, "arrived live");
+        assert!(crate::mail_inflight::mark(session, &sent));
+        append_raw(
+            &bus,
+            json!({"id": sent, "to": session, "delivery": "hosted"}),
+        );
+        append(&bus, "lead", session, "control: stop");
+        flag(&bus, session);
+        let landed = drain(&bus, session).expect("the control waited on a retired row");
+        assert_eq!(landed.ids, [msg_id("lead", session, "control: stop")]);
+    });
 }

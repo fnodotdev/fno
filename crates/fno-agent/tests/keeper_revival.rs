@@ -379,7 +379,7 @@ fn a_revived_row_delivers_a_message_through_the_keeper_socket() {
     let fixture = Fixture::new(
         // The keeper's pty is raw, so the typed envelope arrives as bytes
         // ending in CR, never a NL: log byte-wise, not line-wise.
-        "stty raw -echo 2>/dev/null\nwhile :; do\n  c=$(dd bs=1 count=1 2>/dev/null)\n  [ -n \"$c\" ] || break\n  printf '%s' \"$c\" >> \"$FAKE_AGY_LOG\"\ndone\n",
+        "stty raw -echo 2>/dev/null\nprintf '❯ '\nwhile :; do\n  c=$(dd bs=1 count=1 2>/dev/null)\n  [ -n \"$c\" ] || break\n  printf '%s' \"$c\" >> \"$FAKE_AGY_LOG\"\ndone\n",
     );
     let output = fixture.resume(&["--message", "ping"]);
     // AC11 pins the live line and the delivered text. The delivery verdict is

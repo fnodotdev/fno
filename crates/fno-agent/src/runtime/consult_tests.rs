@@ -100,6 +100,7 @@ fn allowed_deps<'a>(
         "[agents.consult]\nlanes = [\"lane-x\"]\n",
     )
     .unwrap();
+    crate::agents_config::read_as_machine_file(&dir.path().join(".fno/config.toml"));
     let mut d = deps(dir.path(), spawner);
     d.lane = Some("lane-x".into());
     d.transcript = transcript;
@@ -120,6 +121,7 @@ fn the_cap_refuses_and_spawns_nothing() {
         "[agents.consult]\nlanes = [\"lane-x\"]\n",
     )
     .unwrap();
+    crate::agents_config::read_as_machine_file(&dir.path().join(".fno/config.toml"));
     let calls_n = Arc::new(AtomicUsize::new(0));
     let counter = calls_n.clone();
     let spawner = move |_: &[String], _: u64| -> Result<(i32, String, String), String> {
@@ -226,6 +228,7 @@ fn lane_config(dir: &Path, model_rows: &str) {
         format!("[agents.consult]\nlanes = [\"lane-claude\"]\n\n{model_rows}"),
     )
     .unwrap();
+    crate::agents_config::read_as_machine_file(&dir.join(".fno/config.toml"));
 }
 
 fn seed_registry(path: &Path, entries: Vec<Value>) {

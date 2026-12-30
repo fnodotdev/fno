@@ -12,6 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::send::{release_budget, reserve_send_budget};
@@ -197,15 +198,20 @@ fn unavailable_refusal(error: &str) -> String {
     )
 }
 
-/// The identity receipt: the pane frame read as JSON while pinning that the
-/// pane still hosts the identity the registry named a moment ago. `Ok`
-/// carries the frame text; `Err` is the refusal, in the Python gate's order.
-fn identity_receipt_frame(
-    session: &str,
-    pane: u64,
-    expected_name: &str,
-    expected_fno_id: &str,
-) -> Result<String, String> {
+/// The `mux pane read --json` answer: the pane's frame and the identity the
+/// mux server joins to it.
+#[derive(Deserialize)]
+struct PaneReceipt {
+    pane_id: Option<u64>,
+    pane_name: Option<String>,
+    registry_fno_id: Option<String>,
+    text: Option<String>,
+}
+
+/// Why a receipt never arrived: the refusal's text.
+struct ReceiptError(String);
+
+fn pane_receipt(session: &str, pane: u64) -> Result<PaneReceipt, ReceiptError> {
     let args: Vec<String> = vec![
         "mux".into(),
         "pane".into(),
@@ -218,43 +224,74 @@ fn identity_receipt_frame(
         "--json".into(),
     ];
     let output = run_mux_captured(&args, MUX_READ_TIMEOUT_S)
-        .map_err(|err| format!("pane {pane} identity receipt unreadable ({err})"))?;
+        .map_err(|err| ReceiptError(format!("pane {pane} identity receipt unreadable ({err})")))?;
     if !output.status.success() {
-        return Err(format!(
+        return Err(ReceiptError(format!(
             "pane {pane} identity receipt failed ({})",
             run_detail(&output)
-        ));
+        )));
     }
     // Python's json.loads error shape, not serde's Display: the detail text is
     // part of the frozen refusal, and the parity normalize translates the
     // "Expecting value: line L column C (char N)" family. char is Python's
     // 0-based offset; a receipt is single-line, so column-1 recovers it.
-    let payload: Value = serde_json::from_slice(&output.stdout).map_err(|err| {
-        format!(
+    let payload: PaneReceipt = serde_json::from_slice(&output.stdout).map_err(|err| {
+        ReceiptError(format!(
             "pane {pane} identity receipt is invalid JSON (Expecting value: \
                  line {} column {} (char {}))",
             err.line(),
             err.column(),
             err.column().saturating_sub(1),
-        )
+        ))
     })?;
-    if !payload.is_object() || payload.get("pane_id").and_then(Value::as_u64) != Some(pane) {
+    Ok(payload)
+}
+
+/// The row behind a pane the registry holds no binding for: a portal shows a
+/// paneless thread, and only the mux server knows which one. Its receipt names
+/// that row's identity (and names none once a viewer has left its thread), so
+/// a shell pane or an unreadable receipt stays unattributed.
+fn portal_entry<'a>(registry: &'a Registry, session: &str, pane: u64) -> Option<&'a RegistryEntry> {
+    // No paneless row means nothing a portal could show: skip the read.
+    if !registry.entries.iter().any(|row| row.mux.is_none()) {
+        return None;
+    }
+    let receipt = pane_receipt(session, pane).ok()?;
+    if receipt.pane_id != Some(pane) {
+        return None;
+    }
+    let id = receipt.registry_fno_id?;
+    let mut rows = registry.entries.iter().filter(|row| {
+        row.mux.is_none()
+            && row.fno_id.as_deref().or(row.harness_session_id.as_deref()) == Some(id.as_str())
+    });
+    let row = rows.next()?;
+    rows.next().is_none().then_some(row)
+}
+
+/// The identity receipt: the pane frame read as JSON while pinning that the
+/// pane still hosts the identity the registry named a moment ago. `Ok`
+/// carries the frame text; `Err` is the refusal, in the Python gate's order.
+fn identity_receipt_frame(
+    session: &str,
+    pane: u64,
+    expected_name: &str,
+    expected_fno_id: &str,
+) -> Result<String, String> {
+    let payload = pane_receipt(session, pane).map_err(|err| err.0)?;
+    if payload.pane_id != Some(pane) {
         return Err(format!("pane {pane} identity receipt names the wrong pane"));
     }
-    let actual_name = payload.get("pane_name").and_then(Value::as_str);
-    let actual_fno_id = payload.get("registry_fno_id").and_then(Value::as_str);
     // The uuid is the identity; the label may lag a rename.
-    if actual_fno_id != Some(expected_fno_id) {
+    if payload.registry_fno_id.as_deref() != Some(expected_fno_id) {
         return Err(format!(
             "pane {pane} identity mismatch: addressed {expected_name} ({expected_fno_id}) pane hosts {} ({})",
-            actual_name.unwrap_or("<unknown>"),
-            actual_fno_id.unwrap_or("<unknown>"),
+            payload.pane_name.as_deref().unwrap_or("<unknown>"),
+            payload.registry_fno_id.as_deref().unwrap_or("<unknown>"),
         ));
     }
     payload
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+        .text
         .ok_or_else(|| format!("pane {pane} identity receipt has invalid text"))
 }
 
@@ -262,16 +299,18 @@ fn identity_receipt_frame(
 /// identity: an unattributed pane is not proof the pane is idle, so an
 /// unreadable frame still refuses.
 fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "mux".into(),
         "pane".into(),
         "read".into(),
-        "--server".into(),
-        session.to_string(),
         pane.to_string(),
         "--lines".into(),
         GATE_FRAME_LINES.into(),
     ];
+    // Empty names the default server.
+    if !session.is_empty() {
+        args.extend(["--server".into(), session.to_string()]);
+    }
     let output = run_mux_captured(&args, MUX_READ_TIMEOUT_S)
         .map_err(|err| format!("pane {pane} frame unreadable ({err}); refusing to type blind"))?;
     if !output.status.success() {
@@ -281,6 +320,70 @@ fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// True when the pane's screen reads as an open composer. An unread frame or an
+/// unknown harness is not a yes, so nothing is typed and the mail is kept.
+pub(crate) fn shows_composer(session: &str, pane: u64, harness: &str) -> bool {
+    let Ok(frame) = plain_frame(session, pane) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    manifest.composer_open(&crate::readiness::ScreenView {
+        visible_text: &frame,
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    })
+}
+
+/// True when the pane may still take the submit: a readable screen that no
+/// blocked rule matches. The composer holds the text now, so no idle rule is
+/// asked for.
+pub(crate) fn takes_submit(session: &str, pane: u64, harness: &str) -> bool {
+    let Ok(frame) = plain_frame(session, pane) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    !manifest.any_blocked(&crate::readiness::ScreenView {
+        visible_text: &frame,
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    })
+}
+
+/// True when every pane the mux shows for claude `session` reads as an open
+/// composer: a write down its control socket lands on that same screen. No
+/// pane, no screen to protect.
+pub(crate) fn session_panes_take_text(session: &str) -> bool {
+    session_panes_all(session, |pane| shows_composer("", pane, "claude"))
+}
+
+/// `check` over each of `session's` panes. An unreadable answer from the mux
+/// fails; no mux binary means no pane.
+pub(crate) fn session_panes_all(session: &str, check: impl Fn(u64) -> bool) -> bool {
+    #[derive(serde::Deserialize)]
+    struct PaneRef {
+        pane_id: u64,
+    }
+    let args: Vec<String> = ["mux", "pane", "ls", "--json", "--fno-id", session]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let output = match run_mux_captured(&args, MUX_READ_TIMEOUT_S) {
+        Ok(output) => output,
+        Err(err) => return err.contains("was not found on PATH"),
+    };
+    output.status.success()
+        && serde_json::from_slice::<Vec<PaneRef>>(&output.stdout)
+            .is_ok_and(|panes| panes.iter().all(|p| check(p.pane_id)))
 }
 
 /// The pane's manifest verdict as one state word, for callers that gate on
@@ -515,7 +618,7 @@ pub fn run(args: &[String]) -> i32 {
     let registry = load_registry(&registry_path).ok();
     let entry = registry
         .as_ref()
-        .and_then(|r| pane_entry(r, &session, pane));
+        .and_then(|r| pane_entry(r, &session, pane).or_else(|| portal_entry(r, &session, pane)));
     let resolved = match harness_flag.or_else(|| entry.and_then(|e| e.harness.clone())) {
         Some(resolved) => resolved,
         None => {

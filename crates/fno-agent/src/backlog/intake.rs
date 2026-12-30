@@ -1616,7 +1616,7 @@ fn prepare_intake(
         None => {
             // An absent file is the lanes' own refusal, and it names the path.
             if Path::new(&expand_user(plan_path)).exists() {
-                if let Some(refusal) = spec.scope.mint_refusal(plan_path) {
+                if let Some(refusal) = spec.scope.mint_refusal(plan_path, &project_id) {
                     return Err(refusal);
                 }
             }

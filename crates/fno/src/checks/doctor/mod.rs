@@ -791,6 +791,13 @@ fn run_home(args: &[String]) -> i32 {
             "auto_mode_rules".into(),
             report::auto_mode_rules(&auto_mode_settings),
         );
+        report.insert(
+            "worktree_remove_hook".into(),
+            report::wired_worktree_remove(
+                &auto_mode_settings,
+                &crate::cli_hooks::plugin_script_durable(crate::cli_hooks::WORKTREE_REMOVE_SCRIPT),
+            ),
+        );
         report.insert("claude_otel_env".into(), otel_finding);
         if let Some(finding) = daemon_finding {
             report.insert("claude_daemon_otel".into(), finding);

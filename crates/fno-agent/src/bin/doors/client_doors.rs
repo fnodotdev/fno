@@ -1115,6 +1115,7 @@ async fn daemon_lifecycle_doors(command: &str, args: &[String]) -> Option<i32> {
                 parsed.if_drifted,
                 parsed.if_down,
                 parsed.mux,
+                parsed.no_codex_swap,
             )
             .await,
         );

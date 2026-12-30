@@ -93,6 +93,14 @@ on:
 permissions:
   contents: read
 
+# A checkout fetch that stalls has no timeout of its own, so it ran into the
+# job cap. git now aborts a transfer under 1000 B/s for 60s, and
+# actions/checkout retries the fetch (3 attempts, 10 to 20s apart) inside the
+# job. A healthy full checkout here takes 13 to 34s.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 # Every workflow's Linux jobs pin ubuntu-24.04. On 2026-10-25 ubuntu-latest
 # moved to 26.04, and its runners hit "Disk quota exceeded" under this
 # suite's /tmp load: the mux heal and server-start tests and the persistence
@@ -591,6 +599,10 @@ jobs:
             echo "Its smoke-duration line in that job's log gives the seconds and verdict. verdict=ok means the run was under its time threshold; the pytest result in that log shows pass or fail."
           }
           echo "pr-affected=${{ needs.pr-affected.result }} tests-py=${{ needs.tests-py.result }} smoke-rest=${{ needs.smoke-rest.result }} smoke-stress=${{ needs.smoke-stress.result }}"
+          # Empty outputs skip every shard, so say why. A job
+          # that hit its time cap reads cancelled.
+          [ "${{ needs.pr-affected.result }}" = "success" ] \
+            || echo "::error title=Setup job did not finish::pr-affected read ${{ needs.pr-affected.result }}, so its shards did not run. This is not a test failure. Read that job's log, then rerun it."
           capped tests-py "${{ needs.tests-py.result }}"
           capped smoke-rest "${{ needs.smoke-rest.result }}"
           capped smoke-stress "${{ needs.smoke-stress.result }}"
@@ -720,12 +732,11 @@ jobs:
           fi
       - name: Install strace
         # Bounded: apt-get update can hang on the hosted runner for the whole
-        # job budget. A stall now fails here in minutes, named.
-        timeout-minutes: 5
-        # The azure mirror can answer nothing; drop it so apt goes straight
-        # to archive.ubuntu.com.
+        # job budget. A stall now fails here in minutes, named. The script
+        # drops the azure mirror itself (a missing mirrors file is no error)
+        # and retries each call once; worst case fits 10 minutes.
+        timeout-minutes: 10
         run: |
-          sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
           bash scripts/ci/apt-install.sh strace
       - name: Generated copies match their sources
         run: |
@@ -1365,6 +1376,10 @@ jobs:
       - name: All shards passed
         run: |
           echo "pr-affected=${{ needs.pr-affected.result }} test-agents=${{ needs.test-agents.result }} test-agents-integration=${{ needs.test-agents-integration.result }} test-mux=${{ needs.test-mux.result }} test-mux-integration=${{ needs.test-mux-integration.result }}"
+          # Empty outputs skip every shard, so say why. A job
+          # that hit its time cap reads cancelled.
+          [ "${{ needs.pr-affected.result }}" = "success" ] \
+            || echo "::error title=Setup job did not finish::pr-affected read ${{ needs.pr-affected.result }}, so its shards did not run. This is not a test failure. Read that job's log, then rerun it."
           # A no-verdict selector (queue-storm cancellation or abandonment,
           # or its own job cap) leaves every output empty: the shards skip on
           # `== 'true'`, and this aggregator used to read that as red with

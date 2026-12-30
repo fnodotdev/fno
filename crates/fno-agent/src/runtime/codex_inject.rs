@@ -1613,6 +1613,83 @@ fn thread_loaded_inner(thread_id: &str) -> Result<bool, &'static str> {
     })
 }
 
+/// The time all the reads of one stop share.
+pub const THREAD_READ_LIMIT: Duration = HANDSHAKE_TIMEOUT;
+
+/// What the server says about the turn of one thread.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ThreadTurn {
+    /// No turn runs.
+    Quiet,
+    /// A turn runs. `None`: the server names no turn in progress.
+    Running(Option<String>),
+}
+
+#[derive(serde::Deserialize)]
+struct TurnsPage {
+    result: TurnsData,
+}
+
+#[derive(serde::Deserialize)]
+struct TurnsData {
+    data: Vec<ListedTurn>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedTurn {
+    id: String,
+    status: String,
+}
+
+/// Read the thread's status and, when a turn can run, the id of that turn.
+/// The read takes its time out of `budget`. `Err("no-daemon")` is a missing or
+/// refused socket. Every other `Err` is a server that did not answer in time,
+/// or a status word this build does not know.
+pub async fn thread_turn(
+    thread_id: &str,
+    budget: &mut Duration,
+) -> Result<ThreadTurn, &'static str> {
+    let asked = std::time::Instant::now();
+    let read = tokio::time::timeout(*budget, read_thread_turn(thread_id))
+        .await
+        .unwrap_or(Err("io-error"));
+    *budget = budget.saturating_sub(asked.elapsed());
+    read
+}
+
+async fn read_thread_turn(thread_id: &str) -> Result<ThreadTurn, &'static str> {
+    let sock = codex_app_server_socket_path();
+    let (mut sink, mut stream) = connect_app_server(&sock).await?;
+    let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
+    let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await?;
+    let active = match parse_thread_read_status(&raw).as_deref() {
+        Some("idle" | "notLoaded") => return Ok(ThreadTurn::Quiet),
+        Some("active") => true,
+        Some("systemError") => false,
+        Some(_) => return Err("unknown-status"),
+        None => return Err("rpc-error"),
+    };
+    let frame = serde_json::json!({
+        "id": TURNS_LIST_ID,
+        "method": "thread/turns/list",
+        "params": {
+            "threadId": thread_id,
+            "limit": 1,
+            "sortDirection": "desc",
+            "itemsView": "notLoaded",
+        }
+    })
+    .to_string();
+    let raw = round_trip(&mut sink, &mut stream, TURNS_LIST_ID, frame).await?;
+    let page: TurnsPage = serde_json::from_str(&raw).map_err(|_| "rpc-error")?;
+    let newest = page.result.data.into_iter().next();
+    match newest.filter(|turn| turn.status == "inProgress") {
+        Some(turn) => Ok(ThreadTurn::Running(Some(turn.id))),
+        None if active => Ok(ThreadTurn::Running(None)),
+        None => Ok(ThreadTurn::Quiet),
+    }
+}
+
 /// Sync form of [`discover_loaded_threads`] for the daemon's blocking arms:
 /// the full loaded-roster set in one socket read. Same try-current guard as
 /// [`thread_loaded`].
@@ -2031,6 +2108,7 @@ const THREAD_READ_ID: u64 = 1;
 const THREAD_RESUME_ID: u64 = 2;
 const TURN_START_ID: u64 = 3;
 const THREAD_NAME_ID: u64 = 4;
+const TURNS_LIST_ID: u64 = 5;
 
 /// One send + wait-for-its-own-id round-trip.
 async fn round_trip(
@@ -2978,6 +3056,28 @@ async fn start_turn(
         .map_err(|_| ReviewStartError::Reason(TURN_UNACKED))?;
     unanswered.store(false, Ordering::Relaxed);
     classify_turn_start_response(&raw)
+}
+
+/// Every thread the managed app-server has loaded, for a synchronous caller.
+/// A server that does not answer in time, or a list cut short, is an `Err`.
+/// Runs on its own thread so a caller inside a runtime can ask too.
+pub(crate) fn loaded_thread_ids_blocking() -> Result<Vec<String>, &'static str> {
+    let sock = CodexDaemonAdapter::from_environment().control_socket();
+    let ask = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "io-error")?;
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), discover(&sock))
+                .await
+                .map_err(|_| "no-answer")?
+        })
+    };
+    std::thread::spawn(ask)
+        .join()
+        .map_err(|_| "io-error")?
+        .map(|threads| threads.into_iter().map(|t| t.session_id).collect())
 }
 
 async fn discover(sock: &Path) -> Result<Vec<LoadedThread>, &'static str> {

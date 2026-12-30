@@ -317,6 +317,29 @@ pub(crate) fn codex_resume_route(
     if mux.is_some() {
         let verdict =
             crate::lane_heal::heal_dead_pane_binding(home, session_id, false, probe, loaded);
+        // Falling through would start a terminal resume beside a child that
+        // can still run.
+        if verdict.reason == Some("mux-probe-unknown") {
+            let held = mux.as_ref().map(|m| {
+                let what = crate::daemon::orphaned_pane_child(&m.session, m.pane_id).map_or_else(
+                    || "the mux does not answer for it".to_string(),
+                    |(_, held)| held,
+                );
+                format!(
+                    "pane {}:{} is not proven gone: {what}",
+                    m.session, m.pane_id
+                )
+            });
+            eprintln!(
+                "fno agent session resume: {name}: {}. No second writer is started. \
+                 Try again when the mux answers. Then check the process \
+                 (`fno mux pane keeper list`, `ps`). Only after that check: \
+                 `fno agent session rm {name}` ends the worker and clears the row, \
+                 and `--force` drops the row when rm refuses.",
+                held.unwrap_or_default()
+            );
+            return Some(13);
+        }
         if verdict.verdict == "dead-pane-loaded"
             || (verdict.verdict == "dead-pane" && ensure_daemon())
         {
@@ -779,7 +802,11 @@ where
         return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
     }
     if bg_resume {
-        let out = match command.output_bounded(LOCAL_SECS) {
+        // The background session may keep the pipes: they get one second
+        // after the exit, and the exit status still decides.
+        let out = match fno_proto::capture::settled(
+            command.output_bounded_after(LOCAL_SECS, std::time::Duration::from_secs(1)),
+        ) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
@@ -1627,7 +1654,6 @@ fn transcript_exists(claude_home: &ClaudeHome, uuid: &str) -> bool {
 /// The newest `custom-title` the user set on this transcript (what claude
 /// shows as the session name), or `None` when it has none.
 fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<String> {
-    use std::io::BufRead;
     let file = claude_home.project_dirs().iter().find_map(|projects| {
         std::fs::read_dir(projects)
             .ok()?
@@ -1637,22 +1663,7 @@ fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<Strin
                 path.is_file().then_some(path)
             })
     })?;
-    let reader = std::io::BufReader::new(std::fs::File::open(file).ok()?);
-    let mut title = None;
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("\"custom-title\"") {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if record["type"] == "custom-title" {
-            if let Some(text) = record["customTitle"].as_str().filter(|t| !t.is_empty()) {
-                title = Some(text.to_string());
-            }
-        }
-    }
-    title
+    crate::claude_drive::newest_custom_title(&file)
 }
 
 /// The row name a relaunch gives the session. A row that carries a real name

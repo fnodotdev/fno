@@ -517,7 +517,7 @@ Load [state-formats.md](state-formats.md) for the STATE.md schema, task return c
 
 Before reporting completion:
 
-1. Spawn fno:verifier agent. It runs as this harness's own subagent at its cheap tier. A project can route it elsewhere. If `fno config get agents.profiles.verify-footnotes` prints a row, spawn that worker instead. The command is `fno agent spawn --as headless --name verify-<node> '/fno:verify-footnotes Section 3 for <plan path>, by references/intended-vs-implemented.md'`. The stage row picks its harness and model.
+1. Spawn fno:verifier agent. It runs as this harness's own subagent at its cheap tier. Your own config can route it elsewhere. If `fno config get agents.profiles.verify-footnotes` prints a row, spawn that worker instead. The command is `fno agent spawn --as headless --name verify-<node> '/fno:verify-footnotes Section 3 for <plan path>, by references/intended-vs-implemented.md'`. The stage row picks its harness and model.
 2. Pass plan path and STATE.md
 3. Wait for verification result
 4. Only report "done" if verification PASSES

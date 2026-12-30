@@ -74,6 +74,14 @@ concurrency:
 permissions:
   contents: read
 
+# A checkout fetch that stalls has no timeout of its own, so it ran into the
+# job cap. git now aborts a transfer under 1000 B/s for 60s, and
+# actions/checkout retries the fetch (3 attempts, 10 to 20s apart) inside the
+# job. A healthy full checkout here takes 13 to 34s.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   plugin-hooks:
     runs-on: ubuntu-24.04
@@ -223,7 +231,7 @@ jobs:
       # The authoring gate is prose in three skill files; this step is the
       # machine refusal. The base is the merge base, so removals bank no
       # credit: each change measures against its own base, the same rule as
-      # scripts/ci/check_flag_registry.py, and the census can only fall.
+      # scripts/ci/check-file-budget.sh, and the census can only fall.
       - name: Test declarations are shrink-only
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -280,6 +288,12 @@ jobs:
       - name: Pre-push gate tests (destination + drift leg)
         if: ${{ !cancelled() }}
         run: bash tests/hooks/test_pre_push_destination_gate.sh
+
+      # A refused merge call must reach the refusal hook: the test drives
+      # the real hook with stored payloads, one case per door kind.
+      - name: Refusal hook merge-call tests
+        if: ${{ !cancelled() }}
+        run: bash tests/hooks/test_review_refused_merge.sh
 
       # x-3d21 R4/R5: a state path built by hand consults nothing, so no env
       # pin, guard or refusal can reach it. The ratchet fails in BOTH
@@ -370,21 +384,13 @@ jobs:
           bash scripts/ci/check-json-stdout.sh --selftest
           bash scripts/ci/check-json-stdout.sh
 
-      # Flag + env-var registries (x-72fc): the flag check measures the
-      # change against its own base (merge base on a PR, the previous tip on
-      # push), so two PRs from one base cannot race on a stored count; every
-      # env var read carries a doc row. Selftest first, so the checks are
-      # positive-controlled before trusted.
-      - name: Flag and env registry ratchets (selftest, then check)
+      # Env-var registry: every env var read carries a doc row. Selftest
+      # first, so the check is positive-controlled before trusted.
+      - name: Env registry (selftest, then check)
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        env:
-          PR_BASE_REF: ${{ github.base_ref || 'main' }}
-          FLAG_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           set -euo pipefail
-          python3 scripts/ci/check_flag_registry.py --selftest
-          python3 scripts/ci/check_flag_registry.py
           python3 scripts/ci/check_env_registry.py --selftest
           python3 scripts/ci/check_env_registry.py
 
@@ -472,12 +478,27 @@ jobs:
       # base and refuse uuid-shaped session ids and home-path prefixes.
       # Machine names stay a capture-time check (`fno mux pane run --shot`
       # scans them with scutil, which only the captured machine can read).
-      # The install is a bounded step, never an apt call inside the script:
-      # an apt fallback once hung long enough to time out a cargo shard.
+      # Install only when the gate will scan: the script owns the answer,
+      # the step asks it with --needs-ocr (an image change, or a change to
+      # the gate script, its test, or the fixture pictures, means the tool
+      # goes in). An unresolvable base is red here too, never "no image".
+      # The install is bounded (100s update, 150s install, one retry each),
+      # so the step carries 10 minutes, not 5.
       - name: Install tesseract when the image-leak gate needs it
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: command -v tesseract >/dev/null 2>&1 || bash scripts/ci/apt-install.sh tesseract-ocr
+        timeout-minutes: 10
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          rc=0
+          bash scripts/ci/check-image-leaks.sh --needs-ocr || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            bash scripts/ci/apt-install.sh tesseract-ocr
+          elif [ "$rc" -eq 3 ]; then
+            echo "nothing needing OCR; skipping the tesseract install"
+          else
+            exit "$rc"
+          fi
 
       - name: Screenshot leak scan on changed images
         if: ${{ !cancelled() }}
@@ -490,6 +511,11 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: bash tests/ci/test_image_leaks_hosts.sh
+
+      - name: apt-install bounded retry test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_apt_install.sh
 
       # Stub binary and throwaway home only: the probe never touches the real
       # agents home and no real daemon starts.
@@ -651,10 +677,11 @@ jobs:
       # the ones that have actually stalled to their ceiling before.
       - name: Setup prerequisites
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 10
         # jq ships on ubuntu-latest; apt runs only as an image-drift
         # fallback (an unconditional `apt-get update` once stalled 15
-        # minutes on an unreachable mirror).
+        # minutes on an unreachable mirror). The fallback is bounded
+        # (100s update, 150s install, one retry each), hence 10 minutes.
         run: |
           command -v jq >/dev/null 2>&1 || bash scripts/ci/apt-install.sh jq
           jq --version

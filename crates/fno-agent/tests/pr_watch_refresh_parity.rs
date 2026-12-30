@@ -196,4 +196,27 @@ fn pr_watch_refresh_goldens() {
         let oracle = None;
         assert_golden("pr-watch-refresh", case.label, &rust, oracle);
     }
+
+    // An update runs one drift-gated restart from this leaf, also with the
+    // watcher disabled, and a failed restart does not fail the refresh.
+    use std::os::unix::fs::PermissionsExt as _;
+    let case = &cases().remove(0);
+    let dir = write_case(&tmp.path().join("update"), case);
+    let stub = dir.join("fno-agent");
+    std::fs::write(&stub, "#!/bin/sh\necho \"$*\" >> \"$0.argv\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fno-agent"));
+    cmd.args(["pr-watch", "refresh", "--caller", "update", "--fno-binary"])
+        .arg(dir.join("fno"));
+    cmd.envs(pin_env(&dir, case));
+    cmd.envs(fno_agent::test_run::self_owner_env());
+    let out = cmd
+        .current_dir(&dir)
+        .output()
+        .expect("pr-watch refresh runs");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("fno-agent.argv")).unwrap(),
+        "restart --if-drifted --no-codex-swap\n"
+    );
 }

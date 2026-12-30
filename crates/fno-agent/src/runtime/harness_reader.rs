@@ -21,7 +21,7 @@
 use crate::bounded_cmd::output_with_timeout_result;
 use crate::harness_capabilities::{HarnessContract, ProbeDecl};
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -418,7 +418,7 @@ fn measurement_record(harness: &str, tier: &'static str, reader: &str) -> Measur
 /// One rubric line's verdict. A pass or fail REQUIRES a positive marker at
 /// construction: a silent success is a skip, and a fail without the marker
 /// it looked for is a guess.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineVerdict {
     pub line: String,
     pub status: String,
@@ -860,6 +860,66 @@ pub fn probe_route_args(provider: Option<&str>, model: Option<&str>) -> Vec<Stri
     }
 }
 
+/// The ISOLATION verdict: the planted nonce reads back from inside the root,
+/// and a nonce found in the real state root is a leak that fails the run.
+pub fn isolation_line(positive_read: bool, real_root_absent: Option<bool>) -> LineVerdict {
+    let (status, detail) = match (positive_read, real_root_absent) {
+        (false, _) => (
+            "fail",
+            "the isolated root did not read back the planted nonce",
+        ),
+        (true, Some(false)) => ("fail", "the run nonce leaked into the real state root"),
+        (true, Some(true)) => (
+            "pass",
+            "nonce read back inside the isolated root and absent from the real state root",
+        ),
+        (true, None) => (
+            "pass",
+            "nonce read back inside the isolated root; real-root absence unknown (real root unreadable)",
+        ),
+    };
+    LineVerdict::new(
+        "ISOLATION",
+        status,
+        "run nonce inside the isolated root",
+        1,
+        detail.to_string(),
+    )
+}
+
+/// The parts of a rubric report that decide its exit code.
+#[derive(Deserialize)]
+struct RubricOutcome {
+    refused: Option<String>,
+    #[serde(default)]
+    live: bool,
+    #[serde(default)]
+    lines: Vec<LineVerdict>,
+}
+
+/// Why a rubric report must exit nonzero, or `None` for a clean one. A dry
+/// run skips every line by design, so only a live run is held to that.
+pub fn rubric_failure(report: &serde_json::Value) -> Option<String> {
+    let report = match RubricOutcome::deserialize(report) {
+        Ok(report) => report,
+        Err(e) => return Some(format!("unreadable rubric report: {e}")),
+    };
+    if let Some(refusal) = report.refused {
+        return Some(format!("refused: {refusal}"));
+    }
+    let failed: Vec<String> = report
+        .lines
+        .iter()
+        .filter(|line| line.status == "fail")
+        .map(|line| format!("{}: {}", line.line, line.detail))
+        .collect();
+    if !failed.is_empty() {
+        return Some(failed.join("; "));
+    }
+    (report.live && report.lines.iter().all(|line| line.status == "skip"))
+        .then(|| "every line was skipped, so nothing was measured".to_string())
+}
+
 /// The live rubric against one harness, inside `root`. Every subprocess runs
 /// with the isolated env; nothing the run mints can reach the real fleet.
 fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, IsolationFacts) {
@@ -936,38 +996,10 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         positive_read: root.positive_read(),
         real_root_absent: root.real_root_absent(),
     };
-    lines.push(
-        match (isolation.positive_read, isolation.real_root_absent) {
-            (true, Some(true)) => LineVerdict::new(
-                "ISOLATION",
-                "pass",
-                "run nonce inside the isolated root",
-                1,
-                "nonce read back inside the isolated root and absent from the real state root"
-                    .to_string(),
-            ),
-            (true, other) => LineVerdict::new(
-                "ISOLATION",
-                "pass",
-                "run nonce inside the isolated root",
-                1,
-                format!(
-                    "nonce read back inside the isolated root; real-root absence {}",
-                    match other {
-                        Some(false) => "REFUTED: nonce found in the real root",
-                        _ => "unknown (real root unreadable)",
-                    }
-                ),
-            ),
-            (false, _) => LineVerdict::new(
-                "ISOLATION",
-                "fail",
-                "run nonce inside the isolated root",
-                1,
-                "the isolated root did not read back the planted nonce".to_string(),
-            ),
-        },
-    );
+    lines.push(isolation_line(
+        isolation.positive_read,
+        isolation.real_root_absent,
+    ));
 
     let row_found = spawn_read.status == "pass";
     let attempts = spawn_read.attempts;
@@ -1545,15 +1577,10 @@ fn rubric_report(harness: &str, live: bool) -> serde_json::Value {
             });
         }
     };
-    let (code, _) = root.fno(&["--version"]);
-    if code.is_none() {
-        let mut lines = vec![LineVerdict::new(
-            "SPAWN",
-            "fail",
-            "harness binary",
-            1,
-            format!("{harness} binary is not on PATH"),
-        )];
+    let record = measurement_record(harness, "live", "live rubric");
+    if record.version_status == "unreadable" {
+        let why = format!("{harness} --version printed no version line");
+        let mut lines = vec![LineVerdict::new("SPAWN", "fail", "harness binary", 1, why)];
         append_blocked(&mut lines, "the missing harness binary");
         lines.push(LineVerdict::new(
             "ROW MATCHES",
@@ -1576,20 +1603,14 @@ fn rubric_report(harness: &str, live: bool) -> serde_json::Value {
             1,
             "blocked".to_string(),
         ));
-        return serde_json::json!({ "harness": harness, "live": true, "lines": lines });
+        return serde_json::json!({
+            "harness": harness,
+            "live": true,
+            "lines": lines,
+            "record": record,
+        });
     }
     let (lines, isolation) = run_live_rubric(harness, &root);
-    let record = MeasurementRecord {
-        harness: harness.to_string(),
-        version: String::new(),
-        version_status: "unreadable",
-        tier: "live",
-        reader: "live rubric".to_string(),
-        account: String::new(),
-        model: String::new(),
-        requested_account: String::new(),
-        requested_model: String::new(),
-    };
     serde_json::json!({
         "harness": harness,
         "live": true,
@@ -1655,15 +1676,13 @@ pub fn run_client(args: &[String]) -> i32 {
                     .any(|f| f.get("verdict").and_then(|v| v.as_str()) == Some("DISAGREES"))
             })
             .unwrap_or(false),
-        _ => report
-            .get("lines")
-            .and_then(|l| l.as_array())
-            .map(|lines| {
-                lines
-                    .iter()
-                    .any(|l| l.get("status").and_then(|s| s.as_str()) == Some("fail"))
-            })
-            .unwrap_or(false),
+        _ => match rubric_failure(&report) {
+            Some(why) => {
+                eprintln!("fno doctor harness {harness}: {why}");
+                true
+            }
+            None => false,
+        },
     };
     if failing {
         1

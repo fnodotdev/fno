@@ -1638,11 +1638,20 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
         )),
         ..base()
     };
+    // A refused merge holds the arm like the merge: the end-of-turn arm
+    // passes through the same decide.
+    let refused = Fake {
+        review_refused: Some(ProbeOutcome::Refused(
+            "review_refused: a permission check refused a merge on feature/x".to_string(),
+        )),
+        ..base()
+    };
     for (code, fake, word) in [
         ("outside_pr", outside, "refused"),
         ("pr_hold", held, "held"),
         ("merge_freeze", frozen, "held"),
         ("merge_freeze_unreadable", unreadable, "held"),
+        ("review_refused", refused, "held"),
     ] {
         for effect in [Effect::Arm, Effect::Merge] {
             let req = Request {
