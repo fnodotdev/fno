@@ -330,9 +330,10 @@ pub(crate) fn codex_resume_route(
             });
             eprintln!(
                 "fno agent session resume: {name}: {}. No second writer is started. \
-                 `fno agent session rm {name}` ends the worker and clears the row; when \
-                 rm refuses, check the process (`fno mux pane keeper list`, `ps`) and \
-                 add --force.",
+                 Try again when the mux answers. Then check the process \
+                 (`fno mux pane keeper list`, `ps`). Only after that check: \
+                 `fno agent session rm {name}` ends the worker and clears the row, \
+                 and `--force` drops the row when rm refuses.",
                 held.unwrap_or_default()
             );
             return Some(13);
