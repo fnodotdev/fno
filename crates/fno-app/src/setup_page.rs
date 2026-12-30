@@ -24,7 +24,7 @@ const COLUMN_W: f32 = 640.0;
 const PROSE: f32 = 13.0;
 
 /// The one line that installs fno, from the install guide.
-pub(crate) const INSTALL: &str = "curl -fsSL fno.sh | sh";
+pub(crate) const INSTALL: &str = "curl -fsSL https://fno.sh | sh";
 
 /// How a question is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
