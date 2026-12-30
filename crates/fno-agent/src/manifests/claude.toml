@@ -115,7 +115,8 @@ gate = { all = [
   { not = { any = [ { contains = "enter to select" }, { contains = "Enter to select" } ] } },
 ] }
 
-# Permission prompt ("do you want to proceed?" + a 1. Yes / 2. No menu). Scoped
+# Permission prompt ("Do you want to proceed / make this edit / create ...?" +
+# a 1. Yes / 2. No menu). Scoped
 # to the live bottom region so a "yes" or the question in scrollback cannot fake
 # it (AC-E6-5). Priority 960 (above live_prompt_box 950) so a permission prompt
 # beats an idle composer box drawn beneath it - never false-ready into the box.
@@ -129,7 +130,7 @@ region = "bottom_non_empty_lines(8)"
 # live permission prompt and let the idle box win - the false-ready Open Q #9
 # forbids. Both cases only makes `blocked` fire more readily (the safe direction).
 gate = { all = [
-  { any = [ { contains = "do you want to proceed?" }, { contains = "Do you want to proceed?" }, { contains = "Do you want to make this edit to" } ] },
+  { any = [ { contains = "do you want to " }, { contains = "Do you want to " } ] },
   { any = [ { contains = "1. Yes" }, { contains = "1. yes" } ] },
 ] }
 
