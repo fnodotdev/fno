@@ -646,6 +646,7 @@ fn mux_rows(table: &[ProcRow]) -> Vec<Value> {
 struct KeeperRow {
     session: Option<String>,
     pane_key: Option<String>,
+    socket: Option<String>,
     child_pid: Option<u64>,
     stale: Option<String>,
     #[serde(default)]
@@ -657,13 +658,25 @@ struct KeeperRow {
 struct PaneRow {
     pane_id: u64,
     child_pid: Option<u64>,
+    /// Absent from an older server.
+    #[serde(default)]
+    host: Option<fno_proto::PaneHost>,
 }
 
 impl KeeperRow {
-    /// A silent keeper reports no child pid, so it is matched by pane key.
+    /// The pane row's `host` wins. Without one, a silent keeper reports no
+    /// child pid, so it is matched by pane key.
     fn holds(&self, session: &str, pane: &PaneRow) -> bool {
         if self.session.as_deref() != Some(session) {
             return false;
+        }
+        match &pane.host {
+            Some(fno_proto::PaneHost::Inline) => return false,
+            Some(fno_proto::PaneHost::Keeper { sock }) => {
+                return self.socket.as_deref() == Some(sock)
+                    && (self.silent || self.stale.is_none());
+            }
+            None => {}
         }
         if self.silent {
             return self.pane_key.as_deref() == Some(pane.pane_id.to_string().as_str());
@@ -913,3 +926,31 @@ fn shutdown_reply(sock: &Path) -> Option<Value> {
 #[cfg(test)]
 #[path = "process_table_tests.rs"]
 mod process_table_tests;
+
+#[cfg(test)]
+mod keeper_join_tests {
+    use super::*;
+
+    #[test]
+    fn a_pane_is_kept_only_by_the_socket_its_server_names() {
+        // A keeper born as pane 3, adopted at pane 7 and not answering.
+        let keeper: KeeperRow = serde_json::from_value(serde_json::json!({
+            "session": "s", "pane_key": "3", "socket": "/k/s-3.sock",
+            "silent": true, "stale": "no identify answer"
+        }))
+        .unwrap();
+        let holds = |id: u64, host: Value| {
+            let pane = serde_json::from_value(serde_json::json!({
+                "pane_id": id, "child_pid": null, "host": host
+            }))
+            .unwrap();
+            keeper.holds("s", &pane)
+        };
+        assert!(holds(
+            7,
+            serde_json::json!({"Keeper": {"sock": "/k/s-3.sock"}})
+        ));
+        assert!(!holds(3, serde_json::json!("Inline")));
+        assert!(holds(3, Value::Null), "an older server joins by key");
+    }
+}
