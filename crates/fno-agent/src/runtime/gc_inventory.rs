@@ -411,7 +411,7 @@ pub(crate) fn open_prompt(row: &crate::state::RegistryEntry) -> bool {
 /// The squad store file of one mux server, as the mux names it
 /// (`crates/fno/src/mux/squad_store.rs` `squads_file_name`).
 fn squads_file_of(session: &str) -> String {
-    if session.is_empty() || session == crate::mux_client::DEFAULT_SESSION {
+    if session.is_empty() || session == crate::runtime::mux_client::DEFAULT_SESSION {
         return "squads.json".to_string();
     }
     let slug: String = session
