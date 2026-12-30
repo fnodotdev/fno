@@ -1145,7 +1145,6 @@ mod tests {
         );
         core.input_tail_at(pane, b"x", t0 + Duration::from_secs(30));
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 2);
-        assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
         assert!(journal_rows(&dir, "operator_submit").is_empty());
         std::env::remove_var("FNO_AGENT_HOME");
         drop(guard);
