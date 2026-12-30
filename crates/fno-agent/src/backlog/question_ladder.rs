@@ -1034,7 +1034,10 @@ fn remind_unanswered_rulings(index: &Path, now: i64, wake: &mut dyn FnMut(&str, 
             ),
         );
         if let Err(e) = crate::question_bus::mark_relay(index, &sent.qid, "relay_unanswered") {
-            eprintln!("question ladder: the reminder for {shown} was not recorded: {e}");
+            eprintln!(
+                "question ladder: the reminder for {shown} was not recorded: {}",
+                e.0
+            );
         }
     }
 }
