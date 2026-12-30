@@ -252,6 +252,10 @@ fn pane_receipt(session: &str, pane: u64) -> Result<PaneReceipt, ReceiptError> {
 /// that row's identity (and names none once a viewer has left its thread), so
 /// a shell pane or an unreadable receipt stays unattributed.
 fn portal_entry<'a>(registry: &'a Registry, session: &str, pane: u64) -> Option<&'a RegistryEntry> {
+    // No paneless row means nothing a portal could show: skip the read.
+    if !registry.entries.iter().any(|row| row.mux.is_none()) {
+        return None;
+    }
     let receipt = pane_receipt(session, pane).ok()?;
     if receipt.pane_id != Some(pane) {
         return None;
