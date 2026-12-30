@@ -82,7 +82,9 @@ fn keeper_takes_text(stream: &std::os::unix::net::UnixStream, harness: &str, sub
 impl crate::claude_attach::ControlTransport for KeeperTransport {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
         use std::io::Write;
-        if line == "\r" && !keeper_takes_text(&self.stream, &self.harness, true) {
+        if line.chars().all(char::is_control)
+            && !keeper_takes_text(&self.stream, &self.harness, true)
+        {
             return Err(io::Error::other("screen does not take text"));
         }
         self.stream.write_all(&crate::pane_keeper::encode(

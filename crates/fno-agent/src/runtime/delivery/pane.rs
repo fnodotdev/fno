@@ -33,8 +33,9 @@ pub(crate) fn pasted(line: &str) -> String {
 
 impl crate::claude_attach::ControlTransport for PaneTransport {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
-        // Read again right before the submit: a screen can change after the text.
-        if let (true, Some(harness)) = (line == "\r", &self.submit_check) {
+        // Read again before the submit and any other control bytes: a screen
+        // can change after the text.
+        if let (true, Some(harness)) = (line.chars().all(char::is_control), &self.submit_check) {
             if !self.address.parse::<u64>().is_ok_and(|pane| {
                 crate::mail_cli::pane_prepare::takes_submit(&self.server, pane, harness)
             }) {

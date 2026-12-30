@@ -267,6 +267,7 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         ),
         ("claude", "↓ to navigate · / to search · n to close", true),
         ("codex", "enter select · esc back", true),
+        ("claude", "enter to save · esc\n  to cancel", true),
         ("codex", "t trust all · enter review · esc close", true),
         ("codex", "← for agents · ? for shortcuts", false),
         ("claude", "⏵⏵ auto mode on (shift+tab to cycle)", false),
@@ -291,6 +292,12 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         (
             "codex",
             format!("{rule}\n› Ask Codex to do anything\n{rule}\n  model\n  ← for agents"),
+            true,
+        ),
+        // 53 columns, with a person's status line that wraps.
+        (
+            "codex",
+            format!("{rule}\n› Ask Codex to do anything\n{rule}\n  model · dir\n  · main\n  · Context 100% left\n  · limit 90%\n  ← for agents"),
             true,
         ),
         (

@@ -185,8 +185,8 @@ fn attach_worker(daemon_dir: &Path, session: &str) -> Result<UnixControlTranspor
     Ok(transport)
 }
 
-/// Reads the session's panes again right before the submit: a screen can
-/// change after the text.
+/// Reads the session's panes again before the submit and any other control
+/// bytes: a screen can change after the text.
 struct SubmitGate<'a, T> {
     inner: T,
     session: &'a str,
@@ -197,7 +197,9 @@ impl<T: crate::claude_attach::ControlTransport> crate::claude_attach::ControlTra
 {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
         use crate::mail_cli::pane_prepare::{session_panes_all, takes_submit};
-        if line == "\r" && !session_panes_all(self.session, |p| takes_submit("", p, "claude")) {
+        if line.chars().all(char::is_control)
+            && !session_panes_all(self.session, |p| takes_submit("", p, "claude"))
+        {
             return Err(io::Error::other("screen does not take text"));
         }
         self.inner.send_line(line)

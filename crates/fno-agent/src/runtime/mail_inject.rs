@@ -744,10 +744,23 @@ fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
         .send_line(&line)
         .map_err(|e| DriveError::Io(e.to_string()))?;
     std::thread::sleep(settle);
-    transport
-        .send_line("\r")
-        .map_err(|e| DriveError::Io(e.to_string()))
+    let Err(refused) = transport.send_line("\r") else {
+        return Ok(());
+    };
+    // No submit: take the text back, so that nobody sends it by accident. A
+    // transport refuses these bytes too until its screen takes them.
+    let take_back = "\u{7f}".repeat(line.chars().count() + 2);
+    for _ in 0..SUBMIT_WITHDRAW_TRIES {
+        if transport.send_line(&take_back).is_ok() {
+            break;
+        }
+        std::thread::sleep(settle.max(Duration::from_millis(100)));
+    }
+    Err(DriveError::Io(refused.to_string()))
 }
+
+/// How often a refused submit's text is offered back before it stays.
+const SUBMIT_WITHDRAW_TRIES: u32 = 30;
 
 /// The C12 confirm: poll the content confirm for half the budget, send ONE
 /// more wire-level CR (the one the busy recipient swallowed), poll the rest,

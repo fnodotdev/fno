@@ -219,6 +219,25 @@ impl RetaskSeams for LiveSeams {
     }
 
     fn send(&mut self, text: &str, submit: bool) -> Result<bool, TransportFailure> {
+        // Typed text needs an open composer. A bare Enter or an arrow drives
+        // what this transaction opened itself.
+        if text.chars().next().is_some_and(|first| !first.is_control()) {
+            let frame = self.read_frame()?;
+            let open = crate::manifest::load_manifest(&self.worker.harness, None)
+                .and_then(Result::ok)
+                .is_some_and(|manifest| {
+                    manifest.composer_open(&crate::readiness::ScreenView {
+                        visible_text: &frame,
+                        cursor_row: 0,
+                        cursor_col: 0,
+                        osc_title: None,
+                        osc_progress: None,
+                    })
+                });
+            if !open {
+                return Ok(false);
+            }
+        }
         let mut argv = vec![
             "mux".into(),
             "pane".into(),
