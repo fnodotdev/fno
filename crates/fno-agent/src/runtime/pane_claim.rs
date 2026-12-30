@@ -53,6 +53,30 @@ fn nested_in_another_harness(table: &BTreeMap<u32, ProcRow>, parent_pid: u32) ->
     false
 }
 
+/// True when `start_pid` runs under OpenCode's background service. OpenCode 2.x
+/// runs every terminal's plugin and tool calls in that one server, so an
+/// identity env read there names whichever pane started it.
+pub(crate) fn in_opencode_service(table: &BTreeMap<u32, ProcRow>, start_pid: u32) -> bool {
+    let mut pid = start_pid;
+    for _ in 0..MAX_ANCESTRY_DEPTH {
+        let Some(row) = table.get(&pid) else {
+            return false;
+        };
+        let has = |word: &str| row.command.split_whitespace().any(|arg| arg == word);
+        if spawn_context::harness_name_of_command(&row.command) == Some("opencode")
+            && has("serve")
+            && has("--service")
+        {
+            return true;
+        }
+        if row.ppid == 0 || row.ppid == pid {
+            return false;
+        }
+        pid = row.ppid;
+    }
+    false
+}
+
 /// The pure decision, over an injected env getter and census table (cheaply
 /// unit-testable): a claim only when `FNO_PANE` trims to digits only;
 /// `FNO_SERVER`, else `FNO_SESSION`, is non-empty (same precedence as the
@@ -76,6 +100,9 @@ pub fn from_parts<F: Fn(&str) -> Option<String>>(
     let session = get("FNO_SERVER")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| get("FNO_SESSION").filter(|s| !s.trim().is_empty()))?;
+    if in_opencode_service(table, start_pid) {
+        return None;
+    }
 
     let (harness_pid, harness) = spawn_context::session_identity_from_table(table, start_pid)?;
 
@@ -193,10 +220,12 @@ fn is_daemon(command: &str, harness: &str) -> bool {
 /// harness that reports from a per-machine daemon (opencode's `serve`,
 /// codex's `app-server`), parented by pid 1. This walks DOWN instead. The
 /// panes whose subtree runs that harness's TUI and whose recorded working
-/// directory holds `report_cwd` are candidates. `claimed` names the panes
-/// other live sessions' rows hold: the one candidate outside it binds, else
-/// the one candidate at all (a new session in a pane whose old row lingers),
-/// else the one just submitted to ([`just_submitted`]).
+/// directory holds `report_cwd` are candidates. For opencode the one just
+/// submitted to ([`just_submitted`]) wins, so a new session in a held pane
+/// stays there.
+/// `claimed` names the panes other live sessions' rows hold: without a fresh
+/// Enter the one candidate outside it binds, else the one candidate at all (a
+/// new session in a pane whose old row lingers).
 /// Anything else refuses, because a silent guess would point the row at the
 /// wrong pane. A dead `child_pid` (absent from the table) is never a
 /// candidate.
@@ -224,11 +253,19 @@ pub fn from_pane_side(
                 .any(|(session, id)| *session == pane.session && *id == pane.pane_id)
         })
         .collect();
-    let (pane, tui) = match (free.as_slice(), candidates.as_slice()) {
-        ([one], _) => **one,
-        (_, [one]) => *one,
-        ([], all) => just_submitted(all.to_vec())?,
-        (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
+    // OpenCode only: it opens a session on an Enter, where a codex turn can
+    // start with none.
+    let entered = (harness == "opencode")
+        .then(|| just_submitted(candidates.clone()))
+        .flatten();
+    let (pane, tui) = match entered {
+        Some(hit) => hit,
+        None => match (free.as_slice(), candidates.as_slice()) {
+            ([one], _) => **one,
+            (_, [one]) => *one,
+            ([], all) => just_submitted(all.to_vec())?,
+            (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
+        },
     };
     Some(PaneClaim {
         session: pane.session.clone(),
