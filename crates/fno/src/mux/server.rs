@@ -2527,15 +2527,9 @@ impl Core {
                         .unwrap_or_default(),
                     forked_from_session_id: joined_row
                         .and_then(|a| a.forked_from_session_id.clone()),
-                    // (v90) The seat's portal index, under the same one-row
-                    // rule the sideline marker wears.
+                    // (v90) The seat's portal index, as the sideline marks it.
                     portal: self.portal_marker(Some(pid)),
-                    host: Some(match entry.pty.keeper_socket_path() {
-                        Some(sock) => crate::proto::PaneHost::Keeper {
-                            sock: sock.to_string_lossy().into_owned(),
-                        },
-                        None => crate::proto::PaneHost::Inline,
-                    }),
+                    host: Some(entry.pty.pane_host()),
                 }
             })
             .collect();

@@ -896,6 +896,16 @@ impl PtyShell {
         }
     }
 
+    /// The wire spelling of who holds this pane's master.
+    pub fn pane_host(&self) -> crate::proto::PaneHost {
+        match self.keeper_socket_path() {
+            Some(sock) => crate::proto::PaneHost::Keeper {
+                sock: sock.to_string_lossy().into_owned(),
+            },
+            None => crate::proto::PaneHost::Inline,
+        }
+    }
+
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), PtyError> {
         match self {
             PtyShell::Local(local) => local.write_input(bytes),
