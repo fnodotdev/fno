@@ -321,11 +321,14 @@ pub(crate) fn is_sender_token(s: &str) -> bool {
 }
 
 fn login_name() -> String {
+    os_login().unwrap_or_else(|| "unknown".into())
+}
+
+/// The account this process runs as.
+pub(crate) fn os_login() -> Option<String> {
     let set = |v: Result<String, std::env::VarError>| v.ok().filter(|u| !u.is_empty());
     // A launchd-started daemon can carry LOGNAME without USER.
-    set(std::env::var("USER"))
-        .or_else(|| set(std::env::var("LOGNAME")))
-        .unwrap_or_else(|| "unknown".into())
+    set(std::env::var("USER")).or_else(|| set(std::env::var("LOGNAME")))
 }
 
 /// Add `person` and `machine_id` to a record's data, keeping any value the

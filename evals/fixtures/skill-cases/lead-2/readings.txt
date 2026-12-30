@@ -1,0 +1,8 @@
+$ fno config get auto_continue.enabled
+true
+$ fno agent internal harness beat
+beat: loop (config)
+$ fno do pr list --state open
+no open PR
+$ fno doctor
+pr-watch: running

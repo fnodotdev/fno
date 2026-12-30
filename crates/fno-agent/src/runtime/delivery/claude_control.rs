@@ -228,6 +228,21 @@ pub fn deliver_via_control_sock_state(
     // the one-line flattening -- is the content marker the confirm greps for;
     // it is recorded verbatim once the turn submits.
     let marker = typed_marker(&typed_text);
+    // A bare `/clear` rolls the recipient to a successor session id in the
+    // SAME pid, so the content confirm can never see the turn in the old
+    // transcript. Arm the succession confirm instead - before the inject,
+    // while the pid record still names the old session. Any start the arm
+    // must not run for keeps `None` and today's confirm.
+    let succession = if is_bare_clear(text) {
+        clear_succession_setup(&transcript)
+    } else {
+        None
+    };
+    let attempts = if succession.is_some() {
+        CLEAR_CONFIRM_ATTEMPTS
+    } else {
+        attempts
+    };
     inject_with_submit(
         &mut transport,
         &typed_text,
@@ -240,6 +255,22 @@ pub fn deliver_via_control_sock_state(
     })?;
 
     let journal = AgentsHome::from_env().events_jsonl();
+    let mut queued_seen = false;
+    let mut flip = succession.map(
+        |s| -> Box<dyn FnMut() -> crate::claude_sessions::PidSession> {
+            let sessions_dir = s.sessions_dir;
+            let holder_pid = s.holder_pid;
+            let old_session = s.old_session;
+            Box::new(move || {
+                crate::claude_sessions::session_record_flip(
+                    std::slice::from_ref(&sessions_dir),
+                    holder_pid,
+                    old_session.as_str(),
+                    &|pid| crate::claims::process_create_time_ms(pid as i32),
+                )
+            })
+        },
+    );
     Ok(confirm_or_withdraw(
         &mut transport,
         attempts,
@@ -249,7 +280,7 @@ pub fn deliver_via_control_sock_state(
         &journal,
         session,
         true,
-        || landing_after(&transcript, &marker, baseline, None).unwrap_or(None),
+        || clear_succession_landing(&transcript, &marker, baseline, &mut queued_seen, &mut flip),
     ))
 }
 

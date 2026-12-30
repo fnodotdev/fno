@@ -85,8 +85,9 @@ pub struct PrefixError(pub String);
 /// Parse one config file into a JSON value: TOML by suffix, YAML otherwise.
 /// `Err` names the path when the file exists but will not read or parse;
 /// the loud prefix resolver needs that split and the best-effort readers
-/// cannot carry it.
-fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
+/// cannot carry it. `tracking::chosen` reuses this exact parse so a
+/// project-id read and the prefix resolver report a bad file the same way.
+pub(crate) fn read_flat_result(path: &std::path::Path) -> Result<Value, PrefixError> {
     read_flat_shared(path).map(|parsed| (*parsed).clone())
 }
 
@@ -587,45 +588,6 @@ pub fn batch_max_nodes() -> i64 {
     3
 }
 
-/// The configured dispatch-command extension: `(allowed_commands, command_registry
-/// keys)`. Unset `allowed_commands` defaults to the shipped trio, the same
-/// default the Python config model carries.
-pub fn dispatch_commands_from_config() -> (Vec<String>, Vec<String>) {
-    const DEFAULT_DISPATCH_COMMANDS: [&str; 3] = ["/target", "/think", "/blueprint"];
-    if let Some(path) = candidates().first() {
-        let doc = read_flat(path);
-        let dispatch = doc.get("dispatch");
-        let allowed: Vec<String> = dispatch
-            .and_then(|d| d.get("allowed_commands"))
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                DEFAULT_DISPATCH_COMMANDS
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect()
-            });
-        let registry: Vec<String> = dispatch
-            .and_then(|d| d.get("command_registry"))
-            .and_then(Value::as_object)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        return (allowed, registry);
-    }
-    (
-        DEFAULT_DISPATCH_COMMANDS
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-        Vec::new(),
-    )
-}
-
 // ---------------------------------------------------------------------------
 // The settings-read receipt's `paths` fact set: a vendored loader replay.
 //
@@ -675,7 +637,7 @@ fn door_canonical_root(root: &std::path::Path) -> Option<PathBuf> {
 
 /// config_cli::global_settings_path: FNO_GLOBAL_SETTINGS_PATH when set, else
 /// ~/.fno/settings.yaml.
-fn door_global_path() -> PathBuf {
+pub(crate) fn door_global_path() -> PathBuf {
     match std::env::var_os("FNO_GLOBAL_SETTINGS_PATH") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => match std::env::var_os("HOME") {
@@ -729,9 +691,8 @@ fn door_repo_root() -> PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {

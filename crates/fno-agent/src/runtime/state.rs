@@ -364,6 +364,28 @@ pub fn record_stop(e: &mut RegistryEntry, by: &str, reason: Option<String>) {
     });
 }
 
+impl RegistryEntry {
+    /// Someone stopped this worker with `fno agent session stop`, and nothing
+    /// opened it since. Mail then waits. A worker that the terminal sweep
+    /// stopped still takes mail.
+    pub fn is_stopped_on_purpose(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.by == "stop-command")
+            && matches!(
+                self.status,
+                crate::AgentStatus::Exited | crate::AgentStatus::Orphaned
+            )
+    }
+
+    /// Someone opened this worker again, so an earlier stop no longer counts.
+    pub fn mark_opened(&mut self) {
+        self.status = crate::AgentStatus::Live;
+        self.stop = None;
+        self.exited_at = None;
+    }
+}
+
 impl Registry {
     /// Resolve by the primary key. The pair, never the id
     /// alone: id shapes differ per harness (claude uuid4, codex uuid7 whose
@@ -1355,6 +1377,15 @@ pub struct RegistryEntry {
     /// readers that cannot call fno-agent can still render the edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage_kind: Option<String>,
+    /// The row's dispatch command code (schema v46): the code the name
+    /// grammar parses off the row's own name (`t`, `bp`, `r`, `th`, `f`),
+    /// stamped by `spawn_edge::stamp_command_codes` beside `lineage_kind`.
+    /// The sideline renders the mark from this field instead of parsing
+    /// the name, which is what lets a worker name eventually drop the `t-`
+    /// prefix: readers that render never re-derive it, and a name the
+    /// grammar cannot parse (a bare pane, a shell) carries no code at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_code: Option<String>,
     /// Why a mint with no parent session could not name one (schema v33):
     /// a daemon mint reads the parent edge from the spawn REQUEST, so an
     /// edge-less request stamps its reason instead of a silent null, and an
@@ -1405,7 +1436,9 @@ pub struct RegistryEntry {
     /// Where the current turn's sandboxPolicy came from (schema v35):
     /// `resolved` when it echoes the server-reported posture, `requested`
     /// when the server named no sandbox and the row's recorded request was
-    /// replayed instead. Stamped at spawn, refreshed by the resume
+    /// replayed instead. `profile` when the worker runs under the bounded codex
+    /// profile, or did before: mail reads it to refuse a worker that lost the
+    /// profile. Stamped at spawn, refreshed by the resume
     /// write-back. `None` on rows that predate the column; readers show
     /// `unknown`, never a posture name and never a permission claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1885,6 +1918,43 @@ impl RegistryEntry {
         }
     }
 
+    /// True when `sid` names this row in any primary or alias id field.
+    /// Unlike [`crate::runtime::daemon::entry_holds_session`] this also reads
+    /// `harness_session_id`, the field a session-report join or a lane stamp
+    /// writes first, so a lane can recognize the row its own turn produced.
+    /// `related_session_id` is deliberately excluded: an additive observation
+    /// against another session's primary must not read as ownership.
+    pub fn holds_session_id(&self, sid: &str) -> bool {
+        self.harness_session_id.as_deref() == Some(sid)
+            || self.codex_session_id.as_deref() == Some(sid)
+            || self.gemini_session_id.as_deref() == Some(sid)
+            || self.claude_session_uuid.as_deref() == Some(sid)
+            || self.session_id.as_deref() == Some(sid)
+    }
+
+    /// True when the row holds any session id a lane could recognize it
+    /// by: the once-lane teardown's negation, so the spawn name alone
+    /// retires a row that carries nothing of any run. An empty string is
+    /// no id: an empty thread id must never read as a session.
+    pub fn holds_any_session_id(&self) -> bool {
+        self.harness_session_id
+            .as_deref()
+            .map_or(false, |v| !v.is_empty())
+            || self
+                .codex_session_id
+                .as_deref()
+                .map_or(false, |v| !v.is_empty())
+            || self
+                .gemini_session_id
+                .as_deref()
+                .map_or(false, |v| !v.is_empty())
+            || self
+                .claude_session_uuid
+                .as_deref()
+                .map_or(false, |v| !v.is_empty())
+            || self.session_id.as_deref().map_or(false, |v| !v.is_empty())
+    }
+
     /// First-party provider backfill for a row no spawn gate ever stamped:
     /// a legacy or adopted row whose `provider` reads None after the v15
     /// harness migration. The spawn mints record the harness's own vendor
@@ -2009,6 +2079,106 @@ impl RegistryEntry {
     pub fn is_headless_once(&self) -> bool {
         self.substrate.as_deref() == Some("headless")
     }
+}
+
+/// Fill-if-empty: an adopted stamp row takes the end write's value only
+/// where the run left the slot empty, so a fact the report machinery
+/// wrote is never overwritten.
+fn put_opt(slot: &mut Option<String>, val: &Option<String>) {
+    if slot.is_none() {
+        *slot = val.clone();
+    }
+}
+
+/// The end write of a create lane (codex, gemini, zcode), shared by all
+/// three. The lane stamps its row before the wait, so the row this turn
+/// made exists from the child's first second, and the child's session
+/// report may mint, join or fork a row under this turn's sid mid-run. The
+/// write adopts the row holding that sid, or the stamp row by name plus
+/// pid (pids recycle onto older runs' rows, so the pid arm only matches a
+/// row of this run's own name), fills the fields the stamp left empty,
+/// and marks the finished one-shot Exited with a Finished result. A
+/// same-name row holding nothing of this run is somebody else's live
+/// session and refuses the write; with no row at all the lane inserts its
+/// own. `true` means the registry took the row.
+pub(crate) fn finalize_create_row(
+    reg: &mut Registry,
+    name: &str,
+    new_entry: &RegistryEntry,
+    turn_sid: &str,
+    turn_pid: u32,
+    watch_row: bool,
+) -> bool {
+    if let Some(entry) = reg
+        .entries
+        .iter_mut()
+        .find(|e| e.holds_session_id(turn_sid) || (e.name == name && e.pid == Some(turn_pid)))
+    {
+        entry.status = AgentStatus::Exited;
+        entry.result = Some(HeadlessResult::Finished);
+        entry.watch = watch_row;
+        entry.log_path = new_entry.log_path.clone();
+        put_opt(&mut entry.session_id, &new_entry.session_id);
+        put_opt(&mut entry.harness_session_id, &new_entry.harness_session_id);
+        put_opt(&mut entry.codex_session_id, &new_entry.codex_session_id);
+        put_opt(&mut entry.gemini_session_id, &new_entry.gemini_session_id);
+        put_opt(
+            &mut entry.claude_session_uuid,
+            &new_entry.claude_session_uuid,
+        );
+        if entry.short_id.is_empty() {
+            entry.short_id = new_entry.short_id.clone();
+        }
+        put_opt(&mut entry.origin, &new_entry.origin);
+        put_opt(&mut entry.provider, &new_entry.provider);
+        put_opt(&mut entry.model, &new_entry.model);
+        put_opt(&mut entry.requested_model, &new_entry.requested_model);
+        put_opt(&mut entry.requested_provider, &new_entry.requested_provider);
+        put_opt(&mut entry.requested_effort, &new_entry.requested_effort);
+        put_opt(&mut entry.effort, &new_entry.effort);
+        put_opt(&mut entry.route_provider_id, &new_entry.route_provider_id);
+        put_opt(&mut entry.model_name, &new_entry.model_name);
+        put_opt(&mut entry.account_record_id, &new_entry.account_record_id);
+        put_opt(&mut entry.spawned_by_session, &new_entry.spawned_by_session);
+        put_opt(&mut entry.spawned_by_harness, &new_entry.spawned_by_harness);
+        put_opt(&mut entry.spawned_by_cwd, &new_entry.spawned_by_cwd);
+        true
+    } else if reg.find(name).is_some() {
+        false
+    } else {
+        let mut row = new_entry.clone();
+        row.status = AgentStatus::Exited;
+        row.watch = watch_row;
+        row.result = Some(HeadlessResult::Finished);
+        reg.entries.push(row);
+        true
+    }
+}
+
+/// The once lane's teardown. The row this turn made is the one holding
+/// the turn's sid, whatever name it carries; a row under the spawn name
+/// holding no sid at all is the un-joined stamp row, so the name alone
+/// retires it. A stranger's live row under the name keeps its own sid and
+/// survives. Returns the removed row's session id for the teardown
+/// receipt, so the receipt reads the sid from the same row the teardown
+/// removed and never from the name.
+pub(crate) fn teardown_turn_row(reg: &mut Registry, name: &str, turn_sid: &str) -> Option<String> {
+    let mut receipt_sid = None;
+    reg.entries.retain(|e| {
+        let ours = e.holds_session_id(turn_sid) || (e.name == name && !e.holds_any_session_id());
+        if ours {
+            if receipt_sid.is_none() {
+                receipt_sid = e
+                    .codex_session_id
+                    .clone()
+                    .or_else(|| e.gemini_session_id.clone())
+                    .or_else(|| e.harness_session_id.clone());
+            }
+            return false;
+        }
+        true
+    });
+    receipt_sid
 }
 
 /// Per-agent runtime state (`<short_id>/state.json`, schema v1). `state.status`
@@ -2815,6 +2985,43 @@ where
     update_registry_retiring(path, &BTreeSet::new(), f)
 }
 
+/// A codex worker at work with a stop on its row was opened by an older fno,
+/// which left the record there. It must not read as stopped once it is quiet.
+/// An older sweep also wrote live over a stop for an open PR. The row looks the
+/// same then, so that stop is lost, once, at the update.
+///
+/// A row of any harness that left Exited outlived its stop: the record says
+/// fno stopped it, and it now runs. Every stop-command lands Exited, so one on
+/// a running row is a leftover. A terminal-sweep stop on a row that stayed live
+/// is a dying row and stays.
+fn drop_outlived_stops(before: &[RegistryEntry], after: &mut [RegistryEntry]) {
+    let at_work: std::collections::HashMap<&str, Option<&StopRecord>> = before
+        .iter()
+        .filter(|b| crate::daemon::is_codex_thread_entry(b))
+        .filter(|b| is_non_terminal(b.status) && b.status != AgentStatus::Orphaned)
+        .map(|b| (b.name.as_str(), b.stop.as_ref()))
+        .collect();
+    let was_running: std::collections::HashSet<&str> = before
+        .iter()
+        .filter(|b| b.status.is_drive_eligible())
+        .map(|b| b.name.as_str())
+        .collect();
+    for entry in after {
+        if entry.is_stopped_on_purpose()
+            && at_work.get(entry.name.as_str()) == Some(&entry.stop.as_ref())
+        {
+            entry.stop = None;
+        }
+        let revived = entry.status.is_drive_eligible()
+            && entry.stop.as_ref().is_some_and(|stop| {
+                stop.by == "stop-command" || !was_running.contains(entry.name.as_str())
+            });
+        if revived {
+            entry.stop = None;
+        }
+    }
+}
+
 /// [`update_registry`] for a writer that removes rows on purpose: the names
 /// in `retiring` are not live-row loss to the write guard. The reaper passes
 /// the rows whose receipts it has already persisted.
@@ -2866,6 +3073,7 @@ where
         .filter(|b| b.status == AgentStatus::Exited)
         .map(|b| b.name.as_str())
         .collect();
+    drop_outlived_stops(&before_entries, &mut registry.entries);
     let mut stamp = None;
     for entry in &mut registry.entries {
         let before_exited = was_exited.contains(entry.name.as_str());

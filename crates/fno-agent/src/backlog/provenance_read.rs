@@ -9,7 +9,6 @@ use crate::harness::{AsHarness, Harness};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::birth::resolve_transcript_detail;
 use super::done_rich::read_external;
@@ -360,9 +359,8 @@ fn worktree_roots(root: &Path) -> Vec<PathBuf> {
 fn commits_ahead(root: &Path, branch: Option<&str>) -> Option<i64> {
     let branch = branch?;
     for base in ["origin/main", "origin/master"] {
-        let Ok(out) = Command::new("git")
+        let Ok(out) = fno_proto::git::git_in(root)
             .args(["rev-list", "--count", &format!("{base}..{branch}")])
-            .current_dir(root)
             .output_bounded(LOCAL_SECS)
         else {
             continue;

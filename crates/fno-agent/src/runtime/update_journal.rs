@@ -83,6 +83,11 @@ fn mail_roles(fno_bin: &str, body: &str, urgent: bool) -> bool {
     if urgent {
         argv.push("--urgent");
     }
+    // The daemon's update runs in no session, so the notice names its arm.
+    let system = crate::system_sender::system_name("update");
+    if crate::identity::ambient_agent_handle().is_none() {
+        argv.extend(["--from-name", system.as_str()]);
+    }
     argv.push(body);
     let child = Command::new(fno_bin)
         .args(argv)
@@ -303,6 +308,11 @@ mod tests {
         );
         assert!(sent.contains("admin team --scope leads"), "{sent}");
         assert!(sent.contains("--urgent"), "{sent}");
+        assert_eq!(
+            sent.contains("--from-name fno/update"),
+            crate::identity::ambient_agent_handle().is_none(),
+            "a run with no session names the system: {sent}"
+        );
         assert!(sent.contains("SKEW at aaaaaaaa: python held"), "{sent}");
         assert!(sent.contains("waiting-ci"), "{sent}");
 

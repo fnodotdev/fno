@@ -403,6 +403,83 @@ fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
 }
 
 #[test]
+fn a_relayed_spawns_receipt_settles_its_watch_with_no_stuck_notice() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    let launch = Launch {
+        harness: "claude".into(),
+        resume: None,
+        // The PreToolUse hook never strips the @host half off --name.
+        name: Some("w@studio64".into()),
+        node: None,
+        slot: None,
+        provider: None,
+        model: None,
+        cwd: cwd.clone(),
+    };
+    crate::launch_record::write_record(home.root(), launch, "lead-1", Some("claude"), &cwd, t0)
+        .unwrap();
+    // The relay returned its receipt: the worker, if any, now runs
+    // entirely on studio64, which this machine's registry and roster can
+    // never see.
+    settle_relayed(&home, Some("lead-1"), "w@studio64", "studio64");
+
+    let mut sent = 0;
+    let mut deliver = |_: &[String], _: &str| {
+        sent += 1;
+        (0, "accepted-new-turn".to_string(), String::new())
+    };
+    run_pass_with(&home, t0 + DEADLINE_MS + 60_000, &mut deliver, &no_roster).unwrap();
+    assert_eq!(sent, 0, "a settled relay raises no stuck notice");
+    let watches: Vec<Watch> = std::fs::read_dir(watch_dir(&home))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| read(&e.path()).ok().flatten())
+        .collect();
+    let [watch] = watches.as_slice() else {
+        panic!("one watch expected, got {}", watches.len());
+    };
+    assert!(watch.closed);
+    assert_eq!(
+        watch.answered.as_deref(),
+        Some("relayed to studio64; its first turn is studio64's own to judge")
+    );
+}
+
+#[test]
+fn a_relay_with_no_receipt_still_raises_the_stuck_notice() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    let launch = Launch {
+        harness: "claude".into(),
+        resume: None,
+        name: Some("w@studio64".into()),
+        node: None,
+        slot: None,
+        provider: None,
+        model: None,
+        cwd: cwd.clone(),
+    };
+    crate::launch_record::write_record(home.root(), launch, "lead-1", Some("claude"), &cwd, t0)
+        .unwrap();
+    // No settle_relayed call: the ssh hop never returned a receipt (ssh
+    // refused, timed out), so the pending record stays exactly as the hook
+    // wrote it, and the ordinary deadline judging still runs on it.
+
+    let mut sent = 0;
+    let mut deliver = |_: &[String], _: &str| {
+        sent += 1;
+        (0, "accepted-new-turn".to_string(), String::new())
+    };
+    run_pass_with(&home, t0 + DEADLINE_MS + 60_000, &mut deliver, &no_roster).unwrap();
+    assert_eq!(sent, 1, "an unsettled relay still raises the stuck notice");
+}
+
+#[test]
 fn a_pre_adopt_exit_names_the_roster_reading_and_the_logs_command() {
     let gone = pre_adopt_exit(&no_roster(), "2ee23622");
     assert!(gone.contains("holds no row"), "{gone}");

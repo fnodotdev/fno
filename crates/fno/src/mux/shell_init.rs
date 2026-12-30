@@ -19,23 +19,54 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   autoload -Uz add-zsh-hook
   _fno_osc133_precmd() { local e=$?; printf '\033]133;D;%s\a\033]133;A\a' "$e" }
   _fno_osc133_preexec() { printf '\033]133;C\a' }
+  # A claude or codex typed with no headless subcommand waits for a job; say so.
+  # Piped input is a job already.
+  _fno_agent_wait() {
+    [ -p /dev/stdin ] && return 1
+    case "$1 " in
+      'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) return 1 ;;
+      'codex exec '*|'codex e '*|'codex review '*|'codex update '*|'codex mcp '*|'codex plugin '*) return 1 ;;
+      'claude update '*|'claude install '*|'claude doctor '*|'claude mcp '*|'claude plugin '*) return 1 ;;
+      'claude '*|'codex '*) printf '\033]133;P;fno-agent\a' ;;
+      *) return 1 ;;
+    esac
+  }
+  # Tag at launch, wherever the agent sits on the line, and untag at exit so the
+  # next command on the line reads busy. $1 is the line as typed.
+  _fno_agent_run() {
+    local typed="$1" s=0 waited=""
+    shift
+    _fno_agent_wait "$typed" && waited=1
+    "$@" || s=$?
+    [ -n "$waited" ] && printf '\033]133;P;fno-agent-done\a'
+    return "$s"
+  }
   add-zsh-hook precmd _fno_osc133_precmd
   add-zsh-hook preexec _fno_osc133_preexec
   PROMPT="${PROMPT}%{"$'\033]133;B\a'"%}"
   # A claude typed by hand inherits the pane's pinned theme; the mux already
   # passes --settings for spawns, and a --settings the user passed wins.
-  claude() {
+  # `function name` so a user's alias of the same name is not expanded here.
+  function claude {
     case "$*" in
-      *--settings*) command claude "$@" ;;
+      *--settings*) _fno_agent_run "claude $*" command claude "$@" ;;
       *)
         if [ -n "${FNO_CLAUDE_THEME:-}" ]; then
-          command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
+          _fno_agent_run "claude $*" command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
         else
-          command claude "$@"
+          _fno_agent_run "claude $*" command claude "$@"
         fi
         ;;
     esac
   }
+  # A user's own codex function keeps running, under a new name.
+  _fno_codex=(command codex)
+  if (( $+functions[codex] )); then
+    autoload +X codex 2>/dev/null || true
+    functions[_fno_user_codex]=$functions[codex]
+    _fno_codex=(_fno_user_codex)
+  fi
+  function codex { _fno_agent_run "codex $*" "${_fno_codex[@]}" "$@" }
 fi
 "#;
 
@@ -64,6 +95,28 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
     _fno_osc133_armed=""
     printf '\033]133;C\a'
   }
+  # A claude or codex typed with no headless subcommand waits for a job; say so.
+  # Piped input is a job already.
+  _fno_agent_wait() {
+    [ -p /dev/stdin ] && return 1
+    case "$1 " in
+      'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) return 1 ;;
+      'codex exec '*|'codex e '*|'codex review '*|'codex update '*|'codex mcp '*|'codex plugin '*) return 1 ;;
+      'claude update '*|'claude install '*|'claude doctor '*|'claude mcp '*|'claude plugin '*) return 1 ;;
+      'claude '*|'codex '*) printf '\033]133;P;fno-agent\a' ;;
+      *) return 1 ;;
+    esac
+  }
+  # Tag at launch, wherever the agent sits on the line, and untag at exit so the
+  # next command on the line reads busy. $1 is the line as typed.
+  _fno_agent_run() {
+    local typed="$1" s=0 waited=""
+    shift
+    _fno_agent_wait "$typed" && waited=1
+    "$@" || s=$?
+    [ -n "$waited" ] && printf '\033]133;P;fno-agent-done\a'
+    return "$s"
+  }
   case "$PROMPT_COMMAND" in
     *_fno_osc133_prompt*) ;;
     *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}_fno_osc133_prompt" ;;
@@ -72,18 +125,26 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   trap '_fno_osc133_preexec' DEBUG
   # A claude typed by hand inherits the pane's pinned theme; the mux already
   # passes --settings for spawns, and a --settings the user passed wins.
-  claude() {
+  # `function name` so a user's alias of the same name is not expanded here.
+  function claude {
     case "$*" in
-      *--settings*) command claude "$@" ;;
+      *--settings*) _fno_agent_run "claude $*" command claude "$@" ;;
       *)
         if [ -n "${FNO_CLAUDE_THEME:-}" ]; then
-          command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
+          _fno_agent_run "claude $*" command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
         else
-          command claude "$@"
+          _fno_agent_run "claude $*" command claude "$@"
         fi
         ;;
     esac
   }
+  # A user's own codex function keeps running, under a new name.
+  _fno_codex=(command codex)
+  if declare -F codex >/dev/null; then
+    eval "_fno_user_$(declare -f codex)"
+    _fno_codex=(_fno_user_codex)
+  fi
+  function codex { _fno_agent_run "codex $*" "${_fno_codex[@]}" "$@"; }
 fi
 "#;
 
@@ -145,14 +206,7 @@ mod tests {
     fn the_shell_init_hook_themes_a_hand_typed_claude() {
         let scratch = std::env::temp_dir().join(format!("fno-test-hook-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).expect("scratch bin dir");
-        let fake = scratch.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s ' \"$@\"\n").expect("fake claude");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod fake claude");
-        }
+        crate::write_exec_stub(&scratch, "claude", "#!/bin/sh\nprintf '%s ' \"$@\"\n");
 
         let run = |snippet: &str, theme: &str, args: &str, shell: &str| {
             let mut script = String::from("set -e\n");
@@ -160,10 +214,11 @@ mod tests {
             script.push_str(&format!("export FNO_CLAUDE_THEME={theme}\n"));
             script.push_str(snippet);
             script.push('\n');
-            script.push_str(&format!("claude {args}\n"));
+            script.push_str(&format!("{args}\n"));
             let out = std::process::Command::new(shell)
                 .arg("-c")
                 .arg(&script)
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .expect("shell runs")
@@ -176,7 +231,7 @@ mod tests {
         };
 
         let pinned = "custom:fno:footnote-paper";
-        let (ok, stdout) = run(BASH_SHELL_INIT, pinned, "--version", "bash");
+        let (ok, stdout) = run(BASH_SHELL_INIT, pinned, "claude --version", "bash");
         assert!(ok, "bash pinned: script failed");
         assert!(
             stdout.contains(r#"--settings {"theme":"custom:fno:footnote-paper"}"#),
@@ -191,7 +246,7 @@ mod tests {
         let (ok, stdout) = run(
             BASH_SHELL_INIT,
             pinned,
-            "--settings '{\"theme\":\"x\"}' --version",
+            "claude --settings '{\"theme\":\"x\"}' --version",
             "bash",
         );
         assert!(ok, "bash user-settings: script failed");
@@ -205,20 +260,55 @@ mod tests {
         );
 
         // Nothing pinned: passthrough, no injection.
-        let (ok, stdout) = run(BASH_SHELL_INIT, "", "--version", "bash");
+        let (ok, stdout) = run(BASH_SHELL_INIT, "", "claude --version", "bash");
         assert!(ok, "bash unpinned: script failed");
         assert!(
             !stdout.contains("--settings"),
             "bash unpinned: passthrough must not inject: {stdout:?}"
         );
 
-        if std::process::Command::new("zsh")
+        let has_zsh = std::process::Command::new("zsh")
             .arg("-c")
             .arg("exit 0")
             .spawn()
-            .is_ok()
-        {
-            let (ok, stdout) = run(ZSH_SHELL_INIT, pinned, "--version", "zsh");
+            .is_ok();
+
+        // A launch that waits for a job is tagged wherever it sits on the
+        // line, and untagged at exit.
+        crate::write_exec_stub(&scratch, "codex", "#!/bin/sh\nprintf 'ran '\n");
+        let mut shells = vec![(BASH_SHELL_INIT, "bash")];
+        if has_zsh {
+            shells.push((ZSH_SHELL_INIT, "zsh"));
+        }
+        for (snippet, shell) in shells {
+            for (line, tagged) in [
+                ("claude", true),
+                ("codex -m some-model", true),
+                ("cd / && codex", true),
+                ("cd /; true; claude", true),
+                ("codex; true", true),
+                ("echo hi | codex", false),
+                ("claude -p hi", false),
+                ("codex exec hi", false),
+                ("claude update", false),
+            ] {
+                let (ok, stdout) = run(snippet, "", line, shell);
+                assert!(ok, "{shell} {line}: script failed");
+                let start = stdout.contains("133;P;fno-agent\u{7}");
+                let end = stdout.contains("133;P;fno-agent-done\u{7}");
+                assert_eq!((start, end), (tagged, tagged), "{shell} {line}: {stdout:?}");
+            }
+            let own = format!("codex() {{ command codex; printf 'own '; }}\n{snippet}");
+            let (ok, stdout) = run(&own, "", "codex", shell);
+            assert!(ok, "{shell} own function: script failed");
+            assert!(
+                stdout.contains("fno-agent-done") && stdout.contains("own "),
+                "{shell} own function is tagged and still runs: {stdout:?}"
+            );
+        }
+
+        if has_zsh {
+            let (ok, stdout) = run(ZSH_SHELL_INIT, pinned, "claude --version", "zsh");
             assert!(ok, "zsh pinned: script failed");
             assert!(
                 stdout.contains(r#"--settings {"theme":"custom:fno:footnote-paper"}"#),

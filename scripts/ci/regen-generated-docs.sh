@@ -30,7 +30,7 @@ HELP_ROUTING_BLESS=1 cargo test --quiet --manifest-path crates/fno-agent/Cargo.t
     --lib checked_in_routing_page_matches_the_renderer
 
 "$agent" harness-matrix --write --root "$PWD"
-"$agent" loops table --markdown > docs/loops.md
+FNO_FRONT_DOOR=1 "$agent" loops table --markdown > docs/loops.md
 
 # An empty home keeps the schema render independent of the runner's own config.
 FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" doctor schema --markdown --write

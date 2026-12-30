@@ -77,7 +77,7 @@ pub(crate) fn run_climb(args: &ClimbArgs) -> i32 {
 }
 
 fn git_toplevel() -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -92,48 +92,8 @@ fn git_toplevel() -> Option<String> {
     }
 }
 
-/// Which config scope declares a stage's `lanes`. The merged read lets a
-/// project declaration outrank global (config_candidates order), and
-/// `fno config set` defaults to global, so an accept line that copies
-/// project-scoped lanes into global would change nothing and duplicate the
-/// list. Both scopes declaring is ambiguous and prints no accept line.
-enum LanesScope {
-    None,
-    Global,
-    Project,
-    Ambiguous,
-}
-
-fn lanes_scope(cwd: &std::path::Path, stage: &str) -> LanesScope {
-    let global_declares =
-        crate::agents_config::config_lookup_global(&["agents", "profiles", stage, "lanes"])
-            .is_some();
-    let global_path = crate::agents_config::global_config_path();
-    let project_declares = crate::agents_config::config_candidates(cwd)
-        .iter()
-        .filter(|p| Some(p.as_path()) != global_path.as_deref())
-        .any(|p| {
-            std::fs::read_to_string(p)
-                .ok()
-                .and_then(|c| crate::agents_config::parse_config(&c))
-                .is_some_and(|t| {
-                    t.get("agents")
-                        .and_then(|a| a.get("profiles"))
-                        .and_then(|p| p.get(stage))
-                        .and_then(|s| s.get("lanes"))
-                        .is_some()
-                })
-        });
-    match (project_declares, global_declares) {
-        (false, false) => LanesScope::None,
-        (false, true) => LanesScope::Global,
-        (true, false) => LanesScope::Project,
-        (true, true) => LanesScope::Ambiguous,
-    }
-}
-
 /// The declared lanes of one stage profile, verbatim (a string stays a
-/// string; a table converts), across global and project config. No lanes is
+/// string; a table converts), from the machine config. No lanes is
 /// an empty list: the accept line then sets the list fresh, which the route
 /// walk reads as "this profile's lanes".
 fn current_lanes(stage: &str) -> Vec<Value> {
@@ -156,17 +116,9 @@ fn current_lanes(stage: &str) -> Vec<Value> {
 /// `on_exhausted = degrade`: an exhausted lane defaults to refusing spawns,
 /// which would turn the promoted lane into a wall the next time the account
 /// runs dry. Both writes ride `fno config set`, schema-validated and
-/// atomic, into the scope that declares the lanes today (`--local` for a
-/// project declaration, global otherwise). The user runs the line; the fold
-/// never edits config itself. `None` is the ambiguous case (both scopes
-/// declare): no line prints rather than a line that cannot win.
-pub(crate) fn accept_line(stage: &str, trial_lane: &str) -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let local_flag = match lanes_scope(&cwd, stage) {
-        LanesScope::Ambiguous => return None,
-        LanesScope::Project => " --local",
-        LanesScope::None | LanesScope::Global => "",
-    };
+/// atomic, into the machine config, the one scope that declares lanes. The
+/// user runs the line; the fold never edits config itself.
+pub(crate) fn accept_line(stage: &str, trial_lane: &str) -> String {
     let mut lanes = vec![json!(trial_lane)];
     lanes.extend(
         current_lanes(stage)
@@ -177,10 +129,10 @@ pub(crate) fn accept_line(stage: &str, trial_lane: &str) -> Option<String> {
     // The array travels single-quoted; JSON's only single-quote is inside a
     // lane name, so the standard escape keeps the line paste-safe.
     let quoted = arr.replace('\'', "'\\''");
-    Some(format!(
-        "fno config set{local_flag} agents.profiles.{stage}.lanes '{quoted}' && \
-         fno config set{local_flag} agents.profiles.{stage}.on_exhausted degrade"
-    ))
+    format!(
+        "fno config set agents.profiles.{stage}.lanes '{quoted}' && \
+         fno config set agents.profiles.{stage}.on_exhausted degrade"
+    )
 }
 
 fn cell_rate(cell: &Value) -> f64 {
@@ -506,9 +458,7 @@ fn climb_payload(args: &ClimbArgs) -> Result<Value, String> {
     });
     if verdict == "propose" {
         if let (Some(stage), Some(lane)) = (args.stage, args.trial_lane) {
-            if let Some(line) = accept_line(stage, lane) {
-                payload["accept"] = json!(line);
-            }
+            payload["accept"] = json!(accept_line(stage, lane));
         }
     }
     Ok(payload)

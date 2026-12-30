@@ -1,1 +1,1 @@
-WorktreePolicyError: worktree policy 'bogus' is invalid; valid: never | harness-native | external
+WorktreePolicyError: worktree policy 'bogus' is invalid; valid: never | harness-native | external; correct it with: fno config unset worktree.policy

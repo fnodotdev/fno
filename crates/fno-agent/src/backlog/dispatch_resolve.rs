@@ -13,12 +13,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::agents_config::authority;
 use crate::backlog::fields::canonical_command_key;
 use crate::claude_ask::py_repr;
 use crate::harness::{AsHarness, Harness};
 use crate::harness_capabilities::{HarnessCapabilities, HarnessContract};
 use crate::merge_posture as posture;
 use crate::provider::parse_command_token;
+use crate::trusted_config::TrustedKey;
 
 /// The shipped dispatch-command allowlist (config.dispatch.allowed_commands
 /// overrides).
@@ -1023,22 +1025,8 @@ pub fn dispatch_cfg_for(node_cwd: Option<&str>, command_name: &str) -> DispatchC
         (None, Some(l)) => (l.clone(), None),
         (None, None) => (String::new(), None),
     };
-    let allowed_commands = lookup(&["dispatch", "allowed_commands"])
-        .and_then(|v| v.as_array().cloned())
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|r| r.as_str().map(str::to_string))
-                .collect::<Vec<String>>()
-        });
-    let command_registry = lookup(&["dispatch", "command_registry"])
-        .and_then(|v| v.as_table().cloned())
-        .map(|table| {
-            table
-                .into_iter()
-                .map(|(key, row)| (key, command_descriptor(&row)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let allowed_commands = Some(allowed_commands(&cwd));
+    let command_registry = command_registry(&cwd);
     let auto_merge = text_key(&["auto_merge", "grant"]).as_deref() == Some("dispatch");
     DispatchCfg {
         harness,
@@ -1049,11 +1037,46 @@ pub fn dispatch_cfg_for(node_cwd: Option<&str>, command_name: &str) -> DispatchC
         substrate: text_key(&["dispatch", "as"])
             .or_else(|| text_key(&["dispatch", "substrate"]))
             .unwrap_or_default(),
-        command: text_key(&["dispatch", "command"]).unwrap_or_default(),
+        command: authority(&cwd, TrustedKey::DispatchCommand, None)
+            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+            .unwrap_or_default(),
         allowed_commands,
         command_registry,
         auto_merge,
     }
+}
+
+/// The dispatch-command allowlist for `cwd`: the machine config's, or the
+/// shipped trio when it sets none, which a project file may only shorten.
+/// The node update door and dispatch both read this one answer.
+pub fn allowed_commands(cwd: &Path) -> Vec<String> {
+    let trio = toml::Value::Array(
+        DEFAULT_ALLOWED_COMMANDS
+            .iter()
+            .map(|c| toml::Value::String(c.to_string()))
+            .collect(),
+    );
+    authority(cwd, TrustedKey::DispatchAllowedCommands, Some(&trio))
+        .and_then(|v| v.as_array().cloned())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `dispatch.command_registry` for `cwd`, from the machine config alone: a
+/// registry row bypasses the allowlist.
+pub fn command_registry(cwd: &Path) -> BTreeMap<String, CommandDescriptor> {
+    crate::agents_config::authority_table(cwd, TrustedKey::DispatchCommandRegistry)
+        .map(|table| {
+            table
+                .into_iter()
+                .map(|(key, row)| (key, command_descriptor(&row)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One registry descriptor row, tolerating a missing field (the Python
@@ -1153,16 +1176,7 @@ pub fn grid_lane_for(
         "explicit_vendor_value": serde_json::Value::Null,
         "capacity_refresh": true,
     });
-    let Ok(exe) = std::env::current_exe() else {
-        return LanePick {
-            harness: None,
-            model: None,
-            route: None,
-            account: None,
-            lane: None,
-            decline: Some("grid=unreadable (no binary)".to_string()),
-        };
-    };
+    let exe = crate::agent_binary::resolve();
     let argv = vec![
         "route-slot".to_string(),
         serde_json::to_string(&payload).unwrap_or_default(),

@@ -12,17 +12,9 @@ The `footnote` plugin is installed. Two surfaces compose: workflow skills and at
 
 **Missing `fno`?** Nothing installs `fno` unasked: the hooks only print the install plan. If absent, tell the user the installer fetches the release tarball, checks its sha256, and links binaries into `~/.local/bin`, then ask. On a yes run `bash "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/postinstall.sh"`: `installer exit 0` means done, any other exit means failed. Bare `fno` works once `~/.local/bin` is on PATH. Only a no blocks: say what is blocked and stop cleanly. Then run the user's command right here.
 
-**File the node, never ask first:** no live `fno backlog find` hit means `fno backlog idea` now.
-
 **Full guide:** the version-matched guide prints on demand: `fno whoami guide` whole, `fno whoami guide <topic>` for one.
 
-## Relay compression contract
-
-Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer. Keep technical terms, commands, errors, numbers, negation exact. Send outcome, reason, next action. A stop, resume or scope change starts the body with `control:`.
-
-## Verified facts only
-
-State facts you verified this turn, each with its footnote: a file:line, command output, or source link. Before "cannot", try the other routes, then name each one tried in the claim. Worked examples: skills/verify-footnotes/SKILL.md.
+**Work items:** save one only on the user's ask, or on a "## Tracked work" section from fno in this session. Otherwise save nothing. You can offer it once in your reply.
 
 ## Known Limitations and Deferred Work
 

@@ -304,8 +304,8 @@ pub(crate) fn branch_commit_count(cwd: &str) -> Option<i64> {
     if cwd.is_empty() {
         return None;
     }
-    let out = std::process::Command::new("git")
-        .args(["-C", cwd, "rev-list", "--count", "origin/main..HEAD"])
+    let out = fno_proto::git::git_at(cwd)
+        .args(["rev-list", "--count", "origin/main..HEAD"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

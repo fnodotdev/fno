@@ -117,13 +117,15 @@ fn an_arm_s_send_door_lands_its_escalation_names_daemon_and_a_session_s_body_sti
         !daemon_arm_escalation_uncapped("philip", Some("scheduler")),
         "a session sender gains nothing from the daemon origin"
     );
-    let Err((arm_refusal, 1)) =
+    let Err((arm_refusal, crate::mail_receipt::PERMANENT_REFUSAL_EXIT)) =
         reserve_send_budget("fno/quiet-recovery", "philip", &body, "msg-arm")
     else {
         panic!("the reserve door itself never exempts an arm-shaped sender");
     };
     assert!(arm_refusal.contains("over cap 60"), "{arm_refusal}");
-    let Err((refusal, 1)) = reserve_send_budget("a", "philip", &body, "msg-session") else {
+    let Err((refusal, crate::mail_receipt::PERMANENT_REFUSAL_EXIT)) =
+        reserve_send_budget("a", "philip", &body, "msg-session")
+    else {
         panic!("a session's 83-word control body must still overrun the window");
     };
     assert!(refusal.contains("running 0 + 83 over cap 60"), "{refusal}");

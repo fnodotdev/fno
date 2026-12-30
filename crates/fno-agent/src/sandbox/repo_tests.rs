@@ -1,4 +1,5 @@
 use super::*;
+use std::process::Command;
 
 /// A worker's commits fetch into `refs/sandbox/<id>/head` only: no host
 /// branch moves, and a planted hook in the bundle's repo never runs.

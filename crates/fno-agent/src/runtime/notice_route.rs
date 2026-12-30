@@ -10,6 +10,7 @@
 //! the row's receipt window.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::lead_mail::Urgency;
 use serde_json::Value;
 use sha2::Digest;
 use std::collections::BTreeMap;
@@ -227,6 +228,18 @@ pub(crate) struct Warning {
     pub(crate) kind: &'static str,
     pub(crate) node: Option<String>,
     pub(crate) cause: String,
+}
+
+impl Warning {
+    /// Only a warning whose sole move is to wait, or that reports work
+    /// already done, is `Inform`; any kind not named here is `Act`.
+    fn urgency(&self) -> Urgency {
+        match self.kind {
+            "promise_unknown" | "orphan_bound" => Urgency::Inform,
+            "promise_unmet" if self.cause.contains("still unmerged:") => Urgency::Inform,
+            _ => Urgency::Act,
+        }
+    }
 }
 
 /// Read `.fno/.reconcile-result.json` into warnings. The same buckets the
@@ -462,11 +475,11 @@ fn warning_fingerprint(warning: &Warning) -> String {
     fingerprint_of(std::slice::from_ref(warning))
 }
 
-/// One mail per owner through the system-sender lane with the resume
-/// fallback. Lines carry only the unsent warnings; each of their keys is
-/// recorded on a delivered mail. A durable queue counts as delivered: the
-/// bytes land at the worker's next turn, so recording them here is what
-/// holds an unchanged set to one notice while the lead stays busy.
+/// Up to two mails per owner: the warnings that need action go live, and the
+/// rest are stored for the next prompt. Lines carry only the unsent warnings;
+/// each of their keys is recorded on a delivered mail. A durable queue counts
+/// as delivered: the bytes land at the worker's next turn, so recording them
+/// here is what holds an unchanged set to one notice while the lead stays busy.
 fn mail_owner(
     sid: &str,
     group: &OwnerGroup,
@@ -474,29 +487,36 @@ fn mail_owner(
     now: i64,
     runner: crate::burn_watch::Runner,
 ) -> bool {
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(format!(
-        "Automatic notice routing from the fno daemon: {} reconcile warning(s) for your territory.",
-        unsent.len()
-    ));
-    for w in unsent {
-        lines.push(format!("- [{}] {}", w.kind, w.cause));
+    let mut all_reached = true;
+    for urgency in [Urgency::Act, Urgency::Inform] {
+        let part: Vec<&Warning> = unsent.iter().filter(|w| w.urgency() == urgency).collect();
+        if part.is_empty() {
+            continue;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        lines.push(format!(
+            "Automatic notice routing from the fno daemon: {} reconcile warning(s) for your territory.",
+            part.len()
+        ));
+        for w in &part {
+            lines.push(format!("- [{}] {}", w.kind, w.cause));
+        }
+        let (sent, lane) = crate::lead_mail::notify_session(
+            urgency,
+            sid,
+            crate::system_sender::system_name("notice-router").as_str(),
+            &lines.join("\n"),
+            &mut *runner,
+        );
+        if crate::burn_watch::wake_reached(sent, lane) {
+            let scope = group.owner.scope.as_deref().unwrap_or("");
+            let keys: Vec<String> = part.iter().map(|w| warning_fingerprint(w)).collect();
+            record_sent_many(&keys, scope, now);
+        } else {
+            all_reached = false;
+        }
     }
-    let text = lines.join("\n");
-    let (sent, lane) = crate::burn_watch::wake_with_text(
-        sid,
-        false,
-        &text,
-        crate::system_sender::system_name("notice-router").as_str(),
-        runner,
-    );
-    let reached = crate::burn_watch::wake_reached(sent, lane);
-    if reached {
-        let scope = group.owner.scope.as_deref().unwrap_or("");
-        let keys: Vec<String> = unsent.iter().map(warning_fingerprint).collect();
-        record_sent_many(&keys, scope, now);
-    }
-    reached
+    all_reached
 }
 
 /// The user-rung leg: no live lead owns the group, so the warnings reach
@@ -844,6 +864,11 @@ pub(crate) struct KeyState {
     pub(crate) completed_at: Option<i64>,
     pub(crate) last_encounter_ts: i64,
     pub(crate) last_question_ts: i64,
+    /// Set when refresh reached the node through `superseded_by`: the key
+    /// inherited its node, so it acts only at the floor. The default keeps
+    /// a stored ledger written before the field loadable.
+    #[serde(default)]
+    pub(crate) retargeted: bool,
 }
 
 impl FoldState {
@@ -853,6 +878,7 @@ impl FoldState {
         entry.node = Some(node.to_string());
         entry.created_at = Some(now);
         entry.completed_at = None;
+        entry.retargeted = false;
     }
 }
 
@@ -938,6 +964,16 @@ pub(crate) fn steady_noise(etype: &str) -> bool {
     etype == "transition_rejected" || etype == "graph_status_drift"
 }
 
+/// The doubling question fires only at or above this many rows in the
+/// trailing 24h. Measured over 40 days of stored history across the
+/// space stores: noise tails double at 3 to 15 rows and the observed
+/// false questions rode counts of 5 to 8, while every real ramp doubled
+/// at 23 rows or more. The doubling question needs the floor for every
+/// key; a key that reached its node through supersession needs it
+/// before it acts at all, so a finished successor stays closed under a
+/// small tail.
+pub(crate) const QUESTION_MIN_ROWS: u64 = 20;
+
 /// The pure fold core over the trailing 7 days of rows. One decision per
 /// key with enough rows to act on; the shell layer executes the actions
 /// (create, encounter, reopen, mail, question) and the tests read them.
@@ -977,6 +1013,17 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
         let first_ts = c24.iter().map(|r| r.ts).min().unwrap_or(now);
         let last_ts = c24.iter().map(|r| r.ts).max().unwrap_or(now);
         let entry = state.keys.get(key).cloned();
+        // A key that reached its node through supersession acts only at
+        // the floor: a finished successor stays closed under a small
+        // tail, and a small tail raises no alert of any kind. A tail that
+        // outlives the successor's first week is a regression: the floor
+        // lifts, and the Reopen that follows tells it once.
+        if entry.as_ref().is_some_and(|ks| ks.retargeted) && n24 < QUESTION_MIN_ROWS {
+            let aged_done = entry.as_ref().and_then(|ks| ks.completed_at);
+            if !aged_done.is_some_and(|done_at| now - done_at >= 7 * NOTICE_OPEN_SECS) {
+                continue;
+            }
+        }
         // The row's own node hint: a failure naming its node routes to
         // that node's owner even before the fold's own node exists.
         let hint = c24.iter().find_map(|r| r.node.clone());
@@ -1024,17 +1071,19 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
                 }
             },
         }
-        // The question leg: the 24h count doubling over the prior 24h (or
-        // a 3-day-old node still growing), once per day per key. The node
-        // named is the filed one; an unfilled key questions nothing.
+        // The question leg: the 24h count doubling over the prior 24h at
+        // QUESTION_MIN_ROWS or more (or a 3-day-old node still growing),
+        // once per day per key. The node named is the filed one; an
+        // unfilled key questions nothing, and a done node escalates
+        // through Reopen instead of aging unclaimed.
         let prior_n = prior.len() as u64;
-        let doubling = prior_n > 0 && n24 >= 2 * prior_n;
+        let doubling = prior_n > 0 && n24 >= 2 * prior_n && n24 >= QUESTION_MIN_ROWS;
         let aged_unclaimed = match &state.keys.get(key) {
             Some(ks) => {
                 let age_ok = ks
                     .created_at
                     .is_some_and(|c| now - c >= 3 * NOTICE_OPEN_SECS);
-                age_ok && n24 > prior_n
+                age_ok && ks.completed_at.is_none() && n24 > prior_n
             }
             None => false,
         };
@@ -1486,7 +1535,7 @@ fn execute_fold(
                 // The failing node's own owner reads it first, when the row
                 // named one.
                 let addressee = hint.as_deref().unwrap_or(&node);
-                if mail_node_owner(w, Some(addressee), &format!("Repeated failure filed as {node}: {count} rows of {key} in 24h. The node carries tag {tag}."), now) {
+                if mail_node_owner(Urgency::Inform, w, Some(addressee), &format!("Repeated failure filed as {node}: {count} rows of {key} in 24h. The node carries tag {tag}."), now) {
                     acted += 1;
                 } else {
                     detail.push(format!("fold: undelivered mail for {tag}"));
@@ -1501,7 +1550,7 @@ fn execute_fold(
                 // component through the locked write instead.
                 if record_system_encounter(&node, &evidence) {
                     state.keys.get_mut(&key).map(|e| e.last_encounter_ts = now);
-                    if mail_node_owner(w, Some(&node), &format!("The repeated failure keeps recurring: {count} rows in 24h (node {node})."), now) {
+                    if mail_node_owner(Urgency::Act, w, Some(&node), &format!("The repeated failure keeps recurring: {count} rows in 24h (node {node})."), now) {
                         acted += 1;
                     }
                 } else {
@@ -1519,7 +1568,7 @@ fn execute_fold(
                     if let Some(e) = entry {
                         e.completed_at = None;
                     }
-                    if mail_node_owner(w, Some(&node), &format!("A done node recurred: {count} rows of its failure key in 24h; reopened to triage ({node})."), now) {
+                    if mail_node_owner(Urgency::Act, w, Some(&node), &format!("A done node recurred: {count} rows of its failure key in 24h; reopened to triage ({node})."), now) {
                         acted += 1;
                     }
                 } else {
@@ -1527,7 +1576,7 @@ fn execute_fold(
                 }
             }
             FoldAction::Question { key, node } => {
-                if mail_node_owner(w, Some(&node), &format!("The failure rate doubled or the node is aging unclaimed: key {key}, node {node}. What should change?"), now) {
+                if mail_node_owner(Urgency::Act, w, Some(&node), &format!("The failure rate doubled or the node is aging unclaimed: key {key}, node {node}. What should change?"), now) {
                     state.keys.get_mut(&key).map(|e| e.last_question_ts = now);
                     acted += 1;
                 }
@@ -1559,6 +1608,7 @@ fn find_first_id(v: &Value) -> Option<String> {
 
 /// One `fno/notice-router` mail to a node's owner through the ladder.
 fn mail_node_owner(
+    urgency: Urgency,
     w: &crate::owner_ladder::World,
     node: Option<&str>,
     text: &str,
@@ -1576,11 +1626,11 @@ fn mail_node_owner(
         return false;
     };
     let mut runner: crate::burn_watch::Runner = &mut crate::burn_watch::run_command;
-    let (sent, lane) = crate::burn_watch::wake_with_text(
+    let (sent, lane) = crate::lead_mail::notify_session(
+        urgency,
         sid,
-        false,
-        text,
         crate::system_sender::system_name("notice-router").as_str(),
+        text,
         &mut runner,
     );
     // The same durable rule as the reconcile mail leg: a queued copy
@@ -1608,19 +1658,38 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
     let Ok(rows) = crate::graph_store::read_rows(&graph) else {
         return;
     };
+    refresh_from_rows(state, &rows, now);
+}
+
+/// The pure half of `refresh_completion`, so the tests can play the
+/// graph. Each key follows its filed node through supersession, then
+/// reads that live row's status: done completes the key, anything else
+/// leaves it open.
+fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
+    let by_id: std::collections::HashMap<&str, &Value> = rows
+        .iter()
+        .filter_map(|r| RowFacts::id_of(r).map(|id| (id, r)))
+        .collect();
     for ks in state.keys.values_mut() {
-        let Some(node) = &ks.node else { continue };
-        let Some(row) = rows
-            .iter()
-            .find(|r| RowFacts::id_of(r) == Some(node.as_str()))
-        else {
+        let Some(cached) = ks.node.clone() else {
             continue;
         };
-        if row.get("status").and_then(Value::as_str) == Some("done") {
+        let Some(origin) = by_id.get(cached.as_str()).copied() else {
+            continue;
+        };
+        let Ok((row, live)) = crate::graph_store::supersession_head(origin, &cached, &by_id) else {
+            continue;
+        };
+        if live != cached {
+            ks.node = Some(live);
+            ks.retargeted = true;
+            ks.completed_at = None;
+        }
+        let facts = RowFacts::of(row);
+        if facts.and_then(|f| f.status().as_str()) == Some("done") {
             if ks.completed_at.is_none() {
-                ks.completed_at = row
-                    .get("completed_at")
-                    .and_then(Value::as_str)
+                ks.completed_at = facts
+                    .and_then(|f| f.completed_at().as_str())
                     .and_then(parse_iso)
                     .or(Some(now));
             }
@@ -1640,6 +1709,9 @@ pub(crate) fn fold_tick(w: &crate::owner_ladder::World) -> (u64, Option<String>)
     rows.extend(scan_banners(now, &warnings));
     let actions = fold_pass(&rows, &mut state, now);
     if actions.is_empty() {
+        // The refresh retargeted and dated keys above: keep that, or a done
+        // head with no date is dated again each hour and its week never ends.
+        save_fold_state(&state);
         return (0, Some("no_fold_actions".to_string()));
     }
     let mut detail: Vec<String> = Vec::new();

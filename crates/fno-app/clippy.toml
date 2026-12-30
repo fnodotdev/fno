@@ -2,6 +2,9 @@
 # reservation) and drops stderr into a struct callers tend to ignore. New
 # call sites fail the clippy gate as clippy::disallowed_methods; existing
 # ones sit in tests/ci/clippy-baseline.txt until a PR converts them.
+# `Child::wait_with_output` waits for every holder of the piped output, past
+# any deadline: a bounded read goes through fno_proto::capture.
 disallowed-methods = [
     "std::process::Command::output",
+    "std::process::Child::wait_with_output",
 ]

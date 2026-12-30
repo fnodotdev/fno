@@ -72,9 +72,10 @@ fn archived_id_and_slug_append_without_restoring_the_node() {
     )
     .unwrap();
     for token in ["t-archived", "archived-node"] {
-        let entry = live_entry(&graph, token)
+        let entry = note_entry(&graph, token)
             .unwrap()
-            .expect("archived node resolves");
+            .expect("archived node resolves")
+            .1;
         assert_eq!(
             super::super::note_cli::write_public(
                 &graph,

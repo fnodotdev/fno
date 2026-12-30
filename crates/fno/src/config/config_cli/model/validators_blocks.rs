@@ -14,8 +14,6 @@ const LEAD_CHECKIN_TEXT: &str = concat!(
     "coverage is full, print 'no change' and stop. This beat is a heartbeat. ",
 );
 
-const STATUS_SINK_TYPES: [&str; 3] = ["json-webhook", "text-webhook", "backlog-progress"];
-
 // `events/schema.yaml` `protocol_family.envelope.allowed` minus `data`.
 const MATCH_KEYS: [&str; 14] = [
     "ts", "v", "type", "source", "from", "model", "host", "project", "node", "task", "run",
@@ -518,13 +516,13 @@ fn safe_name(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
 }
 
 fn known_type(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
-    if is_one_of(&v, &STATUS_SINK_TYPES) {
+    if is_one_of(&v, &fno_agent::status_fanout::SINK_TYPES) {
         return Ok(v);
     }
     Err(Fail::Value(format!(
         "unknown status sink type {} (allowed: {})",
         py_repr(&v),
-        STATUS_SINK_TYPES.join(", ")
+        fno_agent::status_fanout::SINK_TYPES.join(", ")
     )))
 }
 

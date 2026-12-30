@@ -458,7 +458,7 @@ pub fn attended_grant_command(repo_slug: &str, pr: i64, head: &str) -> String {
 /// ruling dressed up as chat.
 pub fn chat_grant_command(repo_slug: &str, pr: i64, head: &str) -> String {
     format!(
-        "fno inbox decisions set '{}' '{}' --scope internal --rationale 'user in chat: <the exact words the user wrote>'",
+        "fno inbox decisions set '{}' '{}' --scope internal --quote '<the exact words the user wrote>' --why 'the user granted this PR's head in chat'",
         head_grant_subject(repo_slug, pr, head),
         MERGE_GRANT_DECISION
     )
@@ -713,9 +713,18 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 /// merge authority reader fails closed, never reads a dead git as "no
 /// worktrees bind".
 fn worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    if let Some(paths) = crate::pr_worktree::paths_from_files(cwd) {
+        return Ok(paths);
+    }
     let out = git_cmd(cwd, &["worktree", "list", "--porcelain"])
         .ok_or_else(|| "git worktree list did not answer inside its budget".to_string())?;
     if !out.status.success() {
+        if fno_proto::git::has_repository(cwd) {
+            return Err(format!(
+                "git did not list the worktrees of {}",
+                cwd.display()
+            ));
+        }
         return Ok(Vec::new());
     }
     Ok(parse_worktree_list(&String::from_utf8_lossy(&out.stdout))
@@ -729,10 +738,8 @@ fn worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, String> {
 /// failure AND a child killed at the bound (signal death): a merge authority
 /// reader must never read its own kill as a normal git answer.
 fn git_cmd(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null());
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(args).stdin(std::process::Stdio::null());
     let out = crate::bounded_cmd::output_with_timeout(cmd, git_budget_s())?;
     (out.status.code().is_some()).then_some(out)
 }
@@ -808,6 +815,11 @@ pub(crate) fn read_bound_manifest(wt: &Path) -> BoundRead {
     let Some(resolved) = crate::state_path::resolve("target-state", wt) else {
         return BoundRead::None;
     };
+    read_bound_at(wt, resolved)
+}
+
+/// [`read_bound_manifest`] for a caller that resolved the manifest's path.
+fn read_bound_at(wt: &Path, resolved: PathBuf) -> BoundRead {
     if resolved.symlink_metadata().is_ok() && !resolved.exists() {
         return BoundRead::Unreadable(format!("{} is a dangling symlink", resolved.display()));
     }
@@ -903,6 +915,10 @@ pub(crate) fn branch_bound_manifest(cwd: &Path, branch: &str) -> BoundRead {
         );
     };
     if !listed.status.success() {
+        if fno_proto::git::has_repository(cwd) {
+            let why = format!("git did not list the worktrees of {}", cwd.display());
+            return BoundRead::Unreadable(why);
+        }
         return BoundRead::None;
     }
     let matched = parse_worktree_list(&String::from_utf8_lossy(&listed.stdout))
@@ -980,8 +996,13 @@ pub(crate) fn bound_node_posture(
     let mut archived_binds: Vec<BoundManifestRead> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     let worktrees = worktree_paths(root)?;
+    let spaces = crate::paths::LinkedSpaces::of(root);
     for wt in worktrees {
-        match read_bound_manifest(&wt) {
+        let read = match spaces.as_ref().and_then(|spaces| spaces.dir(&wt)) {
+            Some(space) => read_bound_at(&wt, crate::state_path::target_state_in(&space, &wt)),
+            None => read_bound_manifest(&wt),
+        };
+        match read {
             BoundRead::None => {}
             BoundRead::Unreadable(why) => unreadable.push(why),
             BoundRead::Read(r) => {

@@ -187,7 +187,12 @@ fn a_held_send_reads_durable_and_the_queued_copy_never_requeues() {
 fn a_refused_mail_falls_back_to_the_resume() {
     // One table over the two mail answers: a durable receipt never types
     // a resume over a busy turn; a refused send falls back to the resume.
+    // A codex turn that went out unanswered can be running, so no resume
+    // starts it again.
+    let unacked = Some("turn-start-unacked;waited-1s");
+    let unacked = crate::mail_receipt::demotion("m", unacked, 6.0, None, None, None, None, None);
     for (code, stdout, busy, expect_calls, expect_landed, expect_via) in [
+        (0, unacked.as_str(), false, 1, true, "mail"),
         (
             0,
             "queued (durable): will deliver at the next turn",
@@ -1413,4 +1418,71 @@ fn a_session_is_judged_on_every_node_it_holds() {
     let mut overdue = |pr| first_edit_overdue(work, pr, "s-1", "claude", cwd, 20, &mut empty, 2000);
     assert!(overdue(None).is_some_and(|note| note.contains("node x-work")));
     assert_eq!(overdue(Some(1696)), None);
+}
+
+/// The burn arm holds its wake to a session parked on a person: each answer to
+/// a notice is spend past the floor, so the notice would fire the next one.
+#[test]
+fn a_session_parked_on_person_gets_no_burn_notice_unless_its_park_is_unread() {
+    let mut park = crate::park_sweep::Park::default();
+    park.session_id = "s-parked".into();
+    park.on = "D4063".into();
+    let parked = Ok(vec![park]);
+    assert_eq!(parked_on(&parked, "s-parked"), Some("D4063"));
+    // A session with no park of its own is woken as before.
+    assert_eq!(parked_on(&parked, "s-other"), None);
+    assert_eq!(parked_on(&Ok(Vec::new()), "s-parked"), None);
+    // A park record nobody could read proves no park, so the notice goes.
+    let unread = Err(crate::park_sweep::SweepError::Read("locked".into()));
+    assert_eq!(parked_on(&unread, "s-parked"), None);
+}
+
+/// The park view the burn arm reads lifts once the session works again, so an
+/// old park never silences a later notice. The park sweep proves its own
+/// sweep ends such a park; this pins that the mailer reads through the same
+/// ending rule, and not a cheaper read of the park rows alone.
+#[test]
+fn a_park_ends_when_its_session_works_again_so_parked_on_person_lifts() {
+    use serde_json::json;
+    use std::io::Write;
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let td = tempfile::TempDir::new().unwrap();
+    let home = AgentsHome::at(td.path().join("agents"));
+    home.ensure_root().unwrap();
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&crate::state::Registry::default()).unwrap(),
+    );
+    let append = |path: &Path, row: Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    let now = chrono::Utc::now();
+    let at = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    // A finished run, then a stop parked on its lead.
+    append(
+        &crate::daemon::global_events_path(&home),
+        json!({"ts": at(90), "type": "loop_check_question_gate", "source": "hook", "data": {
+            "session_id": "run-1", "harness_session_id": "s-lead-wait",
+            "gate": "person_park", "held": ["lead"], "node": "x-1", "cwd": td.path()}}),
+    );
+    let now_ms = now.timestamp_millis();
+    let parks = crate::park_sweep::current_parks(&home, now_ms);
+    assert_eq!(parked_on(&parks, "s-lead-wait"), Some("lead"), "{parks:?}");
+    // The lead's order starts a turn. From then on the session is at work,
+    // and its later silence or spend is news the mailers must send.
+    append(
+        &home.events_jsonl(),
+        json!({"ts": at(30), "type": "inside_leg_report", "source": "daemon",
+               "data": {"session_id": "s-lead-wait", "state": "working"}}),
+    );
+    let parks = crate::park_sweep::current_parks(&home, now_ms);
+    assert_eq!(parked_on(&parks, "s-lead-wait"), None, "{parks:?}");
 }

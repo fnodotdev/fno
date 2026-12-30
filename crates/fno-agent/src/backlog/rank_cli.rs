@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::node_ref::{display_miss_suffix, names_node_token};
+use super::node_ref::{display_miss_suffix, resolve_for_write};
 use super::projections::project_key;
 use super::settings;
 use crate::backlog::row_facts::RowFacts;
@@ -290,7 +290,7 @@ pub fn run(tail: &[String]) -> i32 {
         println!("{RANK_HELP}");
         return 0;
     }
-    let Some(args) = RankArgs::parse(tail) else {
+    let Some(mut args) = RankArgs::parse(tail) else {
         eprintln!(
             "fno backlog rank: usage: fno backlog rank <task-id> [--top | --bottom | \
              --before <id> | --after <id> | --clear] [--within-epic] [--operator] \
@@ -298,12 +298,14 @@ pub fn run(tail: &[String]) -> i32 {
         );
         return 2;
     };
-    if !names_node_token(&args.task_id) {
-        eprintln!(
-            "Error: task_id must be a <prefix>-<4..8 hex> node id, got '{}'",
-            args.task_id
-        );
-        return 1;
+    // The exact tiers answer first: the canonical id flows into the mutation
+    // and the fence, and a token that names no node writes nothing.
+    match resolve_for_write(&settings::graph_path(), &args.task_id) {
+        Ok(target) => args.task_id = target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
     }
     if !args.operator {
         if let Some(harness) = agent_harness_writing_rank() {
@@ -329,12 +331,16 @@ pub fn run(tail: &[String]) -> i32 {
         return 1;
     }
     let anchor_id = args.before.clone().or_else(|| args.after.clone());
-    if let Some(anchor) = &anchor_id {
-        if !names_node_token(anchor) {
-            eprintln!("Error: anchor must be a <prefix>-<4..8 hex> node id, got '{anchor}'");
-            return 1;
-        }
-    }
+    let anchor_id = match anchor_id {
+        Some(anchor) => match resolve_for_write(&settings::graph_path(), &anchor) {
+            Ok(target) => Some(target.id),
+            Err(miss) => {
+                eprintln!("Error: {}", miss.refusal_body());
+                return 1;
+            }
+        },
+        None => None,
+    };
 
     let graph = settings::graph_path();
     let receipt: RefCell<Option<Receipt>> = RefCell::new(None);

@@ -258,8 +258,8 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     let Some(cwd) = cwd.filter(|c| Path::new(c).is_dir()) else {
         return Reading::unmeasured("the session cwd no longer exists");
     };
-    match std::process::Command::new("git")
-        .args(["-C", cwd, "rev-parse", "HEAD"])
+    match fno_proto::git::git_at(cwd)
+        .args(["rev-parse", "HEAD"])
         .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => Reading::with_basis(
@@ -269,6 +269,12 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
         ),
         _ => Reading::unmeasured("git could not read the session cwd"),
     }
+}
+
+/// The repository the session worked in, a linked worktree read as its main
+/// checkout. Read at detect time, because a worktree is often gone a day later.
+fn repo_of(cwd: Option<&str>) -> Option<String> {
+    crate::paths::canonical_repo_root(Path::new(cwd?)).map(|root| root.display().to_string())
 }
 
 // ------------------------------------------------------------------ row build
@@ -403,6 +409,7 @@ fn build_row(
         "node": node_reading.to_json(),
         "pr": pr.to_json(),
         "head_sha": head.to_json(),
+        "repo": repo_of(st.cwd.as_deref()),
         "fno_version": fno_version.to_json(),
         "active_skill": st.active_skill,
         "skills_loaded": st.skills,
@@ -455,9 +462,7 @@ fn skill_reference(path: &str) -> Option<String> {
 
 /// The skill a `<command-name>` invocation names.
 fn command_skill(text: &str) -> Option<String> {
-    let (_, tail) = text.split_once("<command-name>")?;
-    let (name, _) = tail.split_once("</command-name>")?;
-    Some(name.trim().trim_start_matches('/').to_string())
+    crate::runtime::observer::typed_command(text).map(|(name, _)| name.to_string())
 }
 
 /// The ruling's session facts from one tool call, per harness shape. Rendered
@@ -1737,7 +1742,7 @@ pub struct Arm {
 }
 
 /// The fleet tick's entry: a 60 s floor, one pass in flight, off the core loop.
-pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
+pub fn maybe_tick(arm: &Arm, home: AgentsHome, _allowed: crate::own_conversations::Allowed) {
     {
         let mut last = arm.last_tick.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(TICK_INTERVAL_S))

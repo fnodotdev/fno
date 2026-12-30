@@ -16,12 +16,12 @@ use fno::proto::chat_event::SessionKey;
 /// current, and both quit paths, the quit shortcut and the red close
 /// button, write it beside the window's live frame to the state file.
 pub(super) struct UiState {
+    pub(super) remote_host: Option<String>,
+    pub(super) remote_session: Option<String>,
     pub(super) view: MainView,
     pub(super) folds: HashSet<String>,
     pub(super) group_by: GroupBy,
     pub(super) left_w: f32,
-    pub(super) board_next_w: f32,
-    pub(super) board_feed_w: f32,
     pub(super) chat_key: Option<SessionKey>,
     pub(super) right: right_pane::Saved,
     pub(super) path: Option<PathBuf>,
@@ -39,12 +39,14 @@ pub(super) fn record_ui_state(root: &Root, cx: &mut App) {
         return;
     }
     let ui = cx.global_mut::<UiState>();
+    ui.remote_host = root.watching_host().map(str::to_owned);
+    ui.remote_session = root
+        .watching_host()
+        .map(|_| root.target.session().to_owned());
     ui.view = root.main;
     ui.folds = root.folds.clone();
     ui.group_by = root.group_by;
     ui.left_w = root.left_w;
-    ui.board_next_w = root.board_next_w;
-    ui.board_feed_w = root.board_feed_w;
     ui.chat_key = root.chat.key.clone();
     ui.right = root.right.saved.clone();
 }
@@ -64,6 +66,8 @@ pub(super) fn persist_window_state(window: &Window, cx: &mut App) {
         WindowBounds::Fullscreen(b) => (super::app_state::SavedMode::Fullscreen, b),
     };
     let state = super::app_state::AppState {
+        remote_host: ui.remote_host.clone(),
+        remote_session: ui.remote_session.clone(),
         version: super::app_state::STATE_VERSION,
         view: ui.view,
         bounds: super::app_state::SavedBounds {
@@ -78,8 +82,6 @@ pub(super) fn persist_window_state(window: &Window, cx: &mut App) {
         group_by: ui.group_by,
         right: ui.right.clone(),
         left_w: Some(ui.left_w),
-        board_next_w: Some(ui.board_next_w),
-        board_feed_w: Some(ui.board_feed_w),
     };
     if let Err(e) = super::app_state::save(path, &state) {
         eprintln!("fno-app: window state save failed: {e}");

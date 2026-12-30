@@ -31,12 +31,16 @@
 //! run. A regression call reads the baseline as stable: a golden that failed
 //! any of its newest same-day main grades reads unstable and the call is
 //! withheld, so a main-side flake cannot mark a clean head regressed. A queued
-//! head reposts pending, so a re-run never keeps an older red.
+//! head reposts pending, so a re-run never keeps an older red. A machine
+//! that first sees a head already carrying an evals/gate status yields it to
+//! the machine that posted it, unless that status is a pending over two hours
+//! old; `gate-retry` still runs it here.
 //!
 //! The runs are detached, and the daemon arm never waits on one. A later arm tick reads
 //! the history rows, so a daemon restart loses no run. Plumbing never reads as
 //! a pass: no result by the limit, or a spent budget, is red and names the
-//! cause and the clearing command. A baseline the compare cannot answer reads
+//! cause and the clearing command. The limit starts when the run has the
+//! machine slot. A run that never got the slot reads pending, never red. A baseline the compare cannot answer reads
 //! pending, never red. A run whose rows are all status unavailable is the
 //! lane's gap, not the head's: it reads pending and re-runs.
 //!
@@ -58,8 +62,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::evals::failure_types::{unproved_among, KeptProofs};
+use crate::evals::runner::{slot_wait, SlotWait};
 use crate::evals_trend::{cohort_rows, is_scored, Row};
 use crate::gate_probes::RunProbe;
+use crate::paths_cli::job_worktrees;
 use crate::pr_status_facts::GhProbe;
 
 const CONTEXT: &str = "evals/gate";
@@ -241,6 +247,11 @@ const DESCRIPTION_MAX: usize = 140;
 const SKIP: &str = "skip";
 const QUEUED: &str = "queued";
 const DONE: &str = "done";
+/// A head whose evals/gate status another machine posted first.
+const ELSEWHERE: &str = "elsewhere";
+/// A pending another machine posted is its own for this long; past it the
+/// owner is taken to have stopped and the next machine to see it takes over.
+const STALE_ELSEWHERE_S: i64 = 2 * 3600;
 const BUDGET_PREFIX: &str = "budget:";
 /// A main run that writes no grade may try again, so one bad launch does not
 /// spend the day. The cap keeps a broken run from looping.
@@ -267,6 +278,20 @@ struct HeadRun {
     /// Changed skill, agent, hook or command files no golden `covers:`.
     #[serde(default)]
     uncovered: Vec<String>,
+    /// Tasks of this selection already holding [`REPEATS`] grades when the
+    /// run launched: an overrun must complete tasks past this count to
+    /// requeue instead of reading red.
+    #[serde(default)]
+    graded_at_launch: usize,
+    /// Scored rows the selection held when the run launched, whatever lane
+    /// wrote them: a short task stays pending only while reruns grow this
+    /// count, else the head reads red.
+    #[serde(default)]
+    scored_at_launch: usize,
+    /// The lane the run launched on: the cohort's grades count per lane,
+    /// so the overrun read and the relaunch selection read this lane.
+    #[serde(default)]
+    lane: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -322,6 +347,10 @@ struct State {
     /// older queued head.
     #[serde(default)]
     queued_at: BTreeMap<String, i64>,
+    /// Heads `gate-retry` queued on this machine. A retried head launches
+    /// whatever the live status reads; the launch clears the mark.
+    #[serde(default)]
+    retried: BTreeSet<String>,
     /// Distinct heads whose terminal post read "no result", with no graded
     /// verdict between. A retry of one head is one head, not a streak.
     #[serde(default)]
@@ -396,6 +425,8 @@ struct Paths<'a> {
     fno_bin: &'a str,
     repo: &'a Path,
     state_dir: PathBuf,
+    /// The folder of the ref checkouts ([`ref_dir`]).
+    slots: PathBuf,
     graph: Option<&'a Path>,
 }
 
@@ -970,37 +1001,101 @@ fn disarm_sweep(p: &Paths, d: &Deps, slug: &str, prs: &[Pr]) -> Vec<String> {
     notes
 }
 
+/// The live evals/gate status on one sha.
+enum LiveGate {
+    Unread,
+    Absent,
+    /// The REST state uppercased, and the status's own `updated_at` when it
+    /// parses.
+    Posted {
+        state: String,
+        at: Option<i64>,
+    },
+}
+
+/// `statuses` is required: a body without it reads unread, never absent.
+#[derive(Deserialize)]
+struct CombinedStatus {
+    statuses: Vec<StatusRow>,
+}
+
+#[derive(Deserialize)]
+struct StatusRow {
+    #[serde(default)]
+    context: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+/// One read of `repos/{slug}/commits/{sha}/status`, the store both machines
+/// write. The REST states are GitHub's lowercase words; callers speak the
+/// uppercase ones.
+fn live_gate_state(p: &Paths, d: &Deps, slug: &str, sha: &str) -> LiveGate {
+    let endpoint = format!("repos/{slug}/commits/{sha}/status");
+    let Ok((true, stdout, _)) =
+        DepsProbe { run: d.run }.run_gh(p.repo, &["api".to_string(), endpoint])
+    else {
+        return LiveGate::Unread;
+    };
+    let Ok(status) = serde_json::from_str::<CombinedStatus>(&stdout) else {
+        return LiveGate::Unread;
+    };
+    match status.statuses.into_iter().find(|s| s.context == CONTEXT) {
+        Some(row) => LiveGate::Posted {
+            state: row.state.to_uppercase(),
+            at: chrono::DateTime::parse_from_rfc3339(&row.updated_at)
+                .ok()
+                .map(|t| t.timestamp()),
+        },
+        None => LiveGate::Absent,
+    }
+}
+
+/// What a machine does on first sight of a gated head.
+enum FirstSight {
+    /// No live status, or a pending past the take-over age: post and queue.
+    Post,
+    /// Another machine's status stands. A pending carries its own time.
+    Yield(Option<i64>),
+    /// The status read failed: leave the head for the next tick.
+    Retry,
+}
+
+fn first_sight(p: &Paths, d: &Deps, slug: &str, sha: &str) -> FirstSight {
+    match live_gate_state(p, d, slug, sha) {
+        LiveGate::Unread => FirstSight::Retry,
+        LiveGate::Absent => FirstSight::Post,
+        LiveGate::Posted { state, .. } if state != "PENDING" => FirstSight::Yield(None),
+        LiveGate::Posted { at: None, .. } => FirstSight::Retry,
+        LiveGate::Posted { at: Some(at), .. } => {
+            if d.now.timestamp() - at > STALE_ELSEWHERE_S {
+                FirstSight::Post
+            } else {
+                FirstSight::Yield(Some(at))
+            }
+        }
+    }
+}
+
 /// The gate's word at an armed PR's head, from the live combined status:
 /// FAILURE/ERROR reads red, PENDING reads pending, and an absent context
 /// reads missing only on a head that owes a status (the same fail-open
 /// probe the merge door holds on). None leaves the arm alone.
 fn gate_word_at(p: &Paths, d: &Deps, slug: &str, pr: &Pr) -> Option<&'static str> {
-    let endpoint = format!("repos/{slug}/commits/{}/status", pr.sha);
-    let (ok, stdout, _) = DepsProbe { run: d.run }
-        .run_gh(p.repo, &["api".to_string(), endpoint])
-        .ok()?;
-    if !ok {
-        return None;
-    }
-    let status: Value = serde_json::from_str(&stdout).ok()?;
-    // The REST status states are GitHub's own lowercase words; the door
-    // uppercases every state read, and the arms below speak the same
-    // uppercase words.
-    let state = status
-        .get("statuses")?
-        .as_array()?
-        .iter()
-        .find(|s| s.get("context").and_then(Value::as_str) == Some(CONTEXT))
-        .and_then(|s| s.get("state"))
-        .and_then(Value::as_str)
-        .map(str::to_uppercase);
-    match state.as_deref() {
-        Some("FAILURE") | Some("ERROR") => return Some("red"),
-        Some("PENDING") => return Some("pending"),
-        // A settled-green gate keeps its arm; only a genuinely absent
-        // context falls through to the missing check.
-        Some(_) => return None,
-        None => {}
+    match live_gate_state(p, d, slug, &pr.sha) {
+        LiveGate::Unread => return None,
+        LiveGate::Posted { state, .. } => {
+            return match state.as_str() {
+                "FAILURE" | "ERROR" => Some("red"),
+                "PENDING" => Some("pending"),
+                // A settled-green gate keeps its arm; only a genuinely absent
+                // context falls through to the missing check.
+                _ => None,
+            };
+        }
+        LiveGate::Absent => {}
     }
     // Absent context: hold only when the head actually owes a status, so an
     // ungated diff (the SKIP disposition) never pulls its PR out of the queue.
@@ -1079,7 +1174,10 @@ pub(crate) fn head_owes_status(repo: &Path, history: &Path, files: &[String]) ->
     if !readable {
         return false;
     }
-    let ref_bank = dir.join("ref-main").join("evals").join("bank");
+    let ref_bank = job_worktrees(repo)
+        .join("ref-main")
+        .join("evals")
+        .join("bank");
     let bank = if ref_bank.is_dir() {
         ref_bank
     } else {
@@ -1124,25 +1222,12 @@ fn commit_present(p: &Paths, d: &Deps, sha: &str) -> bool {
     (d.slot_run)(&["git", "cat-file", "-e", &spec], p.repo).is_some_and(|r| r.ok)
 }
 
-const REF_PREFIX: &str = "ref-";
-
 fn ref_dir(p: &Paths, slot: &str) -> PathBuf {
-    p.state_dir.join(format!("{REF_PREFIX}{slot}"))
-}
-
-/// True for a checkout the gate keeps for itself (`ref_dir`), whatever the slot.
-pub(crate) fn owns_checkout(tree: &Path) -> bool {
-    let named = tree
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with(REF_PREFIX));
-    named
-        && tree.parent().is_some_and(|parent| {
-            crate::paths::same_place(parent, &state_dir(&crate::evals::history_path()))
-        })
+    p.slots.join(format!("ref-{slot}"))
 }
 
 /// The checkout of `sha` the gate reads the bank at: a detached worktree
-/// under the state dir, one fixed slot per leg, reused when the slot already
+/// among fno's own, one fixed slot per leg, reused when the slot already
 /// sits at that sha. The repo the daemon runs from can sit behind the ref,
 /// and a tag read from its working tree misses a golden the ref added. A sha
 /// the repo has never fetched (a head pushed from another machine) is fetched
@@ -1201,6 +1286,15 @@ fn ref_checkout(
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             log_ref_failure(p, d, &format!("leftover {slot} folder stays: {e}"));
         }
+    }
+    // An older release kept the slot beside the gate's state.
+    let old = p.state_dir.join(format!("ref-{slot}"));
+    if old != dir && old.exists() {
+        let old = old.to_string_lossy();
+        (d.slot_run)(
+            &["git", "worktree", "remove", "--force", "--force", &old],
+            p.repo,
+        );
     }
     // Both legs fetch the ref they grade before this point; the guard keeps a
     // sha only GitHub knows from failing the add anyway.
@@ -1289,6 +1383,54 @@ fn short_cause(short: &[String]) -> Option<String> {
             short.join(", ")
         )
     })
+}
+
+/// Tasks of this selection that already hold [`REPEATS`] scored rows on
+/// `lane` in this cohort: their grades survive an overrun, so a relaunch
+/// carries only the rest. Rows another lane wrote are another run's
+/// sample, never this one's.
+fn complete_tasks(p: &Paths, cohort: &str, lane: &str, tasks: &[String]) -> Vec<String> {
+    let rows = cohort_rows(p.history, &[cohort]);
+    tasks
+        .iter()
+        .filter(|task| {
+            rows.iter()
+                .filter(|r| {
+                    r.experiment_id.as_deref() == Some(cohort)
+                        && r.task_id == **task
+                        && r.raw_str("requested_lane") == Some(lane)
+                })
+                .filter(|r| crate::evals_trend::is_scored(r))
+                .count()
+                >= REPEATS
+        })
+        .cloned()
+        .collect()
+}
+
+/// Scored rows this selection holds in the cohort, whatever lane wrote
+/// them: the watermark a rerun must grow past to keep a short task
+/// pending.
+fn selection_scored(p: &Paths, cohort: &str, tasks: &[String]) -> usize {
+    let rows = cohort_rows(p.history, &[cohort]);
+    rows.iter()
+        .filter(|r| {
+            r.experiment_id.as_deref() == Some(cohort)
+                && tasks.iter().any(|t| *t == r.task_id)
+                && crate::evals_trend::is_scored(r)
+        })
+        .count()
+}
+
+/// Six names, then a count: a big bank cannot bloat the note.
+fn capped_names(names: &[impl AsRef<str>]) -> String {
+    let shown: Vec<&str> = names.iter().take(6).map(|n| n.as_ref()).collect();
+    let more = names.len() - shown.len();
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
 }
 
 /// TOML writes the budget as a float or an integer; a string read alone missed both.
@@ -1421,7 +1563,7 @@ fn settle_main_run(p: &Paths, d: &Deps, state: &mut State) -> Option<String> {
         return None;
     };
     let alive = (d.alive)(run.pid);
-    if alive && d.now.timestamp() - run.started <= MAIN_LIMIT_S {
+    if alive && !over_limit(p, d, MAIN_LOG, run.started, MAIN_LIMIT_S) {
         return None;
     }
     let _lock = SettleLock::acquire_or_sync(&p.state_dir, state)?;
@@ -1429,7 +1571,7 @@ fn settle_main_run(p: &Paths, d: &Deps, state: &mut State) -> Option<String> {
         return None;
     };
     let alive = (d.alive)(run.pid);
-    if alive && d.now.timestamp() - run.started <= MAIN_LIMIT_S {
+    if alive && !over_limit(p, d, MAIN_LOG, run.started, MAIN_LIMIT_S) {
         return None;
     }
     if alive {
@@ -1450,7 +1592,7 @@ fn settle_main_run(p: &Paths, d: &Deps, state: &mut State) -> Option<String> {
 
 fn main_leg(p: &Paths, d: &Deps, state: &mut State, can_launch: bool, daily_usd: f64) -> String {
     if let Some(run) = state.main_run.clone() {
-        let over = d.now.timestamp() - run.started > MAIN_LIMIT_S;
+        let over = over_limit(p, d, MAIN_LOG, run.started, MAIN_LIMIT_S);
         let alive = (d.alive)(run.pid);
         if alive && !over {
             return format!("main {} running", run.cohort);
@@ -1719,7 +1861,29 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         .filter(|tasks| !tasks.is_empty());
     // A run whose workers were refused is no baseline, and it spends a try: a
     // spawn failure that never clears must not relaunch the cohort all day.
-    if let Some(cause) = short_cause(&short_tasks(p, cohort, expected.as_deref().unwrap_or(&[]))) {
+    // When every task is short, the cohort is down as a whole: the note names
+    // the kept baseline instead of listing short tasks.
+    let expected_tasks: &[String] = expected.as_deref().unwrap_or(&[]);
+    let short = short_tasks(p, cohort, expected_tasks);
+    if !short.is_empty() && short.len() == expected_tasks.len() {
+        let kept = state
+            .seat(seat)
+            .baseline
+            .clone()
+            .unwrap_or_else(|| "none".to_string());
+        return main_failed(
+            d,
+            state,
+            seat,
+            cohort,
+            format!(
+                "wrote no grade: all {} gate tasks hold unavailable attempts under {REPEATS} grades ({}); baseline kept: {kept}",
+                expected_tasks.len(),
+                capped_names(&short),
+            ),
+        );
+    }
+    if let Some(cause) = short_cause(&short) {
         return main_failed(d, state, seat, cohort, format!("wrote no grade: {cause}"));
     }
     if let Some(expected) = expected {
@@ -1733,13 +1897,7 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
             let tail = log_tail(&p.state_dir.join(MAIN_LOG));
             // The named list rides the note, so a big bank cannot bloat the
             // state: six names, then a count.
-            let shown: Vec<&str> = missing.iter().take(6).copied().collect();
-            let more = missing.len() - shown.len();
-            let names = if more > 0 {
-                format!("{} and {more} more", shown.join(", "))
-            } else {
-                shown.join(", ")
-            };
+            let names = capped_names(&missing);
             return main_failed(
                 d,
                 state,
@@ -1835,6 +1993,26 @@ fn queue_head(state: &mut State, sha: &str, at: i64) {
     state.queued_at.insert(sha.to_string(), at);
 }
 
+/// Hands a head to the machine that posted its status. A pending keeps its
+/// own time, so the take-over age counts from the owner's post.
+fn yield_head(state: &mut State, sha: &str, at: Option<i64>) {
+    state.heads.insert(sha.to_string(), ELSEWHERE.into());
+    match at {
+        Some(at) => state.queued_at.insert(sha.to_string(), at),
+        None => state.queued_at.remove(sha),
+    };
+}
+
+/// The one yielded head a tick reads again: a pending whose owner has been
+/// quiet past the take-over age. Every other yielded head costs no read.
+fn elsewhere_due_for_reread(state: &State, sha: &str, d: &Deps) -> bool {
+    state.heads.get(sha).map(String::as_str) == Some(ELSEWHERE)
+        && state
+            .queued_at
+            .get(sha)
+            .is_some_and(|at| d.now.timestamp() - at > STALE_ELSEWHERE_S)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn head_leg(
     p: &Paths,
@@ -1849,11 +2027,12 @@ fn head_leg(
     let open: BTreeSet<&str> = prs.iter().map(|pr| pr.sha.as_str()).collect();
     state.heads.retain(|sha, _| open.contains(sha.as_str()));
     state.queued_at.retain(|sha, _| open.contains(sha.as_str()));
+    state.retried.retain(|sha| open.contains(sha.as_str()));
     let baseline = state.worker.baseline.clone();
     let covers = main_covers(p);
     let mut new_heads = 0;
     for pr in prs {
-        if state.heads.contains_key(&pr.sha) {
+        if state.heads.contains_key(&pr.sha) && !elsewhere_due_for_reread(state, &pr.sha, d) {
             continue;
         }
         if new_heads == NEW_HEADS_PER_TICK {
@@ -1861,17 +2040,21 @@ fn head_leg(
         }
         new_heads += 1;
         match head_is_gated(p, d, slug, pr, &covers) {
-            Some(true) => {
-                post_status(
-                    p,
-                    d,
-                    slug,
-                    &pr.sha,
-                    "pending",
-                    "queued for the gate goldens",
-                );
-                queue_head(state, &pr.sha, d.now.timestamp());
-            }
+            Some(true) => match first_sight(p, d, slug, &pr.sha) {
+                FirstSight::Post => {
+                    post_status(
+                        p,
+                        d,
+                        slug,
+                        &pr.sha,
+                        "pending",
+                        "queued for the gate goldens",
+                    );
+                    queue_head(state, &pr.sha, d.now.timestamp());
+                }
+                FirstSight::Yield(at) => yield_head(state, &pr.sha, at),
+                FirstSight::Retry => {}
+            },
             Some(false) => {
                 state.heads.insert(pr.sha.clone(), SKIP.into());
             }
@@ -1908,6 +2091,22 @@ fn head_leg(
     // One parse serves every due head, and a pass with none skips it.
     let rows = OnceCell::new();
     for pr in due_heads {
+        // A head that waited here may have been answered by another machine
+        // meanwhile. A budget hold (its red is this machine's own) and a
+        // gate-retry head skip the read; an unread status stays queued.
+        if state.heads.get(&pr.sha).map(String::as_str) == Some(QUEUED)
+            && !state.retried.contains(&pr.sha)
+        {
+            match live_gate_state(p, d, slug, &pr.sha) {
+                LiveGate::Unread => continue,
+                LiveGate::Posted { state: word, .. } if word != "PENDING" => {
+                    yield_head(state, &pr.sha, None);
+                    note = yielded_line(&pr.sha);
+                    continue;
+                }
+                _ => {}
+            }
+        }
         note = launch_head(
             p,
             d,
@@ -1922,6 +2121,11 @@ fn head_leg(
             daily_usd,
             &today,
         );
+        if state.head_run.as_ref().is_some_and(|r| r.sha == pr.sha)
+            || state.heads.get(&pr.sha).map(String::as_str) != Some(QUEUED)
+        {
+            state.retried.remove(&pr.sha);
+        }
         if state.head_run.is_some() {
             return note;
         }
@@ -1944,8 +2148,9 @@ fn baseline_covers(history: &Path, baseline: &str, tasks: &[String]) -> bool {
 
 /// Grades the head cohort on its own pass rate: no covering baseline exists,
 /// so nothing can regress. The settle has already requeued a task short of
-/// grades for refused workers. A task every scored run fails is red, a task
-/// with no scored row is no result, and everything else passes.
+/// grades for refused workers or for a short sample. A task every scored
+/// run fails is red, a task with no scored row is no result, and everything
+/// else passes.
 fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static str, String) {
     let rows = cohort_rows(p.history, &[cohort]);
     let mine: Vec<&crate::evals_trend::Row> = rows
@@ -1996,6 +2201,17 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
     )
 }
 
+/// Whether a live run is past its limit. The clock starts when the run has the
+/// machine slot: the wait behind another run says nothing about this one.
+fn over_limit(p: &Paths, d: &Deps, log: &str, started: i64, limit: i64) -> bool {
+    let from = match slot_wait(&p.state_dir.join(log)) {
+        SlotWait::Never => started,
+        SlotWait::Queued => return false,
+        SlotWait::Taken(at) => at,
+    };
+    d.now.timestamp() - from > limit
+}
+
 /// The in-flight head run: drop it when its head moved, read it when done.
 fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr]) {
     let Some(run) = state.head_run.clone() else {
@@ -2005,7 +2221,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
         .iter()
         .any(|pr| pr.number == run.pr && pr.sha == run.sha);
     let alive = (d.alive)(run.pid);
-    let over = alive && d.now.timestamp() - run.started > HEAD_LIMIT_S;
+    let over = alive && over_limit(p, d, HEAD_LOG, run.started, HEAD_LIMIT_S);
     // A run still in flight on a current head is nobody's settle; skip
     // before the lock so the minute sweep's cost is one probe.
     if current && alive && !over {
@@ -2032,81 +2248,43 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
         return;
     }
     // A run that exited is graded on its rows, however late the settle tick comes.
-    let over = alive && d.now.timestamp() - run.started > HEAD_LIMIT_S;
+    let over = alive && over_limit(p, d, HEAD_LOG, run.started, HEAD_LIMIT_S);
     if alive && !over {
         return;
     }
     if alive {
         (d.kill)(run.pid);
     }
-    let (status, text) = match (&state.worker.baseline, over) {
-        (_, true) => (
-            "failure",
-            no_result(
-                &run.sha,
-                &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
-            ),
-        ),
-        (_, false) => {
-            // Refused workers are the machine's gap, not the head's: a task
-            // short of its grades reads pending, and the requeue re-runs the
-            // head. A lane that scores nothing any other way (substituted)
-            // stays red.
-            if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
-                ("pending", format!("the run {cause}; the gate re-runs it"))
-            } else {
-                match &state.worker.baseline {
-                    Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
-                        match compare(
-                        &ref_bank(p, "head"),
-                        p.history,
-                        &p.state_dir,
-                        baseline,
-                        &run.cohort,
-                        Some(&run.tasks),
-                    ) {
-                        Ok(view) => {
-                            // The unmeasured view compare folds for a baseline
-                            // side that holds no rows for the kept tasks is a
-                            // machine gap: pending, never green on an
-                            // unmeasured grade.
-                            let unmeasured =
-                                view["regressions"].as_array().is_some_and(|r| r.is_empty())
-                                    && view["errors"].as_array().is_some_and(|rows| {
-                                        !rows.is_empty()
-                                            && rows.iter().all(|r| {
-                                                r.get("a_grades").and_then(Value::as_u64)
-                                                    == Some(0)
-                                            })
-                                    });
-                            if unmeasured {
-                                (
-                                    "pending",
-                                    "waiting for a gate-main baseline that covers the tasks at this head"
-                                        .to_string(),
-                                )
-                            } else {
-                                let rows = cohort_rows(p.history, &[baseline]);
-                                verdict(&view, &rows, baseline, &run.sha)
-                            }
-                        }
-                        // The covers read and the compare read the history at
-                        // different instants; a drift between them requeues.
-                        Err(_) if !baseline_covers(p.history, baseline, &run.tasks) => (
-                            "pending",
-                            "waiting for a gate-main baseline that covers the tasks at this head"
-                                .to_string(),
-                        ),
-                        Err(e) => ("failure", no_result(&run.sha, &e)),
-                    }
-                    }
-                    // No baseline, or one that cannot answer the selection:
-                    // the head grades on its own pass rate, so no head waits
-                    // forever.
-                    _ => own_grade(p, &run.cohort, &run.tasks, &run.sha),
-                }
-            }
+    // The grades already on the board survive the limit: a run that
+    // completed tasks past its launch count requeues for the missing ones,
+    // a run that completed the whole selection grades on, and a run that
+    // completed nothing new stays red.
+    let (status, text) = if over {
+        let complete = complete_tasks(p, &run.cohort, &run.lane, &run.tasks);
+        if complete.len() == run.tasks.len() {
+            grade_settled(p, state, &run)
+        } else if complete.len() > run.graded_at_launch {
+            (
+                "pending",
+                format!(
+                    "graded {} of {} before the {}-minute limit; the gate runs the missing {}",
+                    complete.len(),
+                    run.tasks.len(),
+                    HEAD_LIMIT_S / 60,
+                    run.tasks.len() - complete.len()
+                ),
+            )
+        } else {
+            (
+                "failure",
+                no_result(
+                    &run.sha,
+                    &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
+                ),
+            )
         }
+    } else {
+        grade_settled(p, state, &run)
     };
     let disposition = if status == "pending" { QUEUED } else { DONE };
     // A dropped POST keeps the run, so the next tick posts it. A terminal
@@ -2124,6 +2302,117 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
         // The settle persists itself: the minute arm has no trailing save,
         // and an unpersisted settle would re-grade and re-post each minute.
         save_state(&p.state_dir, state);
+    }
+}
+
+/// The short-sample verdict, read before any baseline: a task holding a
+/// pass but short of [`REPEATS`] grades is a short sample, not a green,
+/// on the compare path as much as the pass-rate path. A rerun that grew
+/// the selection's rows keeps the head pending; one that added none reads
+/// red, or a task whose repeats never land would requeue forever.
+fn short_sample(p: &Paths, run: &HeadRun) -> Option<(&'static str, String)> {
+    let rows = cohort_rows(p.history, &[run.cohort.as_str()]);
+    let mut stalled: Vec<&str> = Vec::new();
+    let mut scored = 0usize;
+    for task in &run.tasks {
+        let mine: Vec<&crate::evals_trend::Row> = rows
+            .iter()
+            .filter(|r| r.task_id == *task && crate::evals_trend::is_scored(r))
+            .collect();
+        scored += mine.len();
+        if mine.iter().any(|r| r.pass) && mine.len() < REPEATS {
+            stalled.push(task.as_str());
+        }
+    }
+    if stalled.is_empty() {
+        return None;
+    }
+    if scored > run.scored_at_launch {
+        return Some((
+            "pending",
+            format!(
+                "the run has under {REPEATS} grades for {}; the gate re-runs it",
+                stalled.join(", ")
+            ),
+        ));
+    }
+    Some((
+        "failure",
+        no_result(
+            &run.sha,
+            &format!("no new grade for {}", stalled.join(", ")),
+        ),
+    ))
+}
+
+/// Grades a settled run past its machine time: the queue requeue, the
+/// refused-worker requeue, the baseline compare, or the own pass rate.
+/// Every verdict the settle read on main still reads here.
+fn grade_settled(p: &Paths, state: &State, run: &HeadRun) -> (&'static str, String) {
+    // It ended in the queue, so nothing measured this head.
+    if slot_wait(&p.state_dir.join(HEAD_LOG)) == SlotWait::Queued {
+        return (
+            "pending",
+            "not run: it ended in the queue for the evals slot; the gate runs it again".into(),
+        );
+    }
+    // Refused workers are the machine's gap, not the head's: a task
+    // short of its grades reads pending, and the requeue re-runs the
+    // head. A lane that scores nothing any other way (substituted)
+    // stays red.
+    if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
+        return ("pending", format!("the run {cause}; the gate re-runs it"));
+    }
+    if let Some(verdict) = short_sample(p, run) {
+        return verdict;
+    }
+    match &state.worker.baseline {
+        Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
+            match compare(
+                &ref_bank(p, "head"),
+                p.history,
+                &p.state_dir,
+                baseline,
+                &run.cohort,
+                Some(&run.tasks),
+            ) {
+                Ok(view) => {
+                    // The unmeasured view compare folds for a baseline
+                    // side that holds no rows for the kept tasks is a
+                    // machine gap: pending, never green on an
+                    // unmeasured grade.
+                    let unmeasured = view["regressions"].as_array().is_some_and(|r| r.is_empty())
+                        && view["errors"].as_array().is_some_and(|rows| {
+                            !rows.is_empty()
+                                && rows
+                                    .iter()
+                                    .all(|r| r.get("a_grades").and_then(Value::as_u64) == Some(0))
+                        });
+                    if unmeasured {
+                        (
+                            "pending",
+                            "waiting for a gate-main baseline that covers the tasks at this head"
+                                .to_string(),
+                        )
+                    } else {
+                        let rows = cohort_rows(p.history, &[baseline]);
+                        verdict(&view, &rows, baseline, &run.sha)
+                    }
+                }
+                // The covers read and the compare read the history at
+                // different instants; a drift between them requeues.
+                Err(_) if !baseline_covers(p.history, baseline, &run.tasks) => (
+                    "pending",
+                    "waiting for a gate-main baseline that covers the tasks at this head"
+                        .to_string(),
+                ),
+                Err(e) => ("failure", no_result(&run.sha, &e)),
+            }
+        }
+        // No baseline, or one that cannot answer the selection:
+        // the head grades on its own pass rate, so no head waits
+        // forever.
+        _ => own_grade(p, &run.cohort, &run.tasks, &run.sha),
     }
 }
 
@@ -2229,9 +2518,27 @@ fn launch_head(
             return format!("head {} lane refused", short(&pr.sha));
         }
     };
-    let workers = tasks.iter().filter(|t| t.prompt.is_some()).count();
+    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    let cohort = format!("gate-head-{}", short(&pr.sha));
+    // Rows the head cohort already holds on this lane are its grades: the
+    // relaunch carries only the tasks short of REPEATS of them. A fully
+    // graded selection runs whole again: an explicit gate-retry is a fresh
+    // sample, not a resume.
+    let done = complete_tasks(p, &cohort, &lane, &ids);
+    let scored = selection_scored(p, &cohort, &ids);
+    let mut launch: Vec<String> = ids
+        .iter()
+        .filter(|id| !done.contains(*id))
+        .cloned()
+        .collect();
+    if launch.is_empty() {
+        launch.clone_from(&ids);
+    }
+    let workers = tasks
+        .iter()
+        .filter(|t| t.prompt.is_some() && launch.contains(&t.id))
+        .count();
     let cost = (workers * REPEATS) as f64 * lane_attempt_usd(p.repo, &lane);
-    let tasks: Vec<String> = tasks.into_iter().map(|t| t.id).collect();
     if spent + cost > daily_usd {
         finish(
             "failure",
@@ -2242,10 +2549,9 @@ fn launch_head(
         );
         return format!("head {} over budget", short(&pr.sha));
     }
-    let cohort = format!("gate-head-{}", short(&pr.sha));
     let argv = run_argv(
         p,
-        ("--task", &tasks.join(",")),
+        ("--task", &launch.join(",")),
         HEAD_WORKERS,
         &lane,
         &cohort,
@@ -2274,9 +2580,12 @@ fn launch_head(
                 cohort,
                 pid,
                 started: d.now.timestamp(),
-                tasks,
+                tasks: ids,
                 skipped: skipped.clone(),
                 uncovered,
+                graded_at_launch: done.len(),
+                scored_at_launch: scored,
+                lane: lane.clone(),
             });
             save_state(&p.state_dir, state);
             format!("head {} launched", short(&pr.sha))
@@ -2565,6 +2874,7 @@ pub(crate) fn tick(
         fno_bin,
         repo,
         state_dir: state_dir(history),
+        slots: job_worktrees(repo),
         graph,
     };
     with_live_deps(|d| tick_with(&paths, d, can_launch));
@@ -2582,6 +2892,7 @@ pub(crate) fn daemon_settle(history: &Path, fno_bin: &str, repo: &Path) -> Strin
         fno_bin,
         repo,
         state_dir: state_dir(history),
+        slots: job_worktrees(repo),
         graph: None,
     };
     with_live_deps(|d| daemon_settle_with(&paths, d))
@@ -2609,7 +2920,7 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
         }
         if let Some(run) = state.head_run.clone() {
             let alive = (d.alive)(run.pid);
-            let over = alive && d.now.timestamp() - run.started > HEAD_LIMIT_S;
+            let over = alive && over_limit(paths, d, HEAD_LOG, run.started, HEAD_LIMIT_S);
             if alive && !over {
                 notes.push(format!("head {} in flight", short(&run.sha)));
             } else {
@@ -2637,8 +2948,17 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     }
 }
 
+fn yielded_line(sha: &str) -> String {
+    format!(
+        "head {} is owned by another machine's gate; gate-retry {} runs it here",
+        short(sha),
+        short(sha)
+    )
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum GateRunError {
+    StatusUnread,
     OriginUnread,
     PrsUnread,
     NoPr(String),
@@ -2655,6 +2975,7 @@ impl std::fmt::Display for GateRunError {
             Self::PrsUnread => f.write_str("open PR read failed"),
             Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
             Self::Busy => f.write_str("another gate pass holds the gate; retry shortly"),
+            Self::StatusUnread => f.write_str("evals/gate status unread"),
             Self::FilesUnread => f.write_str("PR files unread"),
             Self::MainRunning(cohort) => write!(f, "main {cohort} is still running"),
             Self::NoSha => {
@@ -2701,11 +3022,20 @@ fn run_head_with(
             ))
         }
         Some(SKIP) => return Ok(format!("no gate golden applies at head {}", short(&pr.sha))),
+        Some(ELSEWHERE) => return Ok(yielded_line(&pr.sha)),
         _ => {}
     }
     if !state.heads.contains_key(&pr.sha) {
         match head_is_gated(p, d, &slug, pr, &main_covers(p)) {
-            Some(true) => {}
+            Some(true) => match first_sight(p, d, &slug, &pr.sha) {
+                FirstSight::Post => {}
+                FirstSight::Yield(at) => {
+                    yield_head(&mut state, &pr.sha, at);
+                    save_state(&p.state_dir, &state);
+                    return Ok(yielded_line(&pr.sha));
+                }
+                FirstSight::Retry => return Err(GateRunError::StatusUnread),
+            },
             Some(false) => {
                 state.heads.insert(pr.sha.clone(), SKIP.into());
                 save_state(&p.state_dir, &state);
@@ -2770,6 +3100,7 @@ pub(crate) fn run_head(rest: &[String]) -> i32 {
         fno_bin: &fno_bin,
         repo: &repo,
         state_dir: state_dir(&history),
+        slots: job_worktrees(&repo),
         graph: None,
     };
     let can_launch = crate::evals_arm::launch_admitted();
@@ -2900,6 +3231,7 @@ pub(crate) fn retry(rest: &[String]) -> i32 {
         return 1;
     };
     queue_head(&mut state, &sha, chrono::Utc::now().timestamp());
+    state.retried.insert(sha.clone());
     save_state(&dir, &state);
     println!("{sha} queued for the next tick");
     0

@@ -142,13 +142,15 @@ pub fn settle_headed(code: i32) {
 /// Deliver a resume wake to a codex thread row over the app-server daemon
 ///. Exit 0 is a positive receipt: the daemon accepted the turn. An
 /// `Err` maps to exit 16 carrying the reason token (`no-daemon`, `io-error`),
-/// never an exec that may have done nothing under a captured stdin.
+/// never an exec that may have done nothing under a captured stdin. A turn that
+/// went out with no answer is possibly running, so it counts as accepted.
 pub(crate) fn run_codex_thread_delivery(
     name: &str,
     session_id: &str,
     message: Option<&str>,
     cwd: &str,
     home: &AgentsHome,
+    by_person: bool,
 ) -> i32 {
     let text = message.unwrap_or(RESUME_WAKE_MESSAGE).to_string();
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -165,8 +167,24 @@ pub(crate) fn run_codex_thread_delivery(
     let result = runtime.block_on(async {
         crate::codex_inject::deliver_via_codex_daemon(&session_id, &text).await
     });
+    use crate::codex_inject::{ReviewStartError, TURN_UNACKED};
+    let outcome = match &result {
+        Ok(()) => format!("delivered to {name} over the codex daemon"),
+        Err(_) => format!("the turn went to {name}, and codex did not answer. Do not resend it"),
+    };
     match result {
-        Ok(()) => {
+        Ok(()) | Err(ReviewStartError::Reason(TURN_UNACKED)) => {
+            let opened = crate::state::update_registry(&home.registry_json(), |registry| {
+                match registry.find_by_session_mut("codex", &session_id) {
+                    // Someone stopped the worker while this wake was on its way.
+                    Some(row) if row.is_stopped_on_purpose() && !by_person => {}
+                    Some(row) => row.mark_opened(),
+                    None => {}
+                }
+            });
+            if let Err(error) = opened {
+                eprintln!("fno agent session resume: the row still reads stopped: {error}");
+            }
             append_agents_event(
                 &trace_events_path(home),
                 "agent_resumed",
@@ -177,11 +195,17 @@ pub(crate) fn run_codex_thread_delivery(
                     ("cwd", Value::String(cwd.to_string())),
                 ],
             );
-            eprintln!("delivered to {name} over the codex daemon");
+            eprintln!("{outcome}");
             0
         }
         Err(reason) => {
             eprintln!("fno agent session resume: not delivered: {reason}");
+            if matches!(
+                reason,
+                crate::codex_inject::ReviewStartError::Reason(crate::codex_inject::NO_PROFILE)
+            ) {
+                eprintln!("The sandbox setting of the thread was changed. `fno mail ask {name} \"...\"` opens it again with its recorded limits.");
+            }
             if matches!(
                 reason,
                 crate::codex_inject::ReviewStartError::Reason("permission-denied")
@@ -262,6 +286,7 @@ pub(crate) fn codex_resume_route(
     loaded: &dyn Fn() -> Result<Vec<String>, &'static str>,
     io: &dyn ViewportIo,
     ensure_daemon: &dyn Fn() -> bool,
+    by_person: bool,
 ) -> Option<i32> {
     if entry
         .get("harness")
@@ -276,9 +301,9 @@ pub(crate) fn codex_resume_route(
     // reboot the daemon is down too, so a failed delivery gets one ensure +
     // retry before the caller's failure stands.
     if entry.get("substrate").and_then(Value::as_str) == Some("thread") {
-        let mut code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+        let mut code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
         if code != 0 && ensure_daemon() {
-            code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+            code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
         }
         return Some(code);
     }
@@ -313,6 +338,7 @@ pub(crate) fn codex_resume_route(
                 io,
                 probe,
                 loaded,
+                by_person,
             ));
         }
     }
@@ -338,8 +364,9 @@ fn wake_loaded_thread(
     io: &dyn ViewportIo,
     probe: &dyn Fn(&str, u64) -> PaneProbe,
     loaded: &dyn Fn() -> Result<Vec<String>, &'static str>,
+    by_person: bool,
 ) -> i32 {
-    let code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+    let code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
     if code != 0 {
         return code;
     }
@@ -446,6 +473,7 @@ fn wake_loaded_thread(
 /// The production wake route: the real pane probe, the real loaded-thread
 /// read, the real mux shell-out. The seams in [`codex_resume_route`] stay for
 /// tests.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn codex_resume_wake_route(
     name: &str,
     entry: &Value,
@@ -455,6 +483,7 @@ pub(crate) fn codex_resume_wake_route(
     row_name: &str,
     identity: &[String],
     home: &AgentsHome,
+    by_person: bool,
 ) -> Option<i32> {
     let loaded = || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -486,6 +515,7 @@ pub(crate) fn codex_resume_wake_route(
         &loaded,
         &ShellViewportIo,
         &ensure_daemon,
+        by_person,
     )
 }
 
@@ -675,6 +705,26 @@ where
     }
 }
 
+/// Flip the row a revive just brought back to Live, matching on name AND
+/// session id. Returns whether a row matched.
+fn mark_revived_live(
+    home: &AgentsHome,
+    row_name: &str,
+    session_id: &str,
+) -> Result<bool, crate::state::StateError> {
+    crate::state::update_registry(&home.registry_json(), |reg| {
+        let mut flipped = false;
+        for entry in reg.entries.iter_mut() {
+            if entry.name == row_name && entry.harness_session_id.as_deref() == Some(session_id) {
+                entry.status = crate::AgentStatus::Live;
+                entry.exited_at = None;
+                flipped = true;
+            }
+        }
+        flipped
+    })
+}
+
 pub(crate) fn run_and_confirm_respawn_with_truth<F, S>(
     plan: &crate::reentry::ReentryPlan,
     name: &str,
@@ -729,7 +779,11 @@ where
         return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
     }
     if bg_resume {
-        let out = match command.output_bounded(LOCAL_SECS) {
+        // The background session may keep the pipes: they get one second
+        // after the exit, and the exit status still decides.
+        let out = match fno_proto::capture::settled(
+            command.output_bounded_after(LOCAL_SECS, std::time::Duration::from_secs(1)),
+        ) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
@@ -888,19 +942,7 @@ where
     // live again. Flip it under the registry lock, matching on name AND
     // session id; the binding fields stay untouched so mail and attach keep
     // resolving the same session.
-    let flip = crate::state::update_registry(&home.registry_json(), |reg| {
-        let mut flipped = false;
-        for entry in reg.entries.iter_mut() {
-            if entry.name == plan.name
-                && entry.harness_session_id.as_deref() == Some(plan.session_id.as_str())
-            {
-                entry.status = crate::AgentStatus::Live;
-                entry.exited_at = None;
-                flipped = true;
-            }
-        }
-        flipped
-    });
+    let flip = mark_revived_live(home, &plan.name, &plan.session_id);
     match flip {
         Ok(true) => {}
         Ok(false) => {
@@ -1083,6 +1125,7 @@ fn revive_parked_claude_session(
         crate::reentry::ReentryTransition::Resume,
         None,
         Some(cwd),
+        Some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -1588,7 +1631,6 @@ fn transcript_exists(claude_home: &ClaudeHome, uuid: &str) -> bool {
 /// The newest `custom-title` the user set on this transcript (what claude
 /// shows as the session name), or `None` when it has none.
 fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<String> {
-    use std::io::BufRead;
     let file = claude_home.project_dirs().iter().find_map(|projects| {
         std::fs::read_dir(projects)
             .ok()?
@@ -1598,22 +1640,7 @@ fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<Strin
                 path.is_file().then_some(path)
             })
     })?;
-    let reader = std::io::BufReader::new(std::fs::File::open(file).ok()?);
-    let mut title = None;
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("\"custom-title\"") {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if record["type"] == "custom-title" {
-            if let Some(text) = record["customTitle"].as_str().filter(|t| !t.is_empty()) {
-                title = Some(text.to_string());
-            }
-        }
-    }
-    title
+    crate::claude_drive::newest_custom_title(&file)
 }
 
 /// The row name a relaunch gives the session. A row that carries a real name
@@ -1672,7 +1699,7 @@ pub(crate) fn relaunch_exited_claude(
     let plan = crate::state::load_registry(&home.registry_json())
         .map_err(|e| e.to_string())
         .and_then(|registry| {
-            crate::reentry::resolve_reentry_with(
+            let plan = crate::reentry::resolve_reentry_with(
                 &registry,
                 row_name,
                 crate::reentry::ReentryTransition::Resume,
@@ -1680,7 +1707,12 @@ pub(crate) fn relaunch_exited_claude(
                 &crate::reentry::account_binding,
                 &unlisted,
                 Some(cwd),
-            )
+            );
+            if let Some(row) = registry.entries.iter().find(|row| row.name == row_name) {
+                let seen = plan.as_ref().map_err(String::as_str);
+                crate::claude_access::after_plan(home, row, seen);
+            }
+            plan
         });
     let plan = match plan {
         Ok(plan) => plan,
@@ -2010,6 +2042,17 @@ where
         }
         if let Err((code, _)) = revive(short_id, session_uuid) {
             return Some(code);
+        }
+        // The registry must read what the revive just made true.
+        let row_name = entry["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        if !matches!(mark_revived_live(home, row_name, session_uuid), Ok(true)) {
+            eprintln!(
+                "fno agent session resume: revived {name}, but no registry row carries \
+                 session {session_uuid}; the row still reads its old status."
+            );
         }
         revived = true;
     }

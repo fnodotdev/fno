@@ -1,5 +1,27 @@
-use super::{disposition_blockers_on_chain, Diagnosis};
+use super::{disposition_blockers_on_chain, gate_finding_blocks, Diagnosis};
 use std::collections::HashSet;
+
+/// The merge gate re-derives `blocking` from the 4 named `PrimitiveFields`
+/// plus `repeat` (Locked Decision 6): a historical primitive the producer
+/// already marked `repeat: true` must re-derive nonblocking here too, or
+/// the two copies of the one rule disagree.
+#[test]
+fn the_gate_agrees_with_the_producer_on_a_repeat_finding() {
+    use serde_json::json;
+    let not_repeated = json!({
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "has_required_fields": true,
+    });
+    assert!(gate_finding_blocks(&not_repeated));
+    let repeated = json!({
+        "category": "correctness",
+        "verdict": "CONFIRMED",
+        "has_required_fields": true,
+        "repeat": true,
+    });
+    assert!(!gate_finding_blocks(&repeated));
+}
 
 #[test]
 fn same_head_rerun_never_clears_a_fixed_finding() {

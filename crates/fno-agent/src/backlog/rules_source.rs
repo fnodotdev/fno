@@ -846,18 +846,20 @@ fn log_fires(cwd: &Path, ev: &crate::rules::Event, decision: &crate::rules::Deci
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    // Every prompt and tool call takes this lock, so the rows land after it.
+    let mut fresh = Vec::new();
     crate::announce::update_cursor(&root, "rules-seen", "doors", |seen| {
-        let mut dirty = false;
         for fire in &decision.fires {
             let key = format!("span:{}:{}:{}", fire.rule, ev.kind, ev.subjects.join(","));
-            if !seen.insert(key) {
-                continue;
+            if seen.insert(key) {
+                fresh.push(fire);
             }
-            dirty = true;
-            emit_fire_span(&journal, ev, fire, &trace_id);
         }
-        dirty
+        !fresh.is_empty()
     });
+    for fire in fresh {
+        emit_fire_span(&journal, ev, fire, &trace_id);
+    }
 }
 
 /// One `decision_span` per fire, `span_kind = "rule"`: the rows the rules
@@ -897,7 +899,9 @@ fn emit_fire_span(
 /// namespace `event_rules.rs` reads for the Stop rows.
 fn event_rule_flips(cwd: &Path) -> std::collections::HashMap<String, bool> {
     let mut out = std::collections::HashMap::new();
-    if let Some(table) = crate::agents_config::config_value_deep(cwd, &["event_rules"]) {
+    if let Some(table) =
+        crate::agents_config::authority(cwd, crate::trusted_config::TrustedKey::EventRules, None)
+    {
         if let Some(map) = table.as_table() {
             for (key, value) in map {
                 if let Some(flag) = value.as_bool() {

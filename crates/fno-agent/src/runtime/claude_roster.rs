@@ -49,6 +49,9 @@ pub struct ClaudeAgentRow {
     /// A native thread worker has no pane to scrape, so this field is the
     /// only witness that a prompt is up.
     pub waiting_for: Option<String>,
+    /// When the harness started the session (`startedAt`, epoch ms). The
+    /// one clock a finished row keeps once its transcript file is gone.
+    pub started_at_ms: Option<i64>,
 }
 
 impl ClaudeAgentRow {
@@ -62,6 +65,7 @@ impl ClaudeAgentRow {
             account: None,
             pid: None,
             waiting_for: None,
+            started_at_ms: None,
         }
     }
 
@@ -187,6 +191,13 @@ impl ClaudeAgentsSnapshot {
             && named
                 .iter()
                 .all(|row| row.state.as_deref().is_some_and(is_terminal_roster_state))
+    }
+
+    /// Some row the id names has not reached a terminal state.
+    pub(crate) fn lists_unfinished(&self, id: &str) -> bool {
+        self.rows_named(id)
+            .iter()
+            .any(|row| !row.state.as_deref().is_some_and(is_terminal_roster_state))
     }
 
     /// The one gate for an absence check. A presence check needs no gate.
@@ -502,6 +513,7 @@ fn agent_row(object: &serde_json::Map<String, Value>) -> Option<ClaudeAgentRow> 
     row.name = text_field(object, &["name"]);
     row.cwd = text_field(object, &["cwd"]);
     row.waiting_for = text_field(object, &["waitingFor", "waiting_for"]);
+    row.started_at_ms = crate::backlog::row_facts::int_field_in(object, "startedAt");
     Some(row)
 }
 

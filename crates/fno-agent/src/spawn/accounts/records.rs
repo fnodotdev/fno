@@ -15,6 +15,7 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::py_repr as py_repr_str;
+use crate::trusted_config::{TrustedFile, TrustedKey};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -758,9 +759,8 @@ pub(crate) fn resolve_repo_root(cwd: &Path) -> PathBuf {
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT").filter(|p| !p.is_empty()) {
         return crate::paths::resolve_loose(Path::new(&pin));
     }
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
     else {
         return cwd.to_path_buf();
@@ -803,6 +803,92 @@ fn pwd(cwd: &Path) -> PathBuf {
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// Every layer [candidates] names, lowest precedence first, parsed. A
+/// project layer's accounts keys narrow to what the machine config defines:
+/// it may pick a machine record or combo, or switch rotation off, and
+/// nothing more. Records, combos and failover come from the machine alone.
+pub(crate) fn layers(repo_root: Option<&Path>, cwd: &Path) -> Vec<(PathBuf, toml::Table)> {
+    let trusted = TrustedFile::from_env();
+    let machine = trusted.path().map(read_layer).unwrap_or_default();
+    let machine = extract_accounts_block(&machine)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for path in candidates(repo_root, cwd).into_iter().rev() {
+        let mut data = read_layer(&path);
+        if !trusted.is(&path) {
+            if let Some(block) = extract_accounts_block(&data) {
+                let narrowed = narrow_accounts(block, &machine, &path);
+                replace_accounts_block(&mut data, narrowed);
+            }
+        }
+        out.push((path, data));
+    }
+    out
+}
+
+/// One project layer's accounts block with each key it may not set dropped,
+/// each with one line naming it.
+fn narrow_accounts(block: &toml::Table, machine: &toml::Table, path: &Path) -> toml::Table {
+    let records = machine.get("records").and_then(toml::Value::as_array);
+    let combos = machine.get("combos").and_then(toml::Value::as_table);
+    let mut out = toml::Table::new();
+    for (name, value) in block {
+        let dotted = format!("accounts.{name}");
+        let Some(key) = TrustedKey::ALL.into_iter().find(|k| k.dotted() == dotted) else {
+            out.insert(name.clone(), value.clone());
+            continue;
+        };
+        let known = |id: &str| match key {
+            TrustedKey::AccountsActiveCombo => combos.is_some_and(|c| c.contains_key(id)),
+            _ => records.is_some_and(|r| r.iter().any(|rec| record_id(rec) == Some(id))),
+        };
+        let tight = key.tighten(machine.get(name.as_str()), value, &known);
+        if !tight.ignored {
+            if let Some(kept) = tight.value {
+                out.insert(name.clone(), kept);
+            }
+        } else if truthy(value) {
+            crate::agents_config::print_notes_once(&[key.ignored_note(path)]);
+        }
+    }
+    out
+}
+
+/// Put `block` where [extract_accounts_block] finds it, in place of every
+/// spelling the layer used.
+fn replace_accounts_block(data: &mut toml::Table, block: toml::Table) {
+    for key in ["accounts", "providers"] {
+        data.remove(key);
+        if let Some(toml::Value::Table(wrapper)) = data.get_mut("config") {
+            wrapper.remove(key);
+        }
+    }
+    data.insert("accounts".to_string(), toml::Value::Table(block));
+}
+
+/// The line a spawn that names `id` refuses with, when only a project layer
+/// defined that record and the machine config does not.
+pub fn ignored_record_note(repo_root: Option<&Path>, cwd: &Path, id: &str) -> Option<String> {
+    let trusted = TrustedFile::from_env();
+    let machine = trusted.path().map(read_layer).unwrap_or_default();
+    if block_records(&machine)
+        .iter()
+        .any(|r| record_id(r) == Some(id))
+    {
+        return None;
+    }
+    candidates(repo_root, cwd)
+        .into_iter()
+        .filter(|path| !trusted.is(path))
+        .find(|path| {
+            block_records(&read_layer(path))
+                .iter()
+                .any(|r| record_id(r) == Some(id))
+        })
+        .map(|path| TrustedKey::AccountsRecords.ignored_note(&path))
 }
 
 /// `loader._read_candidates`: config.toml then its settings.yaml sibling.
@@ -1069,8 +1155,7 @@ pub fn load(repo_root: Option<&Path>, cwd: &Path) -> Result<Accounts, LoadError>
     let mut merged = toml::Table::new();
     let mut merged_agents = toml::Table::new();
     let mut found_any = false;
-    for path in candidates(repo_root, cwd).iter().rev() {
-        let data = read_layer(path);
+    for (_, data) in layers(repo_root, cwd) {
         if let Some(block) = extract_accounts_block(&data) {
             found_any = true;
             for (k, v) in block {
@@ -1106,10 +1191,10 @@ pub fn load(repo_root: Option<&Path>, cwd: &Path) -> Result<Accounts, LoadError>
 
 /// `loader.known_account_ids`: every record id declared in any layer.
 pub fn known_account_ids(repo_root: Option<&Path>, cwd: &Path) -> BTreeSet<String> {
-    candidates(repo_root, cwd)
+    layers(repo_root, cwd)
         .iter()
-        .flat_map(|path| layer_records(path))
-        .filter_map(|r| record_id(&r).map(str::to_string))
+        .flat_map(|(_, data)| block_records(data))
+        .filter_map(|r| record_id(r).map(str::to_string))
         .collect()
 }
 
@@ -1131,8 +1216,8 @@ pub fn layer_records(path: &Path) -> Vec<toml::Value> {
 /// that skip a malformed record rather than lose the whole config.
 pub fn raw_records(repo_root: Option<&Path>, cwd: &Path) -> Vec<toml::Value> {
     let mut acc = Vec::new();
-    for path in candidates(repo_root, cwd).iter().rev() {
-        overlay_records(&mut acc, block_records(&read_layer(path)));
+    for (_, data) in layers(repo_root, cwd) {
+        overlay_records(&mut acc, block_records(&data));
     }
     acc
 }
@@ -1177,8 +1262,7 @@ pub fn load_combos(repo_root: Option<&Path>, cwd: &Path) -> Result<Vec<Combo>, L
     let mut merged: Vec<(String, toml::Value)> = Vec::new();
     let mut merged_records: Vec<toml::Value> = Vec::new();
     let mut malformed_top: Option<(PathBuf, &'static str)> = None;
-    for path in candidates(repo_root, cwd).iter().rev() {
-        let data = read_layer(path);
+    for (path, data) in layers(repo_root, cwd) {
         let Some(block) = extract_accounts_block(&data) else {
             continue;
         };
@@ -1301,9 +1385,8 @@ pub fn combo(
 
 /// `loader.load_active_combo`: the first layer naming one wins.
 pub fn load_active_combo(repo_root: Option<&Path>, cwd: &Path) -> Option<String> {
-    candidates(repo_root, cwd).iter().find_map(|path| {
-        let data = read_layer(path);
-        extract_accounts_block(&data)?
+    layers(repo_root, cwd).iter().rev().find_map(|(_, data)| {
+        extract_accounts_block(data)?
             .get("active_combo")
             .and_then(toml::Value::as_str)
             .filter(|s| !s.is_empty())

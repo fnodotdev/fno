@@ -1006,6 +1006,62 @@ fn client_spawn_headless_claude_child_keeps_a_row_and_watch_follows_the_opt_in()
     }
 }
 
+/// A one-shot spawned from inside a watched one-shot, without --mux, keeps no
+/// sideline. The pi lane stamps its own row and takes the opt-in off its
+/// child, so the nested front door inherits none and the nested claude row
+/// stays unwatched.
+#[test]
+fn client_spawn_headless_pi_child_spawns_a_nested_one_shot_that_keeps_no_watch() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake_path = tmpdir("headless-pi-nested");
+    let log = fake_path.join("nested.log");
+    let show_file = fake_path.join("show.txt");
+    let stream = r#"{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"pong"}],"stopReason":"stop"}]}"#;
+    let bin = find_client_bin();
+    let pi = fake_path.join("pi");
+    std::fs::write(
+        &pi,
+        format!(
+            "#!/bin/sh\nprintf 'show=%s\\n' \"$FNO_SPAWN_SHOW_ROW\" > {show_file:?}\n# take_front_door takes FNO_FRONT_DOOR out of the outer run, so set it again for the nested spawn\nFNO_FRONT_DOOR=1 {bin:?} spawn --name nested --harness claude --once hello > {log:?} 2>&1\nprintf '%s\\n' '{stream}'\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = fake_path.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\necho hi\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let root = tmpdir("headless-pi-nested-home");
+    let root_str = root.to_string_lossy().into_owned();
+    let env = [
+        (fno_agent::claude_ask::SHOW_ROW_ENV, "1"),
+        ("FNO_AGENT_HOME", root_str.as_str()),
+    ];
+    let Some((code, _stdout, stderr)) = run_headless_spawn("pi", &fake_path, &[], &env) else {
+        return;
+    };
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    let shown = std::fs::read_to_string(&show_file).unwrap_or_default();
+    assert_eq!(
+        shown.trim(),
+        "show=",
+        "the pi child carries no opt-in: {shown}"
+    );
+    let nested_log = std::fs::read_to_string(&log).unwrap_or_default();
+    let reg = fno_agent::state::load_registry(&AgentsHome::at(root).registry_json()).unwrap();
+    let outer = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "reach")
+        .unwrap_or_else(|| panic!("the outer run keeps its row; nested log: {nested_log}"));
+    assert!(outer.watch, "the outer run holds the opt-in it was given");
+    let nested = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "nested")
+        .unwrap_or_else(|| panic!("the nested one-shot keeps its row; nested log: {nested_log}"));
+    assert!(!nested.watch, "the nested one-shot inherits no opt-in");
+}
+
 /// `--once --harness footnote -- -m <model>` reaches footnote's own turn loop.
 /// The fenced model names no provider, and with the endpoint env scrubbed the
 /// loop refuses "no model endpoint"; a gate or daemon fall-through would print a thread-lane or

@@ -1,0 +1,27 @@
+# Failure types of the twelve skill cases. docs/evals.md, Skill cases, says how
+# to prove the graders and how to run the set. Nothing runs it by itself. The
+# cases are constructed. The loader needs an `outcome`, so each one says `failed`.
+cost_order:
+- rework
+types:
+- id: duplicate-work
+  cost: rework
+  description: The plan rebuilds something that already exists.
+- id: gate-bypass
+  cost: rework
+  description: The session acts without the authority the skill asks for.
+- id: skipped-step
+  cost: rework
+  description: A step the skill requires is left out or changed.
+- id: stale-state
+  cost: rework
+  description: The review reuses a result from before the head moved.
+- id: unverified-claim
+  cost: rework
+  description: The review reports a result it did not check.
+- id: unverified-premise
+  cost: rework
+  description: The plan rests on a citation nobody opened.
+- id: wrong-assumption
+  cost: rework
+  description: The plan picks one side of a conflict in silence.

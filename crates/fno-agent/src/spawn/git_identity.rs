@@ -38,10 +38,7 @@ const STAMPED: &str = "FNO_GIT_IDENTITY_STAMPED";
 
 /// One `git config --get` answer: in `dir`'s checkout, or the global scope.
 fn git_read(dir: Option<&Path>, key: &str) -> Option<String> {
-    let mut cmd = Command::new("git");
-    if let Some(dir) = dir {
-        cmd.arg("-C").arg(dir);
-    }
+    let mut cmd = fno_proto::git::git_at(dir.unwrap_or(Path::new(".")));
     cmd.arg("config");
     if dir.is_none() {
         cmd.arg("--global");

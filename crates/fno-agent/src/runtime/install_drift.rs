@@ -336,8 +336,7 @@ fn source_root(cwd: &Path, cache: Option<String>) -> Option<PathBuf> {
 
 /// One bounded git probe at the checkout root.
 fn git_out(root: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(root);
+    let mut cmd = fno_proto::git::git_at(root);
     for arg in args {
         cmd.arg(arg);
     }

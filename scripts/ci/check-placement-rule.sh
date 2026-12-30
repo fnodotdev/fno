@@ -86,6 +86,9 @@
 #      Claude Code's own file store, so the memory carveout must name that
 #      root to allow exactly it and nothing wider. Comparison only; no
 #      footnote state lands there.
+#      hooks/plan-location-guard.sh reads Claude Code's own settings for
+#      plansDirectory, and leaves its plan folder alone. Read-only; no
+#      footnote state lands there.
 #      scripts/metrics/port-order.sh reads the same transcripts: a 30-day
 #      scan counts `fno <command-group>` occurrences for the port-order
 #      table's use column. Read-only; footnote stores nothing there, and a
@@ -488,6 +491,7 @@ hooks/attest-model.sh
 hooks/write-gate.sh
 crates/fno-agent/src/runtime/hook/write_gate.rs
 hooks/lead-delegation-guard.sh
+hooks/plan-location-guard.sh
 hooks/session-start.sh
 hooks/target-stop-hook.sh
 hooks/worktree-setup.sh
@@ -525,6 +529,18 @@ crates/fno-agent/src/runtime/session_start_bytes_tests.rs
 crates/fno-agent/src/spawn/occupancy_classify_tests.rs
 crates/fno-agent/src/spawn/project_sandbox_tests.rs
 crates/fno-agent/src/spawn/spawn_promote_tests.rs
+# merge_architect_tests.rs and promise_tests.rs build a synthetic
+# `.claude/settings.local.json` fixture (`plans_fixture()`) to pin
+# `plansDirectory` deterministically for the shared plan-lookup tests; no
+# footnote state is written there.
+crates/fno-agent/src/gate/merge_architect_tests.rs
+crates/fno-agent/src/backlog/promise_tests.rs
+# exclude.rs writes `/.claude/worktrees/` into the clone's info/exclude so a
+# push never reads the harness's worktrees as dirty. It and its tests (with the
+# push contract test) name the path and write no footnote state there.
+crates/fno-agent/src/gate/exclude.rs
+crates/fno-agent/src/gate/exclude_tests.rs
+crates/fno-agent/src/gate/pr_push_tests.rs
 EOF
 )
 

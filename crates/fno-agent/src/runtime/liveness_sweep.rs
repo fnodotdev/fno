@@ -462,7 +462,8 @@ where
             // never idle death. The flip would strand the PR and free the
             // lane a duplicate spawn takes, so silence settles nothing here,
             // and a row stamped Orphaned under an earlier sweep recovers.
-            let new_status = if hosted {
+            // A worker that someone stopped keeps the status of that stop.
+            let new_status = if hosted || entry.is_stopped_on_purpose() {
                 None
             } else if measured == RowLiveness::Alive {
                 if entry.status == AgentStatus::Orphaned {
@@ -537,70 +538,72 @@ where
             // turns while its watcher polls - so neither roster absence nor
             // a quiet ladder may settle it. A row stamped Orphaned under an
             // earlier sweep recovers its seat, which the spawn gate counts.
-            let new_status =
-                if entry.status == AgentStatus::Exited && measured == RowLiveness::Alive {
-                    // The comeback: a row an earlier sweep stamped Exited whose
-                    // ladder now answers Alive (transcript writes landed past
-                    // the stamp) reads that stamp as falsified, never
-                    // terminal. Nothing else lifted it: org and the decide
-                    // door count live-ish roled rows, so the stamped lead's
-                    // role stayed gone until a human re-registered the session
-                    // by hand. A genuinely finished ask's transcript goes
-                    // quiet, so it never answers Alive here.
-                    out.recovered.push(entry.name.clone());
-                    out.updated.push(entry.name.clone());
-                    Some(AgentStatus::Live)
-                } else if entry.status == AgentStatus::Orphaned && pr_hold(entry) {
-                    out.updated.push(entry.name.clone());
-                    Some(AgentStatus::Live)
-                } else if pr_hold(entry) {
-                    None
-                } else if is_non_terminal(entry.status)
-                    && !bg_live(entry)
-                    && measured != RowLiveness::Alive
-                {
-                    // Roster absence alone may not outrank a positive running
-                    // marker: a live worker absent from a fresh or
-                    // root-scoped roster (a restart, an isolated account
-                    // root) kept its transcript advancing, and the exit stamp
-                    // this arm used to write dropped its role off the org
-                    // chart until a human re-registered. A genuinely finished
-                    // ask answers Unknown on the ladder (no heartbeat, no
-                    // working truth state) and still reaps here.
-                    out.updated.push(entry.name.clone());
-                    Some(AgentStatus::Exited)
-                } else if matches!(
-                    entry.status,
-                    AgentStatus::Live | AgentStatus::Ready | AgentStatus::Idle | AgentStatus::Busy
-                ) && roster_readable
-                    && bg_live(entry)
-                    && measured == RowLiveness::Unknown
-                {
-                    // a roster entry used to hold a claude row `live`
-                    // forever. Roster presence is weak evidence - a dead
-                    // supervisor can leave stale entries - so a row the shared
-                    // ladder answers `Unknown` on (no socket, no advancing
-                    // heartbeat, no working truth state) carries no positive
-                    // running-marker and goes `Orphaned` - never `Exited`,
-                    // silence never proves death. The flip needs a roster read
-                    // that SUCCEEDED: an unreadable roster is unknown liveness,
-                    // and orphaning a live worker on a transient instrumentation
-                    // failure is the false positive this arm must not produce.
-                    // Spawning is EXCLUDED: a row still coming up has had no
-                    // chance to produce any marker, so its silence is
-                    // meaningless (the same never-reap-something-still-coming-up
-                    // rule the sweep uses). An advancing heartbeat or a working
-                    // truth state answers Alive and blocks the flip (the
-                    // resurrected session). An Orphaned row is not re-visited
-                    // here (not live-ish), and gc still protects it: removal
-                    // needs positive corroboration, so a falsely-flipped live
-                    // worker keeps its transcript evidence and is never reaped.
-                    out.orphans.push(entry.name.clone());
-                    out.updated.push(entry.name.clone());
-                    Some(AgentStatus::Orphaned)
-                } else {
-                    None
-                };
+            let new_status = if entry.status == AgentStatus::Exited
+                && measured == RowLiveness::Alive
+                && !entry.is_stopped_on_purpose()
+            {
+                // The comeback: a row an earlier sweep stamped Exited whose
+                // ladder now answers Alive (transcript writes landed past
+                // the stamp) reads that stamp as falsified, never
+                // terminal. Nothing else lifted it: org and the decide
+                // door count live-ish roled rows, so the stamped lead's
+                // role stayed gone until a human re-registered the session
+                // by hand. A genuinely finished ask's transcript goes
+                // quiet, so it never answers Alive here.
+                out.recovered.push(entry.name.clone());
+                out.updated.push(entry.name.clone());
+                Some(AgentStatus::Live)
+            } else if entry.status == AgentStatus::Orphaned && pr_hold(entry) {
+                out.updated.push(entry.name.clone());
+                Some(AgentStatus::Live)
+            } else if pr_hold(entry) {
+                None
+            } else if is_non_terminal(entry.status)
+                && !bg_live(entry)
+                && measured != RowLiveness::Alive
+            {
+                // Roster absence alone may not outrank a positive running
+                // marker: a live worker absent from a fresh or
+                // root-scoped roster (a restart, an isolated account
+                // root) kept its transcript advancing, and the exit stamp
+                // this arm used to write dropped its role off the org
+                // chart until a human re-registered. A genuinely finished
+                // ask answers Unknown on the ladder (no heartbeat, no
+                // working truth state) and still reaps here.
+                out.updated.push(entry.name.clone());
+                Some(AgentStatus::Exited)
+            } else if matches!(
+                entry.status,
+                AgentStatus::Live | AgentStatus::Ready | AgentStatus::Idle | AgentStatus::Busy
+            ) && roster_readable
+                && bg_live(entry)
+                && measured == RowLiveness::Unknown
+            {
+                // a roster entry used to hold a claude row `live`
+                // forever. Roster presence is weak evidence - a dead
+                // supervisor can leave stale entries - so a row the shared
+                // ladder answers `Unknown` on (no socket, no advancing
+                // heartbeat, no working truth state) carries no positive
+                // running-marker and goes `Orphaned` - never `Exited`,
+                // silence never proves death. The flip needs a roster read
+                // that SUCCEEDED: an unreadable roster is unknown liveness,
+                // and orphaning a live worker on a transient instrumentation
+                // failure is the false positive this arm must not produce.
+                // Spawning is EXCLUDED: a row still coming up has had no
+                // chance to produce any marker, so its silence is
+                // meaningless (the same never-reap-something-still-coming-up
+                // rule the sweep uses). An advancing heartbeat or a working
+                // truth state answers Alive and blocks the flip (the
+                // resurrected session). An Orphaned row is not re-visited
+                // here (not live-ish), and gc still protects it: removal
+                // needs positive corroboration, so a falsely-flipped live
+                // worker keeps its transcript evidence and is never reaped.
+                out.orphans.push(entry.name.clone());
+                out.updated.push(entry.name.clone());
+                Some(AgentStatus::Orphaned)
+            } else {
+                None
+            };
             changes.push(ReconcileChange {
                 name: entry.name.clone(),
                 new_status,
@@ -766,7 +769,10 @@ where
         return (changes, recovered);
     }
     for entry in entries {
-        if entry.status != AgentStatus::Exited || entry.role_scope.is_none() {
+        if entry.status != AgentStatus::Exited
+            || entry.role_scope.is_none()
+            || entry.is_stopped_on_purpose()
+        {
             continue;
         }
         if !team_running(entry) || liveness(entry) != RowLiveness::Alive {
@@ -880,10 +886,14 @@ fn measure_worker(
     msgs: Option<&[serde_json::Value]>,
 ) -> WorkerReading {
     let context = transcript.and_then(|path| {
+        // Another worker's row: this process's env never applies, so the
+        // session-env layer stays None and the reading falls to the row's
+        // own model and cwd.
         crate::context_run::transcript_reading(
             path,
             entry.harness_session_id.as_deref().unwrap_or(""),
             std::path::Path::new(&entry.cwd),
+            None,
         )
         .ok()
     });
@@ -1087,8 +1097,11 @@ pub(crate) fn apply_reconcile_changes(
     crate::row_truth::apply_title_changes(r, entries, titles);
     // Stamp the derived CHILD/PEER word while the lock is held, so sideline
     // readers that cannot link fno-agent read the edge kind as a served
-    // fact instead of re-deriving it.
+    // fact instead of re-deriving it. Stamp the code beside it in the same
+    // lock window, so a row's code lands with its edge kind and no reader
+    // ever sees one without the other.
     crate::spawn_edge::stamp_lineage_kinds(r);
+    crate::spawn_edge::stamp_command_codes(r);
     applied
 }
 

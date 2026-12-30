@@ -396,6 +396,7 @@ impl Core {
                                 route: a.route.clone(),
                                 spawned_by_session: a.spawned_by_session.clone(),
                                 lineage_kind: a.lineage_kind.clone(),
+                                command_code: a.command_code.clone(),
                                 spawned_by_name: a.spawned_by_name.clone(),
                                 lineage_reason: a.lineage_reason.clone(),
                                 harness_session_id: a.harness_session_id.clone(),
@@ -405,7 +406,11 @@ impl Core {
                                 // Derived every build from the open portals; the row
                                 // stores no index of its own.
                                 portal: self.row_portal_marker(a),
-                                badge: if exited { None } else { a.badge },
+                                badge: if exited {
+                                    None
+                                } else {
+                                    a.badge.or_else(|| self.turn_badge(pid))
+                                },
                                 reason: if exited { None } else { a.reason.clone() },
                                 exited,
                                 result: None,
@@ -483,7 +488,7 @@ impl Core {
                                 // signal, but the vt reading is still real and
                                 // one field away: keep it so the client can
                                 // show activity when the badge goes quiet.
-                                pane_activity: pane_entry.map(|e| e.vt.shell_activity()),
+                                pane_activity: pane_entry.map(|e| e.vt.row_activity()),
                                 // Decorative on a pane-hosted row (its
                                 // reach focuses the pane); carried so the field
                                 // never lies about the row's capability.
@@ -507,6 +512,7 @@ impl Core {
                                 route: None,
                                 spawned_by_session: None,
                                 lineage_kind: None,
+                                command_code: None,
                                 spawned_by_name: None,
                                 lineage_reason: None,
                                 harness_session_id: None,
@@ -521,7 +527,7 @@ impl Core {
                                 // Derived every build from the open portals; the row
                                 // stores no index of its own.
                                 portal: self.portal_marker(Some(pid)),
-                                badge: None,
+                                badge: self.turn_badge(pid),
                                 reason: None,
                                 exited: pane_dead
                                     || e.is_some_and(|entry| entry.refused_worker.is_some()),
@@ -568,7 +574,7 @@ impl Core {
                                 // full agent with a live workload, so the row
                                 // carries the pane's OWN vt reading and the
                                 // drain-path activity stamp.
-                                pane_activity: e.map(|e| e.vt.shell_activity()),
+                                pane_activity: e.map(|e| e.vt.row_activity()),
                                 last_activity_age_s: e.map(|e| e.last_output.elapsed().as_secs()),
                                 updated_at: None,
                                 pr: None,
@@ -652,6 +658,7 @@ impl Core {
                         route: a.route.clone(),
                         spawned_by_session: a.spawned_by_session.clone(),
                         lineage_kind: a.lineage_kind.clone(),
+                        command_code: a.command_code.clone(),
                         spawned_by_name: a.spawned_by_name.clone(),
                         lineage_reason: a.lineage_reason.clone(),
                         harness_session_id: a.harness_session_id.clone(),
@@ -758,6 +765,7 @@ impl Core {
                         route: a.route.clone(),
                         spawned_by_session: a.spawned_by_session.clone(),
                         lineage_kind: a.lineage_kind.clone(),
+                        command_code: a.command_code.clone(),
                         spawned_by_name: a.spawned_by_name.clone(),
                         lineage_reason: a.lineage_reason.clone(),
                         harness_session_id: a.harness_session_id.clone(),
@@ -940,6 +948,7 @@ impl Core {
                 route: None,
                 spawned_by_session: None,
                 lineage_kind: None,
+                command_code: None,
                 spawned_by_name: None,
                 lineage_reason: None,
                 harness_session_id: None,

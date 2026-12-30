@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -50,6 +50,8 @@ pub(crate) struct Claim<'a> {
 #[derive(Debug)]
 pub(crate) enum ScopeError {
     Git(&'static str),
+    /// fno's own store could not give the diff.
+    Store(fno_agent::trust_coverage::NotRead),
     Journal(String),
     /// The range holds other files than the PR does on GitHub.
     Files {
@@ -64,6 +66,7 @@ impl std::fmt::Display for ScopeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Git(what) => write!(f, "git gave no answer for {what}"),
+            Self::Store(why) => write!(f, "the scoped diff could not be read: {why}"),
             Self::Journal(why) => write!(f, "the attestation journals could not be read: {why}"),
             Self::Files {
                 pr,
@@ -93,57 +96,28 @@ struct Identity {
     attester_conflict: Option<String>,
 }
 
-fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = Command::new("git");
+pub(super) fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = fno_proto::git::git_in(".");
     command.args(args);
     let out =
         crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(120)).ok()?;
     out.status.success().then_some(out.stdout)
 }
 
-fn git_text(args: &[&str]) -> Option<String> {
+pub(super) fn git_text(args: &[&str]) -> Option<String> {
     let text = String::from_utf8(git_bytes(args)?).ok()?;
     let text = text.trim().to_string();
     (!text.is_empty()).then_some(text)
 }
 
-/// The PR branch a review of this checkout belongs to. A reviewer worktree
-/// sits on a branch of its own at the tip of the PR branch it tracks, so it
-/// answers the upstream's name, the one GitHub reports. An author worktree
-/// has commits ahead of its upstream, and a fresh one tracks the base: both
-/// answer the local name. A detached HEAD answers none. The receipt and the
-/// emit both take the branch from here, so they cannot disagree. The base is
-/// read only for a checkout at the tip of an upstream with another name, so
-/// an author emit, pushed or not, needs no network read.
+/// The PR branch a review of this checkout belongs to: the shared rule of
+/// [`fno_agent::review_refusal::pr_branch`]. A detached HEAD has none.
 fn pr_branch_with(
     git: impl Fn(&[&str]) -> Option<String>,
     base_branch: impl FnOnce() -> Result<String, ScopeError>,
 ) -> Result<String, ScopeError> {
-    let local = git(&["rev-parse", "--abbrev-ref", "HEAD"])
-        .filter(|b| b != "HEAD")
-        .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))?;
-    let upstream = git(&[
-        "rev-parse",
-        "--abbrev-ref",
-        "--symbolic-full-name",
-        "@{upstream}",
-    ]);
-    let Some((_, name)) = upstream.as_deref().and_then(|u| u.split_once('/')) else {
-        return Ok(local);
-    };
-    if name == local {
-        return Ok(local);
-    }
-    if git(&["rev-list", "--count", "@{upstream}..HEAD"]).as_deref() != Some("0") {
-        return Ok(local);
-    }
-    let base = base_branch()?;
-    let base = base.strip_prefix("origin/").unwrap_or(&base);
-    Ok(if name == base {
-        local
-    } else {
-        name.to_string()
-    })
+    fno_agent::review_refusal::pr_branch(git, base_branch)?
+        .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))
 }
 
 fn pr_branch(
@@ -174,6 +148,24 @@ fn receipt_file(head: &str, session: &str) -> String {
         })
         .collect();
     format!("{head}-{safe}.json")
+}
+
+/// This session's own receipt for `head`, read back exactly as `run()`
+/// wrote it: the base, head and diff_sha256 it actually served. The one
+/// caller that needs the exact scope a round read, after the fact, reads
+/// this instead of re-deriving a base independently.
+fn find_receipt(dir: &Path, head: &str, session: &str) -> Option<Receipt> {
+    let text = std::fs::read_to_string(dir.join(receipt_file(head, session))).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// When `session` last read the review diff at `head`. Each read writes the
+/// receipt again, so the file's own time is the time of the last read.
+pub(crate) fn read_at_ms(head: &str, session: &str) -> Option<i64> {
+    let path = receipts_dir()?.join(receipt_file(head, session));
+    let at = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(at.as_millis()).ok()
 }
 
 /// The receipt files that any session holds for this head.
@@ -391,13 +383,53 @@ fn print_line(line: Result<String, ScopeError>) -> i32 {
     }
 }
 
-pub(crate) fn serve(scope: &Scope) -> Option<Served> {
+/// `--receipt`: the exact base, head and diff hash this session's own
+/// `fno do review read` already served for the current HEAD, read back
+/// from the receipt rather than re-derived. Nothing is recorded.
+fn print_receipt() -> i32 {
+    let Some(head) = git_text(&["rev-parse", "HEAD"]) else {
+        eprintln!("error: git gave no answer for HEAD. Run fno do review read");
+        return 3;
+    };
+    let Some(session) = attester_session() else {
+        eprintln!("error: cannot resolve this session's identity, so no receipt can be read");
+        return 3;
+    };
+    let Some(dir) = receipts_dir() else {
+        eprintln!("error: this session has no receipt for this head. Run fno do review read");
+        return 3;
+    };
+    let Some(receipt) = find_receipt(&dir, &head, &session) else {
+        eprintln!("error: this session has no receipt for this head. Run fno do review read");
+        return 3;
+    };
+    println!("base_sha {}", receipt.base);
+    println!("head_sha {}", receipt.head);
+    println!("diff_sha256 {}", receipt.diff_sha256);
+    0
+}
+
+/// The scoped diff. For a repo on GitHub it comes from fno's own git store. A
+/// bounded worker cannot write that store and reads the daemon's diff, so this
+/// one is the local diff and serves its local receipt.
+pub(crate) fn serve(scope: &Scope) -> Result<Served, ScopeError> {
+    const GIT: ScopeError = ScopeError::Git("the scoped diff");
     let range = format!("{}..{}", scope.base, scope.head);
-    let diff = git_bytes(&["diff", &range])?;
-    let names = String::from_utf8(git_bytes(&["diff", "--name-only", &range])?).ok()?;
+    let cwd = std::env::current_dir().map_err(|_| ScopeError::Git("the current folder"))?;
+    // First, because in a partial clone this read fetches the files.
+    let local = git_bytes(&["diff", &range]).ok_or(GIT)?;
+    let own = fno_agent::trust_coverage::diff_between(&cwd, &scope.base, &scope.head);
+    let (diff, names) = match own {
+        Some(own) => own.map_err(ScopeError::Store)?,
+        None => {
+            let names = git_bytes(&["diff", "--name-only", &range]).ok_or(GIT)?;
+            (local, names)
+        }
+    };
+    let names = String::from_utf8(names).map_err(|_| GIT)?;
     let sha = format!("{:x}", Sha256::digest(&diff));
     let files = names.lines().map(str::to_string).collect();
-    Some(Served { diff, sha, files })
+    Ok(Served { diff, sha, files })
 }
 
 /// The refusal text when the receipt does not vouch for this session, head
@@ -447,7 +479,13 @@ pub(crate) fn emit_refusal(session: &str, claim: &Claim<'_>) -> Option<String> {
             return Some(format!("a clean code-review pass needs a receipt from `fno do review read`, and {error}. Run it again once git and the journals answer."));
         }
     };
-    let fresh = serve(&scope).map(|served| served.sha);
+    let fresh = match serve(&scope) {
+        Ok(served) => Some(served.sha),
+        Err(ScopeError::Store(why)) => {
+            return Some(format!("a clean code-review pass needs the scoped diff again, and it could not be read: {why}"));
+        }
+        Err(_) => None,
+    };
     check(receipt.as_ref(), session, &scope, fresh.as_deref(), claim)
 }
 
@@ -523,7 +561,8 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
-const HELP: &str = "Usage: fno do review read [--base | --print-branch]
+const HELP: &str =
+    "Usage: fno do review read [--base | --print-branch | --receipt | --resolve [<review args>]]
 
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
@@ -541,10 +580,19 @@ const HELP: &str = "Usage: fno do review read [--base | --print-branch]
   name, and records nothing. A reviewer worktree at the tip of the PR branch
   it tracks prints that branch; any other checkout prints its own branch.
 
+  --receipt prints this session's existing receipt for the current HEAD as
+  `base_sha`, `head_sha` and `diff_sha256`, read back exactly as served, and
+  records nothing. With no receipt for this head, it refuses.
+
+  --resolve takes the arguments of /fno:review and answers its mechanical
+  questions: the mode, the level, the range, whether the diff is empty, the
+  rounds left, and the reference to open next. It records nothing, so it
+  never stands in for a review.
+
   A clean code-review attestation needs this receipt. The receipt proves the
   diff was served to this session. It does not prove it was read.
 
-Exit codes: 0 served and recorded, 2 bad usage, 3 git, the journals or the
+Exit codes: 0 served and recorded, 2 bad usage or a refused request, 3 git, the journals or the
 session identity gave no answer, or the range is not the PR.
 ";
 
@@ -553,15 +601,23 @@ pub fn run(args: &[OsString]) -> i32 {
         print!("{HELP}");
         return 0;
     }
+    if let [flag, rest @ ..] = args {
+        if flag == "--resolve" {
+            return super::review_resolve::run(rest);
+        }
+    }
     if args == ["--base"] {
         return print_line(recorded_base());
     }
     if args == ["--print-branch"] {
         return print_line(pr_branch(recorded_base));
     }
+    if args == ["--receipt"] {
+        return print_receipt();
+    }
     if !args.is_empty() {
         eprintln!(
-            "error: this command takes only --base or --print-branch; the scope comes from git"
+            "error: this command takes only --base, --print-branch, --receipt or --resolve; the scope comes from git"
         );
         return 2;
     }
@@ -576,9 +632,12 @@ pub fn run(args: &[OsString]) -> i32 {
             return 3;
         }
     };
-    let Some(served) = serve(&scope) else {
-        eprintln!("error: git gave no answer for the scoped diff");
-        return 3;
+    let served = match serve(&scope) {
+        Ok(served) => served,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return 3;
+        }
     };
     // Asked first, so what this session reads is what the daemon vouches for.
     let bounded = fno_agent::trust_store::is_bounded();
@@ -760,5 +819,18 @@ mod tests {
     #[test]
     fn receipt_file_names_carry_head_and_a_safe_session() {
         assert_eq!(receipt_file("h", "a/b c"), "h-a_b_c.json");
+    }
+
+    #[test]
+    fn find_receipt_reads_back_exactly_what_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = receipt();
+        std::fs::write(
+            tmp.path().join(receipt_file(&r.head, &r.session)),
+            serde_json::to_string(&r).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(find_receipt(tmp.path(), &r.head, &r.session), Some(r));
+        assert_eq!(find_receipt(tmp.path(), "nope", "s1"), None);
     }
 }

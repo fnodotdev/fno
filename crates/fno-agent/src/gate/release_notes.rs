@@ -38,9 +38,7 @@ const AREA_ORDER: [&str; 6] = ["mux", "backlog", "agents", "review", "merge", "g
 /// git in `source`, None on any failure - a failed read degrades the notes,
 /// it never fails the update check.
 fn git(source: &Path, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(source)
+    let output = fno_proto::git::git_at(source)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;

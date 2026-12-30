@@ -436,6 +436,15 @@ pub fn deprecated_auto_merge(out: &mut String) {
         } else {
             "none"
         };
+        if reads_as == "dispatch"
+            && !crate::trusted_config::is_machine_file(std::path::Path::new(&candidate))
+        {
+            let _ = writeln!(
+                out,
+                "warn: {candidate} sets the deprecated `dispatch.auto_merge`.\n      It is ignored: a project file can withhold the merge grant and never give it.\n      Migrate: fno config unset dispatch.auto_merge{flag}"
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "warn: {candidate} sets the deprecated `dispatch.auto_merge`.\n      It reads as `auto_merge.grant = \"{reads_as}\"` for one release.\n      Migrate: fno config set auto_merge.grant {reads_as}{flag} && fno config unset dispatch.auto_merge{flag}"
@@ -449,6 +458,17 @@ pub fn deprecated_dispatch_harness(out: &mut String) {
         let Some(value) = legacy.get("harness") else {
             continue;
         };
+        let reads_as = match super::truthy(value).then(|| py_str(value)) {
+            Some(shown) if !shown.trim().is_empty() => shown.trim().to_string(),
+            _ => "claude".to_string(),
+        };
+        if !crate::trusted_config::is_machine_file(std::path::Path::new(&candidate)) {
+            let _ = writeln!(
+                out,
+                "warn: {candidate} sets the deprecated `dispatch.harness`.\n      It is ignored: a project file does not change how an agent starts.\n      Migrate: fno config set agents.profiles.target.provider {reads_as} && fno config unset dispatch.harness{flag}"
+            );
+            continue;
+        }
         let masked = scope
             .get("agents")
             .and_then(|a| a.get("profiles"))
@@ -463,15 +483,6 @@ pub fn deprecated_dispatch_harness(out: &mut String) {
             );
             continue;
         }
-        let shown = if super::truthy(value) {
-            py_str(value)
-        } else {
-            String::new()
-        };
-        let reads_as = match shown.trim() {
-            "" => "claude".to_string(),
-            other => other.to_string(),
-        };
         let _ = writeln!(
             out,
             "warn: {candidate} sets the deprecated `dispatch.harness`.\n      It reads as the fallback harness rung for one release, below the stage table.\n      Migrate: fno config set agents.profiles.target.provider {reads_as}{flag} && fno config unset dispatch.harness{flag}"

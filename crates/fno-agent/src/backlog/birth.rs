@@ -52,6 +52,10 @@ pub(crate) fn truthy_value(value: &Value) -> bool {
 /// The config candidates walk for one nested key, first hit wins. Best-effort:
 /// a missing or unparseable file contributes nothing.
 fn config_flag(keys: &[&str]) -> Option<Value> {
+    if keys == ["autonomy", "enabled"] {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        return Some(Value::Bool(crate::agents_config::autonomy_enabled(&cwd)));
+    }
     for doc in super::settings::config_candidates() {
         let mut cur = &doc;
         let mut found = true;
@@ -113,9 +117,8 @@ pub(crate) fn display_name(root: &Path) -> String {
             return name;
         }
     }
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(root)
         .args(["config", "user.name"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {

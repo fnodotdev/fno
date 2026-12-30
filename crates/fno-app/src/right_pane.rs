@@ -269,7 +269,8 @@ fn hash_id(id: &str) -> u64 {
 
 /// Whether the panel takes a column in this view.
 pub fn mounted(root: &Root) -> bool {
-    root.right.saved.open
+    root.watching_host().is_none()
+        && root.right.saved.open
         && matches!(
             root.main,
             MainView::Chat | MainView::Terminal | MainView::Diff
@@ -375,7 +376,7 @@ pub enum DiffFailed {
 /// branch, working tree included; against HEAD when no remote base reads.
 fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     let git = |args: &[&str]| {
-        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+        std_output(fno_proto::git::git_at(cwd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -386,13 +387,8 @@ fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
     let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
         .and_then(|up| git(&["merge-base", "HEAD", &up]))
         .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(
-        Proc::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["diff", "--numstat", &base]),
-    )
-    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "--numstat", &base]))
+        .map_err(|e| DiffFailed::Git(e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().next().unwrap_or("git diff failed");
@@ -434,7 +430,7 @@ pub enum DiffLine {
 /// apply: not a repo, or git's first stderr line.
 pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
     let git = |args: &[&str]| {
-        std_output(Proc::new("git").arg("-C").arg(cwd).args(args))
+        std_output(fno_proto::git::git_at(cwd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -445,13 +441,8 @@ pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
     let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
         .and_then(|up| git(&["merge-base", "HEAD", &up]))
         .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(
-        Proc::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["diff", "-U3", &base]),
-    )
-    .map_err(|e| DiffFailed::Git(e.to_string()))?;
+    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "-U3", &base]))
+        .map_err(|e| DiffFailed::Git(e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err.lines().next().unwrap_or("git diff failed");
@@ -648,6 +639,9 @@ fn tidy_path(p: &str) -> String {
 pub fn start(cx: &mut Context<Root>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         let want = this.update(cx, |root, _| {
+            if root.watching_host().is_some() {
+                return None;
+            }
             let views: Vec<String> = root
                 .right
                 .saved
@@ -1022,7 +1016,7 @@ fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
             ));
             if let Some((used, total)) = a.context_tokens {
                 out = out.child(ui::text(
-                    format!("{} / {}", tokens(used), tokens(total)),
+                    format!("{} / {}", ui::count(used), ui::count(total)),
                     Role::Fact,
                     p,
                 ));
@@ -1038,19 +1032,6 @@ fn context_card(a: &AgentRow, p: &Palette) -> (String, Option<usize>, Div) {
         }
     };
     ("Context".into(), None, body)
-}
-
-/// A token count the way the title bar reads them: 620k, 1M.
-fn tokens(n: u64) -> String {
-    if n >= 1_000_000 && n % 1_000_000 == 0 {
-        format!("{}M", n / 1_000_000)
-    } else if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{}k", n / 1_000)
-    } else {
-        n.to_string()
-    }
 }
 
 fn outputs_card(

@@ -7,6 +7,12 @@
 # nothing and arms nothing.
 set -uo pipefail
 
+# Nobody on this machine has joined fno: a hook adds nothing to the session.
+# Layout: crates/fno-agent/src/backlog/join_marker.rs.
+if [[ -n "${FNO_HOOK_CONTEXT:-}" && -z "${FNO_AGENT_SELF:-}" ]]; then
+  compgen -G "${FNO_AGENT_HOME:-${HOME:-}/.fno/agents}/sessions/*/*/joined" >/dev/null || exit 0
+fi
+
 # Survive a caller env with no usable PATH (see worktree-write-protect.sh).
 PATH="${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
@@ -21,5 +27,5 @@ hook_overloaded && exit 0
 
 input="$(cat 2>/dev/null || true)"
 [[ -n "$input" ]] || exit 0
-printf '%s' "$input" | hook_run_optional fno-agent hook prompt 2>/dev/null
+printf '%s' "$input" 2>/dev/null | hook_run_optional fno-agent hook prompt 2>/dev/null
 exit 0

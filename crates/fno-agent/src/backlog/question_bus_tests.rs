@@ -80,6 +80,22 @@ fn a_question_crosses_machines_and_its_close_follows() {
     assert_eq!(beat(remote, &a).unwrap().copied, 1);
     assert_eq!(climbs(&fold(&a.index()).asked["q-1@hostb"]), 1);
 
+    // B's top lead keeps the row: a new stamp and no climb. A's copy takes the
+    // stamp, so the row stays off A's board while a lead holds it.
+    let mut kept = climbed;
+    *kept.pointer_mut("/ts").unwrap() = json!(chrono::Utc::now().to_rfc3339());
+    let data = kept.pointer_mut("/data").and_then(Value::as_object_mut);
+    let rung = json!({"level": "higher", "holder_session": "s-top"});
+    data.unwrap().insert("rung".into(), rung);
+    crate::provider_cap::append_questions_row(&b.index(), &kept).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().published, 1);
+    assert_eq!(beat(remote, &a).unwrap().copied, 1);
+    let copy = fold(&a.index()).asked.remove("q-1@hostb").unwrap();
+    assert_eq!(copy.pointer("/ts"), kept.pointer("/ts"));
+    assert!(!crate::question_ladder::envelope_on_board(&copy));
+    assert_eq!(beat(remote, &b).unwrap().published, 0);
+    assert_eq!(beat(remote, &a).unwrap().copied, 0);
+
     // B closes it; the close publishes and A's copy follows.
     let close = json!({"ts": "2026-10-27T00:01:00Z", "type": "operator_question_closed",
             "source": "test", "data": {"question_id": "q-1", "answer": "yes"}});

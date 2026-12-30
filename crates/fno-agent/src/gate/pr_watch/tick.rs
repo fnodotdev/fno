@@ -312,7 +312,7 @@ impl Seams for Live {
             });
         };
         let program = argv.remove(0);
-        let out = clock::run(Call {
+        let out = clock::run_settled(Call {
             program: std::ffi::OsStr::new(&program),
             args: &argv,
             stdin: None,
@@ -444,7 +444,7 @@ impl Seams for Live {
     }
 
     fn merge(&self, pr: i64, cwd: &Path) -> Result<Value, DoorError> {
-        clock::door(
+        clock::door_settled(
             &["authorized-merge"],
             Some(
                 &json!({"op": "merge", "argv": [pr.to_string()], "authority": "durable_grant", "cwd": cwd}),
@@ -664,15 +664,12 @@ fn registered_checkout_from_pin(text: &str) -> Option<PathBuf> {
 }
 
 fn origin_url(root: &Path) -> Option<String> {
-    let child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    use crate::bounded_cmd::OutputBounded;
+    // A cut read is an Err, so it reads unknown, never a known origin.
+    let out = fno_proto::git::git_at(root)
         .args(["config", "--get", "remote.origin.url"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .ok()?;
-    let out = child.wait_with_output().ok()?;
     let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !url.is_empty()).then_some(url)
 }
@@ -1430,12 +1427,17 @@ fn phase_recovery(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     Ok(())
 }
 
+/// Seconds of the watchdog slice kept back from the child's own budget.
+const WATCHDOG_ANSWER_MARGIN_S: f64 = 2.0;
+
 fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("watchdog");
     let interval = t.interval;
     t.watchdog_interval = interval;
     let left = clock::left().unwrap_or(0.0);
-    let budget = format!("{left:.1}");
+    // The child plans inside the slice less its spawn, answer and exit, so a
+    // full pass answers before the door cuts it.
+    let budget = format!("{:.1}", (left - WATCHDOG_ANSWER_MARGIN_S).max(0.0));
     let answer = match clock::door(
         &["census", "watchdog-tick", "--budget-s", &budget],
         None,
@@ -1487,9 +1489,10 @@ fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         int("recoverable_applied"),
         int("recoverable_remaining"),
     );
-    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining}");
+    let steps = text("steps");
+    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     let detail =
-        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining}");
+        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     t.live
         .emitter
         .row("watchdog", interval, acted, None, Some(&detail));

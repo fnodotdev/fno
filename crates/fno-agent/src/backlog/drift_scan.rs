@@ -386,9 +386,8 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
     if let Some(hit) = memo.get(cwd) {
         return hit.clone();
     }
-    let probe = std::process::Command::new("git")
+    let probe = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--git-common-dir"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS);
     let hit = match probe {
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {

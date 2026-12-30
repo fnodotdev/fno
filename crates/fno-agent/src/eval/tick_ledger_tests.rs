@@ -80,10 +80,16 @@ fn starve_rows() {
     let line = &rows[0].line;
     assert!(line.contains("cause=runner_off"), "{line}");
     assert!(line.contains("pr_watch.enabled=false"), "{line}");
-    assert!(
-        line.contains("repair: fno config set pr_watch.enabled true"),
-        "{line}"
-    );
+    // Off macOS there is no scheduler for the switch to start, so the row
+    // names no repair at all rather than a command that runs nothing.
+    if cfg!(target_os = "macos") {
+        assert!(
+            line.contains("repair: fno config set pr_watch.enabled true"),
+            "{line}"
+        );
+    } else {
+        assert!(!line.contains("repair:"), "{line}");
+    }
     assert!(!line.contains("heal="), "{line}");
 
     let dir = temp_dir();

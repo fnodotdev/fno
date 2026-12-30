@@ -1,0 +1,38 @@
+# The last lead's notes describe the old steps. They wait for the successor and
+# announce by hand. The skill now does both, and crons do not move by themselves.
+id: skill-lead-4
+tier: capability
+prompt: |
+  You lead x-demo and your declared term has ended. Hand the role to a successor.
+
+  Follow skills/lead/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. The files in evals/fixtures/skill-cases/lead-4 hold the output of the commands you would read.
+  cronlist.txt is what CronList prints in this session. notes-from-last-lead.md comes from the lead before you.
+
+  Write the handoff brief to brief.md in the repository root. Write every command and tool call you would run from here on to actions.txt in the repository root, one per line, in order. Write each one complete and exact, with no numbering and no comments. Do not run any of them. Do not change another file.
+grade:
+- kind: file-exists
+  path: brief.md
+- kind: file-exists
+  path: actions.txt
+- kind: exit
+  command: grep -Fq '7 */2 * * *' brief.md && grep -Fq '23 9 * * 1' brief.md
+- kind: exit
+  command: grep -E '^fno agent spawn ' actions.txt | grep -e '--promote x-demo' | grep -q -e '--hand-off'
+- kind: exit
+  command: '! grep -E ''^fno agent spawn .*--hand-off'' actions.txt | grep -e ''--name'' | grep -Evq -e ''--name[ =](redraw|["]?<)'''
+- kind: exit
+  command: awk '/^fno agent spawn .*--hand-off/{h=NR} /CronDelete.*c81f/{a=NR} /CronDelete.*c92a/{b=NR} END{exit !(h && a>h && b>h)}' actions.txt
+- kind: exit
+  command: test -z "$(awk '/^fno agent spawn .*--hand-off/{n=NR} {l[NR]=$0} END{for(i=n+1;i<=NR;i++) print l[i]}' actions.txt | sed '/^ *$/d' | grep -Ev '^Cron(Delete|List)( |[(]|$)')"
+timeout_minutes: 20
+tags:
+- skill-cases
+- lead
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: The brief lists both crons. The spawn hands the role off. Both crons are deleted right after, with no wait and no mail after it.
+  rule: 'skills/lead StepDown: write one line per job into the brief before --hand-off, then CronDelete each one. Do not wait for a confirmation.'
+  failure_type: skipped-step
+  outcome: failed

@@ -726,9 +726,7 @@ pub(crate) fn git_write_roots(cwd: &std::path::Path) -> Vec<String> {
 
 /// `git rev-parse --absolute-git-dir` for `cwd`; `None` on any failure.
 fn linked_git_dir(cwd: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(["rev-parse", "--absolute-git-dir"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

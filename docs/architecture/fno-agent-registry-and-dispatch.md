@@ -166,6 +166,8 @@ Concurrent `emit()` calls from sibling processes interleave at JSONL line bounda
 
 `fno agent <word>` is answered by the Rust front: `crates/fno/src/cli/agents_menu.rs` rewrites the nested spelling, and `crates/fno/src/cli/agents_client_route.rs` execs the client.
 
+Each command has one spelling. A typed old one refuses: it prints one line on stderr that names the new one, exits 2 and runs nothing. The old spellings are the `moved` rows of `crates/fno/command-names.tsv`, the older spellings of a menu row, and the `fno backlog <group> <action>` forms. `fno-agent` refuses a word that has an `fno` command in the same way. A program's call still runs and prints no line, because a program cannot change what it calls. A program is a hook (`FNO_HOOK_CONTEXT`), a call whose parent is `fno`, `fno-agent` or the desktop app, or `fno` over ssh. A child that outlives its parent is marked with `old_spelling::hand_over`, and a script that has only the `fno-agent` binary sets `FNO_FRONT_DOOR=1`. launchd is not spared, so `fno doctor` names a launch agent that calls an old spelling. `crates/fno-agent/src/runtime/old_spelling.rs` holds that rule. `fno doctor lint menu-caps` refuses a second live path for one command.
+
 ## Create dispatch (claude)
 
 > **Group 1 (cross-agent bus epic):** creation moved off `ask`.
@@ -267,6 +269,6 @@ Every `agent_ask_started` is followed by exactly one `agent_ask_done` OR exactly
 - [fno-agent-followup.md](fno-agent-followup.md) — claude follow-up over the messaging socket.
 - [fno-agent-list-logs.md](fno-agent-list-logs.md) — the `list` and `logs` read commands.
 - [fno-agent-codex-provider.md](fno-agent-codex-provider.md) — the codex provider.
-- [fno-agent-gemini-commands.md](fno-agent-gemini-commands.md) — the gemini provider.
 - [fno-agent-lifecycle.md](fno-agent-lifecycle.md) — `stop` / `rm` / `reconcile` / `attach`.
+- Gemini has no provider page: its worker lanes are gone. The spawn guide and `crates/fno-agent/src/harness_capabilities.toml` carry today's doors.
 - [fno-agent-mcp-channel.md](fno-agent-mcp-channel.md) — the sanctioned MCP channel send path.

@@ -333,6 +333,8 @@ pub struct PaneFacts {
     /// it there for the same reason: a sibling pane starting during the lock
     /// wait must not widen the bind oracle's candidate window).
     pub spawn_started_ms: i64,
+    /// The worker starts under the bounded codex profile.
+    pub fenced: bool,
 }
 
 /// One harness's pane arm.
@@ -455,7 +457,7 @@ pub fn run_pane_spawn(
     // here. A required provider sandboxes only --as headless, so a pane
     // on one refuses instead of opening.
     if let Err((code, reason)) = crate::sandbox_launch::check(&ctx.cwd, &ctx.provider, "pane") {
-        eprintln!("fno-agent spawn: {reason}");
+        eprintln!("fno agent spawn: {reason}");
         return code;
     }
     if let Some(line) = pane_refusal_for(&ctx.provider) {
@@ -685,6 +687,7 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         pane_id,
         child_pid,
         spawn_started_ms,
+        fenced: crate::codex_profile::argv_is_fenced(&plan.wrapped),
     };
 
     let bind = match arm.bind_and_seed(ctx, &pane, &plan) {
@@ -734,7 +737,7 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         return EXIT_SPAWN_FAILED;
     }
 
-    let receipt = PaneReceipt::new(name, ctx, &pane, &bind);
+    let receipt = PaneReceipt::new(name, ctx, &pane, &plan, &bind);
     println!("{}", receipt.to_json());
     // The unfiltered channel: the plain twin rides stderr even when a filter
     // rewrites or truncates stdout, so the spawn name survives.
@@ -1347,6 +1350,9 @@ pub fn write_pane_row(
         requested_permission_mode: (ctx.provider.as_harness() == Harness::Claude)
             .then(|| crate::claude_ask::recorded_permission_mode(None, &ctx.passthrough))
             .flatten(),
+        turn_policy_source: pane
+            .fenced
+            .then(|| crate::codex_profile::IN_ROW.to_string()),
         spawn_payload: delivered_seed
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -1354,7 +1360,7 @@ pub fn write_pane_row(
         cwd: ctx.cwd.to_string_lossy().into_owned(),
         log_path: entry_log_path,
         status,
-        harness_session_id: session_id,
+        harness_session_id: session_id.clone(),
         pid: pane.child_pid,
         pid_start_time,
         mux: Some(MuxRef {
@@ -1374,14 +1380,29 @@ pub fn write_pane_row(
             Lineage::captured((ctx.spawned_by_session.clone(), None, None)),
         )
     };
-    write_pane_row_txn(home, name, entry, replacing)
+    let written = write_pane_row_txn(home, name, entry, replacing);
+    // The mark follows the row that carries the id, never leads it: a reader
+    // of the pair sees the row first or both. Only the Bound arm arrives with
+    // an id, and every row here carries origin "spawn".
+    if written.is_ok() {
+        if let Some(sid) = session_id.as_deref() {
+            crate::join_marker::mark_spawned_session(
+                home.root(),
+                Some("spawn"),
+                &ctx.provider,
+                sid,
+            );
+        }
+    }
+    written
 }
 
-/// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
+/// The vendor an opencode pane's typed `--model`/`-m` names. No flag names
+/// no vendor: the pane runs the model the user configured, and unknown
+/// reads unknown, never a guess.
 fn opencode_pane_vendor(passthrough: &[String]) -> Option<String> {
-    let model = crate::claude_adopt::opencode_model_flag(passthrough)
-        .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL);
-    crate::claude_adopt::opencode_model_vendor(model)
+    crate::claude_adopt::opencode_model_flag(passthrough)
+        .and_then(crate::claude_adopt::opencode_model_vendor)
 }
 
 /// The declared-lane row's one field [`requested_model`] reads, parsed once
@@ -1565,15 +1586,26 @@ pub fn stamp_late_bind(
     // truth - a concurrent writer may have clobbered or landed the same
     // stamp, and only the re-read sees it.
     let _ = stamped;
-    state::load_registry(&path)
-        .ok()
-        .map(|registry| {
-            registry
-                .find(name)
-                .filter(|row| row.harness_session_id.as_deref() == Some(session_id))
-                .is_some()
-        })
-        .unwrap_or(false)
+    let landed = state::load_registry(&path).ok().and_then(|registry| {
+        registry
+            .find(name)
+            .filter(|row| row.harness_session_id.as_deref() == Some(session_id))
+            .map(|row| (row.origin.clone(), row.harness.clone()))
+    });
+    // The stamp just gave the row its id, so this is the latest moment fno
+    // learns it: mark here, reading the row's own origin so an adopted row
+    // (never origin "spawn") stays unmarked.
+    if let Some((origin, harness)) = &landed {
+        if let Some(harness) = harness.as_deref() {
+            crate::join_marker::mark_spawned_session(
+                home.root(),
+                origin.as_deref(),
+                harness,
+                session_id,
+            );
+        }
+    }
+    landed.is_some()
 }
 
 /// `dispatch._capture_spawn_trigger`: pop `FNO_SPAWN_TRIGGER`, trimmed, None
@@ -1616,7 +1648,13 @@ pub struct PaneReceipt {
 }
 
 impl PaneReceipt {
-    pub fn new(name: &str, ctx: &PaneContext, pane: &PaneFacts, bind: &ArmBind) -> Self {
+    pub fn new(
+        name: &str,
+        ctx: &PaneContext,
+        pane: &PaneFacts,
+        plan: &ArmPlan,
+        bind: &ArmBind,
+    ) -> Self {
         let mut obj = Map::new();
         obj.insert("name".into(), Value::String(name.to_string()));
         obj.insert("short_id".into(), Value::String(String::new()));
@@ -1630,10 +1668,14 @@ impl PaneReceipt {
         obj.insert("mux_session".into(), Value::String(pane.session.clone()));
         obj.insert("pane_id".into(), Value::from(pane.pane_id));
         // `bound` precedes `seed`, and both precede the conditionals - the
-        // CLI's insertion order. `seed` is null when no seed was requested
-        // (Python's Optional[str] default), "submitted" once one rode the
-        // argv or a delivered turn; "unattempted" is a probe answer this
-        // spine does not have yet (the arm supplies it in PR 2).
+        // CLI's insertion order. `seed` is null when no seed was requested,
+        // "unattempted" when the arm held the task for a session it never
+        // found (so sent nothing), and "submitted" once one rode the argv or
+        // a delivered turn.
+        let unsent = match bind {
+            ArmBind::Unbound { reason } if plan.held_seed.is_some() => Some(reason),
+            _ => None,
+        };
         obj.insert(
             "bound".into(),
             match bind {
@@ -1643,14 +1685,22 @@ impl PaneReceipt {
                 ArmBind::NotApplicable => Value::Null,
             },
         );
-        obj.insert(
-            "seed".into(),
-            if ctx.message.is_empty() {
-                Value::Null
-            } else {
-                Value::String("submitted".to_string())
-            },
-        );
+        let seed = match unsent {
+            Some(_) => Some("unattempted"),
+            None => (!ctx.message.is_empty()).then_some("submitted"),
+        };
+        obj.insert("seed".into(), seed.map_or(Value::Null, Value::from));
+        if let Some(reason) = unsent {
+            let mut harness = ctx.provider.clone();
+            if let Some(initial) = harness.get_mut(..1) {
+                initial.make_ascii_uppercase();
+            }
+            let line = format!(
+                "task not delivered: fno found no {harness} session in this pane ({reason}), \
+                 so it sent nothing"
+            );
+            obj.insert("seed_unattempted".into(), Value::String(line));
+        }
         match bind {
             ArmBind::Bound { session_id } => {
                 obj.insert("session_id".into(), Value::String(session_id.clone()));
@@ -1677,10 +1727,11 @@ impl PaneReceipt {
                 .collect::<Vec<_>>(),
         )
         .stamp(&mut obj);
+        let note = unsent.map_or("", |_| ", task not delivered");
         PaneReceipt {
             obj,
             plain: format!(
-                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {}",
+                "spawn receipt: {name} {status_word}{note} (pane {} in {}) - read: fno mux pane read {}",
                 pane.pane_id, pane.session, pane.pane_id
             ),
         }
@@ -1725,5 +1776,61 @@ mod boot_death_tests {
         assert!(should_write_pane_row(&ArmBind::Unbound {
             reason: "still starting".into(),
         }));
+    }
+}
+
+#[cfg(test)]
+mod seed_receipt_tests {
+    use super::{ArmBind, ArmPlan, PaneContext, PaneFacts, PaneReceipt};
+
+    #[test]
+    fn the_receipt_says_submitted_only_for_a_task_that_reached_codex() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().to_string_lossy().into_owned();
+        let _guard = crate::path_test_guard();
+        let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", &cwd);
+        let pane = PaneFacts {
+            session: "main".into(),
+            pane_id: 7,
+            child_pid: None,
+            spawn_started_ms: 0,
+            fenced: false,
+        };
+        let receipt = |task: &str, bind: ArmBind| {
+            let mut ctx = PaneContext::simple("codex", &cwd);
+            ctx.message = task.to_string();
+            let plan = ArmPlan {
+                wrapped: Vec::new(),
+                held_seed: (!task.is_empty()).then(|| task.to_string()),
+                delivered_seed: None,
+                preassigned_id: None,
+            };
+            let receipt = PaneReceipt::new("reviewer", &ctx, &pane, &plan, &bind);
+            (receipt.to_json(), receipt.plain_line().to_string())
+        };
+        let unbound = || ArmBind::Unbound {
+            reason: "binding-window-expired".into(),
+        };
+
+        let (json, line) = receipt("do it", unbound());
+        let told = r#""bound": false, "seed": "unattempted", "seed_unattempted": "task not delivered: fno found no Codex session in this pane (binding-window-expired), so it sent nothing", "pane_alive": true"#;
+        assert!(json.contains(told), "{json}");
+        assert_eq!(
+            line,
+            "spawn receipt: reviewer spawning, task not delivered (pane 7 in main) - read: fno mux pane read 7"
+        );
+
+        let bound = ArmBind::Bound {
+            session_id: "1a2b3c4d".into(),
+        };
+        let (json, line) = receipt("do it", bound);
+        let sent = r#""bound": true, "seed": "submitted", "session_id": "1a2b3c4d""#;
+        assert!(json.contains(sent), "{json}");
+        assert!(!json.contains("seed_unattempted"), "{json}");
+        assert!(!line.contains("not delivered"), "{line}");
+
+        let (json, _) = receipt("", unbound());
+        assert!(json.contains(r#""bound": false, "seed": null"#), "{json}");
+        assert!(!json.contains("seed_unattempted"), "{json}");
     }
 }

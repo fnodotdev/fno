@@ -127,10 +127,15 @@ fn ac2_edge_an_open_or_unreadable_answer_holds() {
 
         assert!(summary.settled_do_rows.is_empty());
         assert!(!summary.retired.iter().any(|(id, _)| id == "row-stamp"));
+        // The unsettled extra is an open PR on a node the session executed,
+        // so the open-PR keep holds the row ahead of its activity window.
         assert!(
-            summary.kept_active.iter().any(|(id, _)| id == "row-stamp"),
-            "kept_active: {:?}",
-            summary.kept_active
+            summary
+                .kept_open_pr
+                .iter()
+                .any(|(id, node)| id == "row-stamp" && node == "x-stamp"),
+            "kept_open_pr: {:?}",
+            summary.kept_open_pr
         );
     }
 }

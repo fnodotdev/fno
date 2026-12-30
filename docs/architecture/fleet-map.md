@@ -26,7 +26,7 @@ The beat also replaces this machine's `fleet_mark` rows, on the same rules. A ma
 
 The beat also replaces this machine's `fleet_card` rows, on the same rules. A card row holds the look of the session's sideline card: the badge word, the pane seen bit, the PR number, the build mark, the tool-activity ring and the node bindings. They are the same facts the session's own mux serves its local rows, so a remote card paints exactly like a local one. The sidecar carries them beside the meters, and the daemon forwards each value verbatim; the remote client does the one typed parse. The context percent rides the seat row: the mux reading outranks the daemon's own sweep there, so the card never carries a second opinion. A session whose mux serves none of these fields files no card row, and its remote card hides what it never received. A machine whose daemon predates the table reads every card field as null.
 
-The beat also replaces this machine's `fleet_route` rows, on the same rules. A route row holds the vendor lane the session bills, the sideline color cascade's coarsest key. The daemon reads it off the registry row's provider axis, so a remote row colors from the route axis like a local one. A machine whose daemon predates the table files no route rows, and its rows then color from the harness axis, never a wrong lane. A read failure joins `seat_error`.
+The beat replaces this machine's `fleet_route` rows. A live session whose census carries no provider keeps its last route. A session that left the beat loses its row. A route row holds the vendor lane the session bills, the sideline color cascade's coarsest key. The daemon reads it off the registry row's provider axis, so a remote row colors from the route axis like a local one. A machine whose daemon predates the table files no route rows, and its rows then color from the harness axis, never a wrong lane. A read failure joins `seat_error`.
 
 The small beat runs every 4 minutes, so a machine that is up never passes the 5 minute mark. It writes the `fleet_machine` row alone. In the same transaction it moves the side rows of the last beat along, so they stay attached. It reads no session. The full beat stores its own time in `fleet_sessions_read`. The JSON gives the age of the session rows as `sessions_age_s`, and the text adds `sessions read 36m ago` past 5 minutes. A machine whose daemon predates the table reads it as null.
 
@@ -42,6 +42,14 @@ owner = "jason"
 role = "lead"
 name = "MacBook"
 ```
+
+## The login of a machine
+
+The owner is a person, and the account that runs the daemon can have another name. The beat files that account in `fleet_login`. The JSON shows it as `login`, null for a daemon that predates the table.
+
+A spawn that goes to another machine connects as `login@host`. That holds for `--machine <host>`, for `--name <name>@<host>` and for a host that placement picks. The map's login wins over a `User` line in your ssh config, because the daemon and its `fno` live in that account. The login comes from the shared store, so only a plain account name counts. It has letters, digits, dots, dashes and underscores, and no dash at the start. Without one, ssh gets the bare host and picks the user itself.
+
+A mail to `<name>@<host>`, a peek and a portal still connect to the bare host.
 
 ## Takes work
 

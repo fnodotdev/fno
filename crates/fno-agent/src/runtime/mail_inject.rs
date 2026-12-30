@@ -610,8 +610,11 @@ pub fn mail_send_receipt(stdout: &str) -> &str {
 /// Did the send reach the recipient's harness? Exit 0 covers both a live
 /// state (`injected`, `parked`, `accepted-*`) and `queued (durable)`, so only
 /// the receipt says which. Reaching is not reading: see `fno mail admin sent`.
+/// A codex turn that went out with no answer counts as reached, because it can
+/// be running: a second try starts the same turn again.
 pub fn mail_send_accepted(code: i32, stdout: &str) -> bool {
-    code == 0 && fno_mail::state::receipt_reached(mail_send_receipt(stdout))
+    stdout.contains(crate::codex_inject::TURN_UNACKED)
+        || (code == 0 && fno_mail::state::receipt_reached(mail_send_receipt(stdout)))
 }
 
 /// The send door's two queued-for-drain verdicts, matched over the whole
@@ -857,7 +860,14 @@ pub(crate) fn quiet_blocker(
     session: &str,
     now_ms: i64,
 ) -> Option<String> {
-    let ts = crate::operator_witness::typing_state(journal, session, now_ms);
+    // The send of the user's own answer honors an unsent line far longer: it
+    // passes a conversation hold, so this gate is what keeps it off the line.
+    let window = if std::env::var_os(crate::mail_hold::USER_ANSWER_ENV).is_some() {
+        crate::mail_hold::ANSWER_DRAFT_LOOKBACK_MS
+    } else {
+        crate::operator_witness::DRAFT_MAX_MS
+    };
+    let ts = crate::operator_witness::typing_state_within(journal, session, now_ms, window);
     let hold = session_hold(registry_path, projects_base, session, now_ms);
     if !ts.recent && !ts.draft {
         return hold;
@@ -1130,6 +1140,153 @@ pub(crate) fn landing_after(
         }),
         (None, None) => None,
     })
+}
+
+/// The bare-`/clear` payload gate: exactly that one word once trimmed, and
+/// not a framed envelope. Every other payload keeps today's confirm.
+fn is_bare_clear(text: &str) -> bool {
+    text.trim() == "/clear" && !is_framed_envelope(text)
+}
+
+/// The bare-`/clear` confirm budget: 60 x 250ms = 15s. A queued clear
+/// processes at the next turn boundary, and both succession facts - the
+/// pid record's flip and the successor transcript's `/clear` command row -
+/// measured 7.47-7.49s after the inject on a live worker pair, so the
+/// 10s default held no margin. 15s still sits well under the 60s cap that
+/// bounds the whole raw send.
+const CLEAR_CONFIRM_ATTEMPTS: u32 = 60;
+
+/// What a bare-`/clear` confirm resolves before the inject: the pid the
+/// session records name as the old session's live holder, the old session
+/// id, and the sessions dir read beside the transcript's projects root.
+/// The same claude root owns both (measured 2026-12-28:
+/// `<root>/sessions/<pid>.json` beside `<root>/projects/...`), so an
+/// isolated-account recipient confirms against its own root only.
+struct ClearSuccession {
+    holder_pid: u32,
+    old_session: String,
+    sessions_dir: PathBuf,
+}
+
+/// Resolve [`ClearSuccession`] from the old transcript before the inject,
+/// while the pid record still names the old session. The only accepted
+/// start is a proven live holder with one pid; any other answer - no
+/// record, several pids, an unparsable record, no pid - returns `None`
+/// and the confirm keeps today's shape.
+fn clear_succession_setup(transcript: &Path) -> Option<ClearSuccession> {
+    let old_session = transcript.file_stem()?.to_str()?.to_string();
+    // `<root>/projects/<encoded-cwd>/<id>.jsonl`: the third parent() hop
+    // is the claude root that owns both the projects tree and the
+    // sessions dir.
+    let root = transcript.parent()?.parent()?.parent()?;
+    let sessions_dir = root.join("sessions");
+    let holder = crate::claude_sessions::session_record_holder(
+        &[sessions_dir.clone()],
+        &old_session,
+        &|pid| crate::claims::process_create_time_ms(pid as i32),
+    );
+    let crate::pane_stop::SessionHolder::Held {
+        pid: Some(holder_pid),
+        proven: true,
+        ..
+    } = holder
+    else {
+        return None;
+    };
+    Some(ClearSuccession {
+        holder_pid,
+        old_session,
+        sessions_dir,
+    })
+}
+
+/// One poll of the bare-`/clear` confirm arm. The old transcript's answer
+/// is read first, narrowed: a queue-operation sighting still reaches the
+/// confirm loop once (the queued turn may still land), but text the OLD
+/// transcript accepts never confirms this payload - a session writing
+/// ABOUT `/clear` must not confirm it. Then, only when the tracked pid's
+/// record has flipped to another session id, the successor transcript - a
+/// sibling of the old file - must hold the parsed `/clear` command row.
+/// Both facts are the proof: a flip alone can be a `/resume` the operator
+/// typed.
+fn clear_succession_landing(
+    old_transcript: &Path,
+    marker: &str,
+    baseline: u64,
+    queued_seen: &mut bool,
+    flip: &mut Option<Box<dyn FnMut() -> crate::claude_sessions::PidSession>>,
+) -> Option<DeliveryState> {
+    let answer = landing_after(old_transcript, marker, baseline, None).unwrap_or(None);
+    if let Some(state) = answer {
+        if state.is_accepted() {
+            // The old transcript accepted the marker as a turn: proof for
+            // every other payload, never for a bare `/clear` - only a
+            // succession flip plus the command row confirms that.
+            if flip.is_none() {
+                return Some(state);
+            }
+        } else if !*queued_seen {
+            *queued_seen = true;
+            return Some(state);
+        }
+    }
+    if let Some(flip) = flip.as_mut() {
+        if let crate::claude_sessions::PidSession::Flipped(new_id) = flip() {
+            if let Some(dir) = old_transcript.parent() {
+                return clear_command_row_landing(&dir.join(format!("{new_id}.jsonl")));
+            }
+        }
+    }
+    None
+}
+
+/// One transcript row read at the `/clear` command-row boundary: only the
+/// fields the command-row reader needs, unknown fields ignored.
+#[derive(serde::Deserialize)]
+struct ClearRow {
+    #[serde(rename = "type")]
+    row_type: Option<String>,
+    message: Option<ClearRowMessage>,
+}
+
+/// The `message` object of one transcript row, typed at the same boundary.
+#[derive(serde::Deserialize)]
+struct ClearRowMessage {
+    content: Option<serde_json::Value>,
+}
+
+/// The `/clear` command row in a successor transcript: a parsed JSON row
+/// of type `user` whose message content carries the command-name tag. A
+/// line that merely contains the text never matches.
+fn clear_command_row_landing(successor: &Path) -> Option<DeliveryState> {
+    let file = std::fs::File::open(successor).ok()?;
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else { return None };
+        let Ok(row) = serde_json::from_str::<ClearRow>(&line) else {
+            continue;
+        };
+        if row.row_type.as_deref() != Some("user") {
+            continue;
+        }
+        let Some(content) = row.message.and_then(|m| m.content) else {
+            continue;
+        };
+        let text = match content {
+            serde_json::Value::String(text) => text,
+            other => other.to_string(),
+        };
+        if text.contains("<command-name>/clear</command-name>") {
+            return Some(DeliveryState::accepted(
+                false,
+                Evidence {
+                    record: successor.display().to_string(),
+                    turn_id: None,
+                    at: crate::graph_store::now_isoformat(),
+                },
+            ));
+        }
+    }
+    None
 }
 
 /// The codex turn running at the end of `rollout`: the newest

@@ -197,6 +197,14 @@ fi
 # Measure every strict condition in both modes. --force may override positive
 # dirty, unpushed, and live-session evidence, but it never overrides an
 # unreadable probe: an unknown state is not a safe state to discard.
+_OWN_GIT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/own-git.sh"
+if [[ -f "$_OWN_GIT_LIB" ]]; then
+  # shellcheck source=/dev/null
+  source "$_OWN_GIT_LIB"
+else
+  # Plain git's status reports a nested repository by itself.
+  fno_nested_repos() { :; }
+fi
 _CHECK_REAPABLE_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/worktree-reapable.sh"
 if [[ -f "$_CHECK_REAPABLE_LIB" ]]; then
   # shellcheck source=/dev/null
@@ -256,8 +264,14 @@ fi
 measure_strict_state() {
   FORCE_DIRTY_STATUS=""
   FORCE_DIRTY_STATUS_RC=0
-  if FORCE_DIRTY_STATUS="$(git -C "$TARGET" status --short 2>/dev/null)"; then
-    :
+  local nested
+  if FORCE_DIRTY_STATUS="$(git -C "$TARGET" status --short 2>/dev/null)" \
+    && nested="$(fno_nested_repos "$TARGET" 2>/dev/null)"; then
+    while IFS= read -r nested; do
+      if [[ -n "$nested" ]]; then
+        FORCE_DIRTY_STATUS+="${FORCE_DIRTY_STATUS:+$'\n'}   $nested (nested repository, not looked into)"
+      fi
+    done <<< "$nested"
   else
     FORCE_DIRTY_STATUS_RC=$?
   fi

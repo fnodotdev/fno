@@ -8,6 +8,8 @@ const BEAT: i64 = 3_300;
 
 fn facts() -> Facts {
     Facts {
+        successor: None,
+        lead_mailed: false,
         over: None,
         host: HostFacts {
             turn: Some((false, PARKED + 1)),
@@ -19,6 +21,7 @@ fn facts() -> Facts {
         holder: HolderBeat::Live(None),
         interval: BEAT,
         asked_by_itself: false,
+        user: UserAsk::Never,
     }
 }
 
@@ -135,6 +138,16 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             Step::Raise,
         ),
         (
+            "a freeze with no lead on record waits both beats too",
+            &freeze,
+            Facts {
+                holder: HolderBeat::Gone,
+                ..facts()
+            },
+            beats(1),
+            Step::Hold,
+        ),
+        (
             "a park with no node has no lead to raise to",
             &nodeless,
             facts(),
@@ -150,6 +163,36 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             },
             beats(0),
             Step::Raise,
+        ),
+        (
+            "a question the user has open is the wait, and no lead can end it",
+            &lead,
+            Facts {
+                user: UserAsk::Open,
+                ..facts()
+            },
+            beats(9),
+            Step::Hold,
+        ),
+        (
+            "a lead gets two beats to act on the user's answer",
+            &lead,
+            Facts {
+                user: UserAsk::Closed(beats(9)),
+                ..facts()
+            },
+            beats(10),
+            Step::Hold,
+        ),
+        (
+            "an answer the lead let two beats pass on reaches it",
+            &lead,
+            Facts {
+                user: UserAsk::Closed(beats(9)),
+                ..facts()
+            },
+            beats(12),
+            Step::Tell,
         ),
         (
             "one park raises once",
@@ -188,6 +231,18 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
         entry.harness_session_id = Some(sid.into());
         registry.entries.push(entry);
     }
+    // The worker parked, then resumed under a new id, and its claim moved too.
+    assert!(registry
+        .entries
+        .iter_mut()
+        .any(|row| row.apply_succession("s-worker", "s-resumed")));
+    let claim = crate::claims::AcquireOpts {
+        ttl_ms: Some(2 * 60 * MINUTE),
+        identity: Some(("s-resumed".into(), "claude".into())),
+        ..Default::default()
+    };
+    let claim = crate::claims::acquire("node:x-1", "target-session:s-resumed", claim);
+    assert!(matches!(claim, crate::claims::AcquireOutcome::Acquired(_)));
     crate::registry_store::seed_raw(
         &home.registry_json(),
         serde_json::to_vec(&registry).unwrap(),
@@ -245,7 +300,12 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     };
     let now_ms = now.timestamp_millis() + 1_000;
     run_pass_with(&home, now_ms, &mut runner).unwrap();
-    assert_eq!(current_parks(&home, now_ms).unwrap().len(), 2);
+    let parks = current_parks(&home, now_ms).unwrap();
+    assert_eq!(parks.len(), 2);
+    assert!(
+        parks.iter().any(|park| park.is("s-worker")),
+        "a park answers to the id its session had before it resumed"
+    );
     stage(
         &questions,
         json!({"ts": at(1), "type": CLOSED_EVENT, "source": "target", "data": {
@@ -257,7 +317,7 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     assert!(crate::gate::loopcheck::node_is_done(td.path(), "x-2"));
     // The session on the done node gets nothing.
     assert_eq!(mails.len(), 1, "one wake for one answer: {mails:?}");
-    assert_eq!(mails[0].0, "s-worker");
+    assert_eq!(mails[0].0, "s-resumed", "the wake follows the resume");
     assert!(mails[0].1.contains("Approve, merge and deploy."));
     // The session's next stop ends the park.
     stage(
@@ -280,6 +340,7 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     let mut registry = crate::state::Registry::default();
     for sid in [
         "s-worked", "s-codex", "s-woken", "s-frozen", "s-open", "s-copy", "s-asked", "s-told",
+        "s-iced", "s-look", "s-held", "s-ruled", "s-team",
     ] {
         let mut entry = crate::state::RegistryEntry::default();
         entry.name = format!("t-{sid}");
@@ -371,6 +432,31 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         park.map(|park| park.event_id.clone()).unwrap()
     };
     let (woken, asked, told) = (event_of("s-woken"), event_of("s-asked"), event_of("s-told"));
+    // The card about a freeze says how long it held, and claims no read of a
+    // lead: only the user lifts it.
+    let frozen = Park {
+        node: "x-held".into(),
+        ..current
+            .iter()
+            .find(|park| park.session_id == "s-frozen")
+            .cloned()
+            .unwrap()
+    };
+    let mut card = String::new();
+    raise_missed_beats(&home, &frozen, &mut |argv, _| {
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--question-file")
+            .unwrap();
+        card = std::fs::read_to_string(&argv[at + 1]).unwrap();
+        (0, "q-aa12".to_string(), String::new())
+    })
+    .unwrap();
+    assert!(card.contains("It has waited 60 min"), "{card}");
+    assert!(
+        !card.contains("beats") && !card.contains("no lead that is live"),
+        "{card}"
+    );
     let mut waiting = vec![
         "s-asked", "s-copy", "s-frozen", "s-lost", "s-open", "s-told", "s-woken",
     ];
@@ -409,6 +495,42 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
             "subject": format!("blocker:{key}")}});
         stage(&index, row);
     }
+    // Five orders nobody gave. The user has a question open on x-look, holds
+    // x-held and froze the PR of x-iced, so no lead is asked about those. A
+    // lead's question and another setter's hold keep nobody quiet.
+    let graph = crate::graph_get::default_graph_path();
+    std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+    let hold = |id: &str, set_by: &str| {
+        json!({"id": id, "slug": id, "title": id, "type": "feature", "priority": "p2",
+            "status": "in_progress", "dispatch_hold": {"reason": "r", "release_when": "w",
+            "set_by": set_by, "review_on": "2099-01-01"}})
+    };
+    crate::graph_store::seed_rows(&graph, &[hold("x-held", "user"), hold("x-team", "team")])
+        .unwrap();
+    for (sid, node, repo) in [
+        ("s-iced", "x-iced", "o/b"),
+        ("s-look", "x-look", "o/a"),
+        ("s-held", "x-held", "o/a"),
+        ("s-ruled", "x-ruled", "o/a"),
+        ("s-team", "x-team", "o/a"),
+    ] {
+        stage(&global, park(sid, "lead", node, repo));
+    }
+    // The user's question is older than any window the parks are read in.
+    for (id, node, asked, rung) in [
+        ("q-look", "x-look", at(40 * 24 * 60), json!(null)),
+        (
+            "q-ruled",
+            "x-ruled",
+            at(90),
+            json!({"level": "lead", "holder_session": "s-1"}),
+        ),
+    ] {
+        let row = json!({"ts": asked, "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Look right?", "node": node,
+            "blocks": [], "rung": rung}});
+        stage(&index, row);
+    }
     let (mut asks, mut mails) = (Vec::new(), Vec::new());
     let mut runner = |argv: &[String], _: &str| {
         let after = |flag: &str| {
@@ -424,7 +546,7 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     };
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
-    assert_eq!(asks, ["x-lost"], "a lost row is raised once");
+    assert_eq!(asks, ["x-lost", "x-ruled", "x-team"], "each is raised once");
     let open = crate::question_ladder::open_hold_cards(&home);
     let open: Vec<&str> = open.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(open, ["q-c1", "q-c3"], "only a hold that is over closes");
@@ -440,7 +562,11 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     stage(&index, close("q-1", json!({"answer": "Use the blue one"})));
     let why = "withdrawn by lead c94993f1: PR 1606 was merged";
     stage(&index, close("q-3", json!({"reason": why})));
+    // The 40-day-old question closes now, and its lead's beats count from here.
+    stage(&index, close("q-look", json!({"answer": "Looks right"})));
     let records = Records::read(&home, &current_parks(&home, now_ms).unwrap(), now_ms).unwrap();
+    let look = records.user_ask("x-look");
+    assert!(matches!(look, UserAsk::Closed(_)), "{look:?}");
     let text = records.answered("q-2", "x-1").unwrap().text;
     assert!(
         text.contains("duplicate of") && text.contains("Use the blue one"),
@@ -451,4 +577,115 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         let text = over.unwrap().text;
         assert!(text.contains(why), "{text}");
     }
+}
+
+/// A hand-off gives the parks to the successor after its own two beats. A park
+/// a live lead has mailed holds, a split scope goes to the part that holds the
+/// node, and a park nobody took over is raised.
+#[test]
+fn park_under_gone_lead_goes_to_successor() {
+    use std::io::Write;
+    let root = crate::paths::DeclaredRoot::declare("park-successor");
+    let _claims =
+        crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", &root.path().to_string_lossy());
+    let _fno_home = crate::claims::EnvVarGuard::set("FNO_HOME", &root.path().to_string_lossy());
+    crate::graph_store::seed_rows(
+        &crate::state_layout::graph_anchor(root.path()),
+        &[
+            json!({"id": "x-a", "type": "epic", "title": "a", "slug": "a", "status": "ready", "priority": "p2"}),
+            json!({"id": "x-7", "type": "feature", "title": "c", "parent": "x-a",
+                "slug": "c", "status": "ready", "priority": "p2"}),
+        ],
+    )
+    .unwrap();
+    let home = AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let mut registry = crate::state::Registry::default();
+    for sid in [
+        "s-w1", "s-w2", "s-w3", "s-w4", "s-mailed", "s-orphan", "s-new", "s-w7", "s-part",
+    ] {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = format!("t-{sid}");
+        entry.harness = Some("claude".into());
+        entry.harness_session_id = Some(sid.into());
+        entry.status = crate::AgentStatus::Live;
+        if sid == "s-new" {
+            entry.name = "lead-new".into();
+            entry.role_scope = Some("fno".into());
+            entry.role_level = Some(1);
+        }
+        if sid == "s-part" {
+            entry.role_scope = Some("x-a".into());
+            entry.role_level = Some(2);
+        }
+        registry.entries.push(entry);
+    }
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let now = chrono::Utc::now();
+    let at = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let stage = |path: &Path, row: serde_json::Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    let global = crate::daemon::global_events_path(&home);
+    for (sid, node, lead) in [
+        ("s-w1", "x-1", "s-old"),
+        ("s-w2", "x-2", "s-old"),
+        ("s-w3", "x-3", "s-old"),
+        ("s-w4", "x-4", "s-old"),
+        ("s-mailed", "x-5", "s-old"),
+        ("s-orphan", "x-6", "s-nobody"),
+        ("s-w7", "x-7", "s-split"),
+    ] {
+        stage(
+            &global,
+            json!({"ts": at(60), "type": GATE_EVENT, "source": "hook", "data": {
+                "session_id": format!("run-{sid}"), "harness_session_id": sid,
+                "gate": "person_park", "held": ["lead"], "node": node,
+                "cwd": root.path().join("gone"), "lead_session": lead}}),
+        );
+    }
+    stage(
+        &home.events_jsonl(),
+        json!({"ts": at(1), "type": "agent_role_vacated", "source": "agents", "data": {
+            "scope": "fno", "holder_session": "s-old"}}),
+    );
+    stage(
+        &home.events_jsonl(),
+        json!({"ts": at(1), "type": "agent_role_vacated", "source": "agents", "data": {
+            "scope": "x-a,x-b", "holder_session": "s-split"}}),
+    );
+    stage(
+        &crate::mail_paths::bus_log_path(root.path()),
+        json!({"kind": "send", "id": "fmail-aa", "from": "lead-new", "to": "t-s-mailed",
+            "ts": at(30), "body": "go"}),
+    );
+    let (mut asks, mut mails) = (Vec::new(), Vec::new());
+    let mut runner = |argv: &[String], _: &str| {
+        if argv.iter().any(|arg| arg == "ask") {
+            let node = argv.iter().position(|arg| arg == "--node");
+            asks.push(node.and_then(|at| argv.get(at + 1).cloned()));
+            return (0, "q-aa11".to_string(), String::new());
+        }
+        mails.extend(argv.get(7).cloned());
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    let now_ms = now.timestamp_millis() + 1_000;
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    let two_beats =
+        2 * crate::lead_verdict_inputs::checkin_interval_secs(&root.path().join("gone"));
+    let later = now_ms + (two_beats + BEAT_GRACE_SECS) * 1000;
+    run_pass_with(&home, later, &mut runner).unwrap();
+    run_pass_with(&home, later, &mut runner).unwrap();
+    assert_eq!(asks, [Some("x-6".to_string())]);
+    mails.sort();
+    assert_eq!(mails, ["s-new", "s-new", "s-new", "s-new", "s-part"]);
 }

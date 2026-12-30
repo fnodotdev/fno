@@ -2021,8 +2021,14 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::resolve_resume_cwd(&ClaudeHome::from_env(), recorded_cwd, claude_uuid)
             .to_string_lossy()
             .into_owned()
-    } else {
+    } else if matches!(&route, ResumeRoute::ServerResume) {
+        // The daemon's delivery settles a thread's folder, and queues its mail.
         recorded_cwd.to_string()
+    } else {
+        match crate::resume_route::recorded_folder(harness, entry, recorded_cwd) {
+            Ok(folder) => folder,
+            Err(code) => return code,
+        }
     };
     let cwd: &str = &resolved_cwd;
     let session_id = resume_session_id(entry, harness);
@@ -2130,6 +2136,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             transition,
             None,
             Some(cwd),
+            Some(home),
         ) {
             Ok(plan) => reentry_plan = Some(plan.carry_pins(&mut argv)),
             Err(reason) => {
@@ -2176,6 +2183,11 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     // No resume route may wake a subject while its loop door is held.
     if let Some(code) =
         crate::resume_gate::pause_refusal_for_entry(home, &name, session_id, entry, cwd)
+    {
+        return code;
+    }
+    if let Some(code) =
+        crate::resume_gate::stopped_refusal_for_entry(entry, &name, from_name.as_deref())
     {
         return code;
     }
@@ -2276,6 +2288,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             &row_name,
             &identity,
             home,
+            from_name.is_none(),
         );
         if let Some(code) = route {
             return code;
@@ -2475,6 +2488,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::ReentryTransition::Recover,
         select_session.as_deref(),
         None,
+        (!print_command).then_some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -2512,6 +2526,12 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         );
         return 0;
     }
+
+    crate::spawn::peak::warn_resume(crate::spawn::peak::session_held(
+        home,
+        &plan.session_id,
+        crate::spawn::peak::now_epoch(),
+    ));
 
     // The recovery is proceeding: the same re-seat a resume runs, so a
     // recovered lead comes back holding its vacated seat. Best effort.
@@ -2631,11 +2651,14 @@ fn parse_adopt_args(rest: &[String]) -> Result<String, i32> {
 }
 
 pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
+    if let Some(code) = crate::adopt_row::dispatch(rest, home) {
+        return code;
+    }
     let session_id = match parse_adopt_args(rest) {
         Ok(v) => v,
         Err(code) => {
             if code == 2 && rest.is_empty() {
-                eprintln!("fno-agent: usage: fno-agent adopt <session-id | 8-hex short id>");
+                eprintln!("usage: fno agent registry adopt <session-id | 8-hex short id>");
                 eprintln!(
                     "fno agent registry adopt: accepts a harness session id or its 8-hex short id; resolves the registry, .fno/target-state.md, then harness stores."
                 );
@@ -2646,6 +2669,16 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
 
     match crate::adopt_identity::synthesize_and_adopt(&session_id, home) {
         Ok((row, fno_id, source)) => {
+            // A store hit can answer with a row it never wrote. Success is
+            // only what a read-back shows.
+            if source != AdoptSource::Registry
+                && !crate::adopt_row::answered_row_is_stored(home, &row)
+            {
+                eprintln!(
+                    "fno agent registry adopt: no registry row was written for session {session_id}; nothing was adopted"
+                );
+                return 13;
+            }
             let name = row.get("name").and_then(Value::as_str).unwrap_or("");
             let short = row.get("short_id").and_then(Value::as_str).unwrap_or("");
             // Name on stdout so it composes; provenance + ids on stderr.
@@ -2691,7 +2724,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
                             || format!("last_message_at={stamp} (unparseable or ahead of now)"),
                             |age| {
                                 format!(
-                                    "last_activity_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
+                                    "last_message_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
                                 )
                             },
                         ),
@@ -3155,13 +3188,14 @@ fn build_report_params(rest: &[String]) -> Result<Value, String> {
 
 /// `fno-agent report --session-id <uuid> --seq <n> --state
 /// working|blocked|done [--reason <text>] [--ttl-ms <n>]` -- the inside-leg state
-/// push (E3.2). A per-turn hook calls this; it builds the `agent.report` RPC and
-/// sends it to an ALREADY-RUNNING daemon (never lazy-starts one -- a hook must
-/// not boot the daemon). Fire-and-forget: a down daemon is exit 0 (no grid to
-/// report to), a wedged-but-live daemon that never answers is exit 0 too (the
-/// report is lost, not the turn), a successful store/drop is exit 0; only a
-/// malformed invocation (exit 2) or a real transport error (exit 1) is loud,
-/// so a per-turn hook never reds a turn. Bounded at its OWN short deadline,
+/// push (E3.2). It builds the `agent.report` RPC and sends it to an
+/// ALREADY-RUNNING daemon (never lazy-starts one). Exit codes: exit 2 is a
+/// malformed invocation; exit 1 is one stderr line, for a live daemon's
+/// refusal (registry write failed) or a transport error; exit 0 covers
+/// everything else (stored, dropped, a down daemon, a timeout -- the
+/// report is lost, not the turn). No hook calls this command: the turn
+/// hook sends its report in process (session_state::send_report).
+/// Bounded at its OWN short deadline,
 /// not `client::RESPONSE_DEADLINE` -- that one is sized for the human-facing
 /// blocking rm/stop RPCs, and inheriting it here would let a wedged daemon
 /// stall a turn for a minute-plus before this call's own permissive fallback
@@ -3183,7 +3217,17 @@ pub async fn run_report(rest: &[String], home: &AgentsHome) -> i32 {
         // REPORT_TIMEOUT is far shorter) -- both are a lost report, not a
         // turn failure.
         Err(_) => 0,
-        Ok(Ok(_)) => 0,
+        Ok(Ok(resp)) => {
+            // A live daemon that refused the report (registry write failed)
+            // is a lost report with a name: one stderr line and exit 1, so
+            // the caller sees the drop. A stored or dropped report stays 0.
+            if let crate::protocol::ResponsePayload::Err(e) = resp.payload {
+                eprintln!("fno-agent: report not stored: {}", e.message);
+                1
+            } else {
+                0
+            }
+        }
         Ok(Err(crate::client::ClientError::DaemonNotRunning)) => 0,
         Ok(Err(crate::client::ClientError::DaemonUnresponsive { .. })) => 0,
         Ok(Err(e)) => {
@@ -3708,6 +3752,17 @@ mod tests {
         crate::state::update_registry(&home.registry_json(), |registry| {
             registry.entries.push(entry);
         })
+        .unwrap();
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _home = crate::claims::EnvVarGuard::set("HOME", &dir.path().to_string_lossy());
+        let project = dir.path().join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("11111111-2222-3333-4444-555555555555.jsonl"),
+            r#"{"type":"user","permissionMode":"auto"}"#,
+        )
         .unwrap();
 
         let code = run_recover(

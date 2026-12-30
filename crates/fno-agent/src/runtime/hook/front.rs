@@ -144,10 +144,18 @@ fn run_one(event: Event, name: &str, rest: &[String], raw: &str) -> i32 {
         return 2;
     };
     let (code, out) = super::captured(raw, || (leg.run)(rest));
-    if !out.is_empty() {
+    // A Stop block is a gate, not context: it passes even on a quiet machine.
+    let gate = event == Event::Stop && name != "operator-capture-nudge";
+    if !out.is_empty() && (gate || speaks_when_quiet(name) || !crate::join_marker::quiet_here()) {
         print!("{out}");
     }
     code
+}
+
+/// The legs that answer on a machine where nobody has joined: the two that
+/// can join a session or print the install line.
+fn speaks_when_quiet(leg: &str) -> bool {
+    matches!(leg, "session-start-using-fno" | "session-join-prompt")
 }
 
 /// Every leg of `event` on its own thread under its timeout, merged.
@@ -174,11 +182,11 @@ fn run_legs(event: Event, legs: Vec<Leg>, raw: &str) -> Value {
             Err(e) => eprintln!("hook front: {} not started: {e}; skipped", leg.name),
         }
     }
-    let mut answers: Vec<String> = Vec::new();
+    let mut answers: Vec<(&str, String)> = Vec::new();
     for (name, timeout, rx) in waits {
         let left = timeout.saturating_sub(started.elapsed());
         match rx.recv_timeout(left) {
-            Ok(Some((0, out))) => answers.push(out),
+            Ok(Some((0, out))) => answers.push((name, out)),
             Ok(Some((code, _))) => eprintln!("hook front: {name} answered exit {code}; skipped"),
             Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 eprintln!("hook front: {name} panicked; skipped")
@@ -191,7 +199,13 @@ fn run_legs(event: Event, legs: Vec<Leg>, raw: &str) -> Value {
             }
         }
     }
-    merge(event, &answers)
+    // Every leg still ran for its side effects. Read after the legs, so a
+    // prompt that joins on this turn is already heard.
+    if event != Event::Stop && crate::join_marker::quiet_here() {
+        answers.retain(|(name, _)| speaks_when_quiet(name));
+    }
+    let outs: Vec<String> = answers.into_iter().map(|(_, out)| out).collect();
+    merge(event, &outs)
 }
 
 /// One leg answer, in any shape a former hook printed.

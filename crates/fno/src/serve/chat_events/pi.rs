@@ -379,7 +379,7 @@ mod tests {
             Err(ChatReadError::NotFound { .. })
         ));
         assert!(matches!(
-            SessionReader::open(&key("agy", None), &roots, 0),
+            SessionReader::open(&key("unknown-harness", None), &roots, 0),
             Err(ChatReadError::UnsupportedHarness(_))
         ));
     }

@@ -1118,8 +1118,7 @@ fn bounce_not_ready(items: &[AttentionItem], dir: &Path, deadline: std::time::In
         // The command rebuilds per attempt: the bounded helper consumes it.
         let build_cmd = || {
             let mut cmd = crate::loop_dispatch::fno_cmd("fno");
-            cmd.args(["mail", "send", asker, body]);
-            cmd.args(["--from-name", "fno/questions"]);
+            cmd.args(bounce_args(asker, body));
             cmd
         };
         // ETXTBSY keeps its spawn retry: a binary swap mid-beat must not
@@ -1134,6 +1133,20 @@ fn bounce_not_ready(items: &[AttentionItem], dir: &Path, deadline: std::time::In
             Ok(out) if out.status.success()
         )
     })
+}
+
+fn bounce_args<'a>(asker: &'a str, body: &'a str) -> [&'a str; 8] {
+    let from = "fno/questions";
+    [
+        "mail",
+        "send",
+        asker,
+        body,
+        "--from-name",
+        from,
+        "--origin",
+        "scheduler",
+    ]
 }
 
 /// [`bounce_not_ready`] with the send injected, so a test counts sends

@@ -15,14 +15,9 @@ fn os(args: &[&str]) -> Vec<std::ffi::OsString> {
 }
 
 #[test]
-fn classify_claims_doctor_update_and_root_update() {
-    assert_eq!(
-        classify(&os(&["doctor", "update", "--check"])),
-        Some(os(&["--check"]))
-    );
+fn classify_claims_update_and_no_other_root() {
     assert_eq!(classify(&os(&["update", "-N"])), Some(os(&["-N"])));
     assert_eq!(classify(&os(&["update"])), Some(os(&[])));
-    // Every other `doctor` subcommand still forwards to Python.
     assert_eq!(classify(&os(&["doctor", "bundle"])), None);
     assert_eq!(classify(&os(&["doctor"])), None);
     assert_eq!(classify(&os(&["version"])), None);
@@ -748,15 +743,12 @@ fn path_winner_outside_the_deploy_reach_refuses_and_reached_admits() {
 
 #[test]
 fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let verdict_after = |restart: &str, limit: Duration| {
-        let bin = dir.path().join("fno-agent");
         let script = format!(
             "#!/bin/sh\ncase \"$1\" in\nrestart) {restart} ;;\nversion) echo '{{\"git_rev\":\"abc123\"}}' ;;\nstatus) echo '{{\"daemon\":{{\"pid\":7}},\"drift\":\"fresh\"}}' ;;\nesac\n"
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = crate::write_exec_stub(dir.path(), "fno-agent", &script);
         let args = ["restart".to_string(), "--if-drifted".to_string()];
         daemon_verdict(&bin, restart_failure(&bin, &args, limit).as_ref())
     };
@@ -771,26 +763,32 @@ fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
 
     let line = verdict_after("exit 0", ample).unwrap();
     assert_eq!(line, "daemon pid 7 runs the build on disk (abc123)");
+
+    // The adopt door's closing line: quiet on success, else the one command.
+    assert_eq!(adopt_restart_note(None, None), "");
+    let held = adopt_restart_note(Some("incident"), None);
+    assert!(held.contains("held (incident)"), "{held}");
+    assert!(held.contains("`fno restart --release`"), "{held}");
+    let old = adopt_restart_note(None, Some("daemon pid 7 still runs an older build"));
+    assert!(old.contains("Run `fno restart`."), "{old}");
+    assert!(old.contains("agents keep running"), "{old}");
 }
 
 /// The update's own cleanup call: the argv the full cleanup limits, and the
 /// one line about a cut that waits reaches the person who updates.
 #[test]
 fn the_update_cleanup_shows_only_what_waits_for_a_person() {
-    use std::os::unix::fs::PermissionsExt;
     let _lock = crate::model_catalog::state_env_lock();
     let dir = tempfile::tempdir().unwrap();
-    let stub = dir.path().join("fno-agent");
     let waits = format!(
         "{}25.0 GB of cargo build folders",
         fno_agent::reclaim::WAITS
     );
-    std::fs::write(
-        &stub,
-        format!("#!/bin/sh\necho \"$*\" > \"$0.argv\"\necho '  0.0 GB  a lane'\necho '{waits}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "fno-agent",
+        &format!("#!/bin/sh\necho \"$*\" > \"$0.argv\"\necho '  0.0 GB  a lane'\necho '{waits}'\n"),
+    );
     let before = std::env::var_os("FNO_AGENT_BIN");
     std::env::set_var("FNO_AGENT_BIN", &stub);
     let lines = run_janitor();
@@ -802,4 +800,20 @@ fn the_update_cleanup_shows_only_what_waits_for_a_person() {
     let argv = std::fs::read_to_string(dir.path().join("fno-agent.argv")).unwrap();
     let want = format!("reclaim {}", fno_agent::reclaim::AFTER_INSTALL.join(" "));
     assert_eq!(argv.trim(), want);
+}
+
+#[test]
+fn a_hold_stops_every_run_but_a_persons() {
+    let gate = |state: &str, person| {
+        let answer = HoldAnswer {
+            state: state.to_string(),
+            line: "install hold D1".to_string(),
+        };
+        hold_gate(&answer, person)
+    };
+    assert_eq!(gate("clear", false), HoldGate::Run);
+    for state in ["held", "unreadable", "a word from a newer build"] {
+        assert!(matches!(gate(state, false), HoldGate::Refuse(l) if l.contains("D1")));
+        assert!(matches!(gate(state, true), HoldGate::Warn(l) if l.contains("D1")));
+    }
 }

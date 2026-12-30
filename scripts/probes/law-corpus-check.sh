@@ -25,9 +25,9 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 request="$(jq -cn --arg file "$FILE" '{mode: "rules-check", file: $file}')"
-answer="$(printf '%s' "$request" | "$BIN" inbox law match)"
+answer="$(printf '%s' "$request" | "$BIN" inbox decisions match)"
 if [ -z "$answer" ]; then
-    echo "probe: no answer from '$BIN inbox law match'" >&2
+    echo "probe: no answer from '$BIN inbox decisions match'" >&2
     exit 2
 fi
 

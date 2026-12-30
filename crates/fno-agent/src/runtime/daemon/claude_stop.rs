@@ -17,6 +17,7 @@ use super::{
     update_registry_offloaded, Ctx, Request, Response,
 };
 use crate::claude_roster::ClaudeRoster;
+use crate::harness::Harness;
 use crate::protocol::ErrorCode;
 use crate::state::{self, RegistryEntry};
 use crate::AgentStatus;
@@ -166,19 +167,29 @@ pub(super) fn prove_target_blocking(
     capture_target(&roster, short, session_id, &table, &process_start_time)
 }
 
-/// Does the default roster still host this session? The rm stop leg's
-/// re-probe after it ends the captured set: the supervisor's own word on
-/// whether a respawn or a late-named worker stands behind the session,
-/// matched by the same two-key lookup every roster presence reader runs.
-/// `Err` is an unreadable roster - unknown presence, never absence.
+/// Does any account root's roster still host this session? The rm stop leg's
+/// re-probe and the Exited-row verdict's claude leg share it: the
+/// supervisor's own word on whether a respawn or a late-named worker stands
+/// behind the session, matched by the same two-key lookup every roster
+/// presence reader runs, over the default root merged with every isolated
+/// account root. No root names the session while a root failed to read
+/// reads as unknown (`Err`), never absence: the union's rule is that a
+/// failed root is evidence, never clean absence.
 pub(super) fn roster_still_hosts(short: &str, session_id: Option<&str>) -> Result<bool, ()> {
-    let roster = ClaudeRoster::load_default().map_err(|_| ())?;
+    let (roster, failed) = ClaudeRoster::load_merged_accounts();
+    let roster = roster.map_err(|_| ())?;
     let hosted = session_id
         .filter(|sid| !sid.is_empty())
         .and_then(|sid| roster.find(sid))
-        .or_else(|| roster.find(short))
+        .or_else(|| roster.find(short).filter(|_| !short.is_empty()))
         .is_some();
-    Ok(hosted)
+    if hosted {
+        return Ok(true);
+    }
+    if failed {
+        return Err(());
+    }
+    Ok(false)
 }
 
 /// End whatever survived the ask. The grace phase runs against the whole
@@ -338,6 +349,153 @@ pub(super) fn no_transport_row_gone(entry: &RegistryEntry) -> bool {
         })
 }
 
+/// What a stored-Exited row's liveness proof found. `Gone` earns the
+/// already-exited answer quiet recovery and the claims release read;
+/// `Live` names what still runs; `CannotRead` is an unreadable leg -
+/// unknown, never absence - and no caller answers `stopped` on it.
+pub(super) enum ExitedRowVerdict {
+    Gone,
+    Live(String),
+    /// `Live` proved by the pane child itself, so the row answers as a pane
+    /// row whose pane is there.
+    PaneLive(String),
+    CannotRead(String),
+}
+
+/// The proof a stored-Exited row must pass before a stop answers anything:
+/// the same legs the startup reconcile's probe and stop_claude's fallback
+/// run. The pid leg reads and signals nothing. `Live` is decisive and
+/// returns at once; a leg that cannot read is remembered, and downgrades a
+/// clean `Gone` to `CannotRead`, because a proof that could not complete
+/// never answers `stopped`. A row with no handle at all (no pid, no session
+/// id, no transport id, no socket) reads `Gone`: nothing exists to check,
+/// so the quiet answer stands.
+pub(super) fn exited_row_verdict(
+    home: &crate::paths::AgentsHome,
+    entry: &RegistryEntry,
+) -> ExitedRowVerdict {
+    let mut unreadable: Option<String> = None;
+    // A recorded pid that is neither confirmed dead nor provably recycled
+    // names a running process. No start token reads the same: recycle needs
+    // the recorded incarnation to compare (pid_recycled, daemon.rs), and a
+    // live-but-unproved pid refuses later on the stop path.
+    if let Some(pid) = entry.pid {
+        if !super::pid_confirmed_dead(pid) && !super::pid_recycled(pid, entry.pid_start_time) {
+            return ExitedRowVerdict::Live(format!("pid {pid} still runs"));
+        }
+    }
+    // A live worker socket is authoritative, pid-reuse-immune liveness - the
+    // reconcile probe's fast path in its sync form. Skipped for mux-hosted
+    // rows: their one live ref is the pane, proved below.
+    if let Some(short) = entry.transport_short().filter(|_| entry.mux.is_none()) {
+        if std::os::unix::net::UnixStream::connect(home.worker_sock(short)).is_ok() {
+            return ExitedRowVerdict::Live(format!("worker socket for {short} still answers"));
+        }
+    }
+    if let Some(sock) = super::keeper_thread_sock(entry) {
+        if std::os::unix::net::UnixStream::connect(sock).is_ok() {
+            return ExitedRowVerdict::Live("keeper socket still answers".to_string());
+        }
+    }
+    // A `Gone` here returns before the pane refusal, so the pane is proved
+    // in this verdict. A listed pane is not life: it can outlast its child.
+    // An absent pane is not death: a keeper can outlive the mux server.
+    if let Some(mux) = entry.mux.as_ref().filter(|_| !entry.is_headless_once()) {
+        match super::stop_refusal_detail::pane_child_running(entry, &mux.session, mux.pane_id) {
+            Ok(Some(pid)) => {
+                return ExitedRowVerdict::PaneLive(format!(
+                    "pane {}:{} child {pid} still runs",
+                    mux.session, mux.pane_id
+                ))
+            }
+            Ok(None) => {}
+            Err(reason) => unreadable = Some(reason.to_string()),
+        }
+    }
+    // A codex thread lives in the shared app-server, so no pid and no socket
+    // above can speak for it. Loaded is not a running turn: it sends the stop
+    // down the normal path, which reads whether a turn runs.
+    if super::is_codex_thread_entry(entry) {
+        match super::rm_teardown::codex_thread_id(entry) {
+            None => unreadable = Some("the row names no codex thread id".to_string()),
+            Some(thread) => match crate::codex_inject::thread_loaded(thread) {
+                Ok(true) => {
+                    return ExitedRowVerdict::Live(format!("codex has thread {thread} loaded"))
+                }
+                // A missing or refused socket: the server and its turns are
+                // gone.
+                Ok(false) | Err("no-daemon") => {}
+                Err(reason) => {
+                    unreadable = Some(format!("codex's loaded threads did not answer ({reason})"));
+                }
+            },
+        }
+    }
+    // The claude legs: does any account root's roster host the session, and
+    // does a live argv hold it? Other harnesses have no existing helper that
+    // answers here.
+    if entry.harness_kind() == Harness::Claude {
+        let sid = entry
+            .harness_session_id
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let short = entry
+            .transport_short()
+            .or(entry.session_id.as_deref())
+            .filter(|s| !s.is_empty());
+        if sid.is_some() || short.is_some() {
+            match roster_still_hosts(short.unwrap_or_default(), sid) {
+                Ok(true) => {
+                    return ExitedRowVerdict::Live(format!(
+                        "the claude roster still hosts {}",
+                        sid.or(short).unwrap_or_default()
+                    ))
+                }
+                Err(()) => {
+                    unreadable = Some("the claude roster is unreadable".to_string());
+                }
+                Ok(false) => {
+                    if let Some(sid) = sid {
+                        if crate::census::live_claude_holds_session(sid) {
+                            return ExitedRowVerdict::Live(format!(
+                                "a live claude process holds session {sid}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match unreadable {
+        Some(reason) => ExitedRowVerdict::CannotRead(reason),
+        None => ExitedRowVerdict::Gone,
+    }
+}
+
+/// The ask-success arm's re-check: `claude stop` exited 0 while
+/// [`prove_target`] could not read, so nothing yet proves the process is
+/// gone. Re-run the verdict inside the same grace a surviving member gets;
+/// `Some` names what still runs and the caller refuses. `None` means the
+/// verdict reads gone - or still cannot read, which keeps today's
+/// ask-receipt answer (`process_proof: unavailable`).
+async fn ask_success_still_live(
+    home: &crate::paths::AgentsHome,
+    entry: &RegistryEntry,
+) -> Option<String> {
+    let deadline = Instant::now() + STOP_ASK_GRACE;
+    loop {
+        match off_executor(|| exited_row_verdict(home, entry)) {
+            ExitedRowVerdict::Live(reason) | ExitedRowVerdict::PaneLive(reason) => {
+                if Instant::now() >= deadline {
+                    return Some(reason);
+                }
+            }
+            ExitedRowVerdict::Gone | ExitedRowVerdict::CannotRead(_) => return None,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Stop a Claude agent (AC7-EDGE). Claude is shellout-managed (LD8): there is no
 /// worker PTY to signal, so the daemon shells out to the claude supervisor's
 /// `stop` on the agent's short id and marks the registry row exited on success.
@@ -381,17 +539,27 @@ pub(super) async fn stop_claude(
                 );
                 return Response::ok(req.id, json!({"already_exited": true, "backend": "claude"}));
             }
-            return Response::err(
-                req.id,
-                ErrorCode::InvalidStatus,
-                format!(
+            // A live pid with no recorded start time cannot be signalled: the
+            // ownership proof needs the recorded incarnation to compare, so
+            // the pid can belong to another program that inherited the number
+            // after the recorded process died. fno did not signal it, and the
+            // refusal says exactly that instead of a generic dead-end text.
+            let refusal = match (entry.pid, entry.pid_start_time) {
+                (Some(pid), None) if !super::pid_confirmed_dead(pid) => format!(
+                    "agent {name} has a live pid {pid} but no recorded start time, so fno \
+                     cannot prove the pid is this session's: it can belong to another \
+                     program that inherited the number after the recorded process died, \
+                     and fno did not signal it. Stop needs that proof."
+                ),
+                _ => format!(
                     "agent {name} is claude but has no short id and no live process \
                      to stop. `rm` will refuse this row too while it is stored live, so \
                      stopping has no exit here: the row can neither prove liveness \
                      nor be addressed. The override for that case is documented in \
                      `fno agent session rm --help`, not here."
                 ),
-            );
+            };
+            return Response::err(req.id, ErrorCode::InvalidStatus, refusal);
         }
     };
     // Capture the target BEFORE the ask, so the start times are the pre-stop
@@ -464,6 +632,21 @@ pub(super) async fn stop_claude(
                 format!("claude stop {short} timed out"),
             ),
             Ok(Ok(o)) if o.status.success() => {
+                // The ask exited 0 while the pre-stop proof could not read.
+                // Nothing yet says the process is gone, so re-run the verdict
+                // inside the grace a survivor gets before writing anything: a
+                // success that names a live process is not a stop.
+                if let Some(live) = ask_success_still_live(&ctx.home, entry).await {
+                    let _ = ctx
+                        .emitter
+                        .emit("agent_stop_refused", &json!({"name": name, "claude": live}));
+                    return Response::err(
+                        req.id,
+                        ErrorCode::InvalidStatus,
+                        // retired-ok: reports the live process the ask left behind.
+                        format!("claude stop {short} returned but {live}"),
+                    );
+                }
                 if let Err(response) = mark_claude_stopped(ctx, req, name).await {
                     return response;
                 }

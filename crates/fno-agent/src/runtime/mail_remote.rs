@@ -108,7 +108,6 @@ fn cmd_send_bare(target: &str, rest: &[String]) -> i32 {
 /// ladder, holds, and refusal voice stay the only path.
 fn local_send_pass_argv(target: &str, rest: &[String]) -> Vec<OsString> {
     let mut argv = vec![fno_binary()];
-    argv.push(OsString::from("agents"));
     argv.push(OsString::from("mail"));
     argv.push(OsString::from("send"));
     argv.push(OsString::from(target));
@@ -184,6 +183,11 @@ pub fn ssh_tty_argv(host: &str, words: &[String]) -> Vec<String> {
 /// element rides sh-quoted, including the script itself: ssh joins argv
 /// with spaces and the remote shell parses the joined line.
 pub fn ssh_argv(host: &str, words: &[String]) -> Vec<String> {
+    ssh_script_argv(host, "exec fno \"$@\"", words)
+}
+
+/// [`ssh_argv`] with another script around the words.
+pub(crate) fn ssh_script_argv(host: &str, script: &str, words: &[String]) -> Vec<String> {
     let mut argv = vec!["ssh".to_string()];
     argv.extend(SSH_FAST_OPTIONS.map(String::from));
     argv.extend([
@@ -191,7 +195,7 @@ pub fn ssh_argv(host: &str, words: &[String]) -> Vec<String> {
         "--".to_string(),
         "sh".to_string(),
         "-lc".to_string(),
-        sh_quote("exec fno \"$@\""),
+        sh_quote(script),
         "sh".to_string(),
     ]);
     argv.extend(words.iter().map(|w| sh_quote(w)));
@@ -344,7 +348,6 @@ pub fn local_send_argv(
     in_reply_to: &str,
 ) -> Vec<OsString> {
     let mut argv = vec![fno_binary()];
-    argv.push(OsString::from("agents"));
     argv.push(OsString::from("mail"));
     argv.push(OsString::from("send"));
     argv.push(OsString::from(name));
@@ -390,6 +393,65 @@ identity; pass --from-name instead"
         .to_string()
 }
 
+/// The send side of the choice [`reply_route`] already makes for a reply:
+/// a known host other than this machine wins over the local ladder. `None`
+/// when the bus named no host, or named this one, so the caller reads it
+/// as "no choice made" and leaves the local ladder as the only path. Pure,
+/// so the choice is testable without a store.
+pub(crate) fn remote_host_for(known_host: Option<&str>, local_host: &str) -> Option<String> {
+    let host = known_host?;
+    (host != local_host).then(|| host.to_string())
+}
+
+/// The send-side host pick a session-shaped or plain-name recipient needs
+/// before the local ladder runs, generalized from [`cmd_send_bare`]'s
+/// name-to-host read: `key` is a session's canonical handle (the form
+/// [`sender_id`] stamps when that session sends over `--from-self`) or a
+/// plain name. `None` keeps the caller on the local ladder: no shared store,
+/// an unreadable one, or a host [`remote_host_for`] reads as this machine.
+/// `Some(code)` is the relay's own exit code, so a foreign host once named
+/// is answered either way and never falls through to a silent local write.
+pub(crate) fn relay_send_if_known_remote(
+    key: &str,
+    message: &str,
+    from_name: &str,
+    reply_to: Option<&str>,
+) -> Option<i32> {
+    let remote = match store_path() {
+        StorePath::Primary(remote) => remote,
+        _ => return None,
+    };
+    let known = mail_bus::latest_host_for_name(&remote, key).ok().flatten();
+    let local_host = crate::name_ledger::local_bus_host();
+    let host = remote_host_for(known.as_deref(), &local_host)?;
+    let mut words = vec![
+        format!("{key}@{host}"),
+        "--from-name".to_string(),
+        from_name.to_string(),
+    ];
+    if let Some(parent) = reply_to {
+        words.push("--reply-to".to_string());
+        words.push(parent.to_string());
+    }
+    words.push(message.to_string());
+    Some(cmd_send(&words))
+}
+
+/// Whether a configured shared store answered with a clean negative for
+/// `key`: not "no store", not "unreadable", a real read that named no
+/// host. `relay_send_if_known_remote`'s `None` cannot tell these apart,
+/// and a caller deciding whether to refuse a session-shaped send needs to.
+/// `false` on no store or an unreadable one, so a read that could not run
+/// never reads as a confirmed absence.
+pub(crate) fn store_has_no_record_of(key: &str) -> bool {
+    match store_path() {
+        StorePath::Primary(remote) => {
+            matches!(mail_bus::latest_host_for_name(&remote, key), Ok(None))
+        }
+        _ => false,
+    }
+}
+
 fn cmd_send(args: &[String]) -> i32 {
     let words: Vec<String> = args.to_vec();
     let Some(target) = words.first() else {
@@ -419,7 +481,6 @@ fn cmd_send(args: &[String]) -> i32 {
         // stripped argv to the local command, every flag the caller passed
         // intact.
         let mut argv = vec![fno_binary()];
-        argv.push(OsString::from("agents"));
         argv.push(OsString::from("mail"));
         argv.push(OsString::from("send"));
         argv.push(OsString::from(name));
@@ -1034,9 +1095,7 @@ fn cmd_reply(args: &[String]) -> i32 {
 /// `mail reply`. The relay's re-entry marker and hop count ride along, so a
 /// loop back into the relay stops at the hop limit.
 fn forward_reply(args: &[String]) -> i32 {
-    let exe = std::env::current_exe()
-        .map(OsString::from)
-        .unwrap_or_else(|_| OsString::from("fno-agent"));
+    let exe = crate::agent_binary::resolve().into_os_string();
     let mut argv: Vec<OsString> = vec![exe, "mail".into(), "reply".into()];
     argv.extend(args.iter().map(OsString::from));
     exec_forward(&argv, "fno mail reply", true)
@@ -1149,6 +1208,8 @@ pub fn exec_forward(argv: &[OsString], label: &str, mail_env: bool) -> i32 {
         let depth = hop_depth(std::env::var(HOP_ENV).ok().as_deref());
         cmd.env(HOP_ENV, depth.to_string());
     }
+    // The exec keeps the caller's shell as the parent, so the marker says who calls.
+    crate::old_spelling::hand_over(&mut cmd);
     let error = cmd.exec();
     eprintln!("{label}: local forward failed: {error}");
     1

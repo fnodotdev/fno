@@ -643,9 +643,7 @@ fn repo_root_for_lint() -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from(pin));
     }
     let cwd = std::env::current_dir().ok()?;
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&cwd)
+    let out = fno_proto::git::git_at(&cwd)
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

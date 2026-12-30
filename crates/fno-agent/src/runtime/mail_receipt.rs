@@ -21,6 +21,13 @@ use serde_json::{json, Value};
 /// daemon's pull arm reads this exit as delivered for that reason.
 pub(crate) const NOT_LANDED_EXIT: i32 = 14;
 
+/// The permanent body refusal: the send gate will refuse the same bytes on
+/// every retry - over the size cap, a forged envelope tag, or a control body
+/// longer than the whole word budget. Distinct from exit 1 so
+/// the daemon's send verdict marks the row refused without a style-door
+/// consult; the exit-1 heuristic stays for older senders still emitting it.
+pub(crate) const PERMANENT_REFUSAL_EXIT: i32 = 15;
+
 /// The live-lane failure reasons: the recipient WAS live and reachable but
 /// the inject did not confirm. The durable preamble must not say "is not
 /// live" for these - the receipt names the real cause instead.
@@ -37,6 +44,9 @@ const LIVE_LANE_REASONS: [&str; 7] = [
 /// The receipt's words for a bounded codex pane that takes no more input: the
 /// message goes to its thread.
 pub(crate) const PANE_STOPPED: &str = "pane-screen-stopped";
+
+/// A pause holds the recipient, so an automatic notice waits.
+pub(crate) const LOOPS_PAUSED: &str = "loops-paused";
 
 pub(crate) fn is_live_lane_failure(reason: Option<&str>) -> bool {
     let Some(reason) = reason else {
@@ -135,6 +145,32 @@ pub(crate) fn json_line_with_hold_pass(
     v.to_string()
 }
 
+/// Why mail waits, and what a person does about it.
+fn why_it_waits(reason: &str, target: &str) -> Option<String> {
+    use crate::codex_inject::{ACCESS_UNREAD, NOT_REOPENED, NO_PROFILE, STOPPED};
+    let has = |token: &str| reason.split(';').any(|part| part == token);
+    if has(LOOPS_PAUSED) {
+        Some("a pause holds the recipient, so an automatic notice starts no turn".to_string())
+    } else if has(STOPPED) {
+        Some(format!(
+            "the worker was stopped, so mail starts no turn there. `fno mail ask {target} \"...\"` opens it again"
+        ))
+    } else if has(NOT_REOPENED) {
+        Some(format!(
+            "fno could not open the thread again with its recorded limits, so no turn started. Fix the cause that the send printed, then run `fno mail ask {target} \"...\"`"
+        ))
+    } else if has(ACCESS_UNREAD) {
+        Some(
+            "codex does not confirm the access that this worker started with, so no turn started. The mail waits for the worker's next turn. To start one, open the worker and type there"
+                .to_string(),
+        )
+    } else if reason.contains(NO_PROFILE) {
+        Some("its sandbox setting was changed; a person must answer in the pane".to_string())
+    } else {
+        None
+    }
+}
+
 pub(crate) fn demotion(
     msg_id: &str,
     reason: Option<&str>,
@@ -158,6 +194,9 @@ pub(crate) fn demotion(
         }
     };
     let mut status = format!("queued (durable) [{token}]");
+    if let Some(why) = why_it_waits(&token, target.unwrap_or("<name>")) {
+        status.push_str(&format!(": {why}"));
+    }
     status.push_str(&window_clause(ttl_hours));
     if let Some(p) = project {
         status.push_str(&format!(" [project {p}]"));
@@ -238,6 +277,20 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
     )
 }
 
+/// The verdict for a send the daemon owns and has not delivered yet.
+pub(crate) fn daemon_took_it(msg_id: &str, target: &str) -> String {
+    format!(
+        "{msg_id} queued, not landed yet - the fno daemon took it and starts a turn when {target} is free. It tries for up to 1 hour. Do not send it again.\n  verify later:           fno agent session peek {target} --grep {msg_id}"
+    )
+}
+
+/// The verdict for a send that no process will deliver.
+pub(crate) fn nobody_delivers(msg_id: &str, target: &str) -> String {
+    format!(
+        "{msg_id} NOT LANDED - nobody will deliver this. This session cannot reach {target}. {target} sees it only when somebody starts its next turn.\n  do not wait for a reply. Tell the user, or run `fno doctor`, then:\n    fno mail admin withdraw {msg_id}\n    fno mail send {target} '<body>'"
+    )
+}
+
 /// The honest verdict for a `live-drain` owner whose live leg refused
 /// outright: nothing was injected, nothing wakes this recipient, and the
 /// durable copy sits unclaimed. The held line above reads "queued"; this one
@@ -245,6 +298,9 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
 /// refusal never will. Names the recovery ladder including the resend.
 pub(crate) fn failed_live_leg(msg_id: &str, target: &str, reason: Option<&str>) -> String {
     let why = reason.unwrap_or("no reason recorded");
+    if let Some(waits) = why_it_waits(why, target) {
+        return format!("{msg_id} queued, not landed: {waits}");
+    }
     format!(
         "{msg_id} FAILED on the live leg ({why}) - nothing was injected and nothing will wake this recipient; the durable copy sits unclaimed\n  recover, in this order:\n    fno agent session peek {target}          # confirm nothing landed\n    fno agent session attach {target}        # drive it yourself (claude)\n    fno mail admin withdraw {msg_id} # retract the durable copy FIRST\n    fno mail send {target} '<body>'  # then re-send"
     )
@@ -303,6 +359,9 @@ pub(crate) fn warn_deferred(
     reason: Option<&str>,
     head: Option<&str>,
 ) -> String {
+    if let Some(waits) = reason.and_then(|reason| why_it_waits(reason, target)) {
+        return format!("mail: queued for {target}: {waits}");
+    }
     let arm_text = match arm {
         "project" => PROJECT_ARM,
         "lock" => LOCK_ARM,

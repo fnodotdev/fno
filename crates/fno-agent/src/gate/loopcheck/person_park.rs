@@ -30,6 +30,9 @@ pub(super) enum Hold {
     Freeze {
         line: String,
     },
+    /// A line the user has to type, with no question filed. No lead can give
+    /// it, so no lead is told and nothing is raised.
+    User,
 }
 
 impl Hold {
@@ -39,6 +42,7 @@ impl Hold {
             Hold::Question { id, .. } => id,
             Hold::Lead { .. } => "lead",
             Hold::Freeze { .. } => "freeze",
+            Hold::User => "user",
         }
     }
 
@@ -49,6 +53,7 @@ impl Hold {
             }
             Hold::Lead { name, .. } => format!("an order from its lead {name}"),
             Hold::Freeze { line } => line.clone(),
+            Hold::User => "the user's own typed line".to_string(),
         }
     }
 }
@@ -159,7 +164,7 @@ pub(super) enum NoPark {
     LeadUnread(#[from] LeadUnread),
     #[error(
         "no live merge freeze and no open question on this node holds it. Name what you wait \
-         on: `on=\"<question id>\"`, `on=\"lead\"` or `on=\"freeze\"`"
+         on: `on=\"<question id>\"`, `on=\"lead\"`, `on=\"freeze\"` or `on=\"user\"`"
     )]
     NamesNothing,
     #[error("{0} names no question on this machine, so no answer could wake you")]
@@ -189,6 +194,7 @@ pub(super) fn hold_for(
     let freeze = || (records.freeze)().map(|line| Hold::Freeze { line });
     let hold = match on.map(str::trim).filter(|on| !on.is_empty()) {
         Some("freeze") => freeze().ok_or(NoPark::NoFreeze)?,
+        Some("user") => Hold::User,
         Some("lead") => {
             let (name, session) = (records.lead)()?.ok_or(NoPark::NoLead)?;
             Hold::Lead { name, session }
@@ -416,11 +422,7 @@ pub(super) fn park(
     // The sweep counts this lead's beats, so a park nobody answers climbs.
     let lead_session = match hold {
         Hold::Lead { session, .. } => session.clone(),
-        Hold::Freeze { .. } => node_lead(fire.cwd, fire.node_id, fire.session_id)
-            .ok()
-            .flatten()
-            .and_then(|(_, session)| session),
-        Hold::Question { .. } => None,
+        Hold::Freeze { .. } | Hold::Question { .. } | Hold::User => None,
     };
     let branch = super::git_bounded("git", &["branch", "--show-current"], fire.cwd)
         .filter(|out| out.status.success())
@@ -647,7 +649,7 @@ pub(super) fn raise_held(
     let raised = crate::question_ladder::raise_blocker(
         fire.cwd,
         &crate::question_ladder::Blocker {
-            node: fire.node_id,
+            node: Some(fire.node_id),
             key: &subject_key,
             what: &format!(
                 "The worker on {} waits on {blocker} for {target} and has said so twice.",

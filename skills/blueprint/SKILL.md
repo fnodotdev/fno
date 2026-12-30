@@ -13,8 +13,8 @@ When `$CODEX_THREAD_ID` is nonblank, before any routing or work, Print exactly o
 `codex posture: blueprint plans natively in this thread; it writes the plan, closes the blueprint session row, and dispatches nothing.`
 
 <HARD-GATE>
-NEVER edit ~/.fno/db/graph.db directly via Edit/Write tools or `sqlite3`/`jq -i`/`sed -i`.
-ALWAYS use `fno backlog` commands or call `locked_mutate_graph()` from Python.
+NEVER edit the backlog graph's files directly via Edit/Write tools or `sqlite3`/`jq -i`/`sed -i`.
+ALWAYS use `fno backlog` commands.
 Direct edits are blocked by `hooks/write-gate.sh`.
 </HARD-GATE>
 
@@ -365,6 +365,8 @@ Then read what already moves on the same files. Run `fno backlog collisions prs 
 4. **Present** plan and offer execution
 
 ### Template
+
+If the request names a length, that length is a limit: count the words before you finish, and cut until the plan fits. If the mandatory sections alone go over it, say so in one line.
 
 Load [references/quick-template.md](references/quick-template.md) for the full template. The structure (frontmatter is MANDATORY - every plan carries it, quick or not):
 

@@ -16,6 +16,26 @@ pub const HOLD_DECISION: &str = "do not merge this pull request";
 /// while the hold is live and D3383's ruleset requirement gates every
 /// merge endpoint, outside fno included.
 pub const HOLD_LABEL: &str = "pr-hold";
+
+/// Whether the pull request carries the `pr-hold` label, the same read the
+/// ci-required job itself makes. A failed or unreadable read answers false:
+/// an unreadable label state must neither disable the wait's fail-fast cancel
+/// nor stand a quiet worker's recovery down.
+pub(crate) fn hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
+    let raw = crate::pr_push::gh_api(
+        gh_bin,
+        cwd,
+        &format!("repos/{{owner}}/{{repo}}/issues/{pr}/labels"),
+        &[],
+    );
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(_) => return false,
+    };
+    let labels: Vec<crate::pr_status::de::LabelTail> =
+        serde_json::from_str(&raw).unwrap_or_default();
+    labels.iter().any(|l| l.name.as_deref() == Some(HOLD_LABEL))
+}
 const INSIDE: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 const WRITE_ACCESS: [&str; 3] = ["admin", "maintain", "write"];
 
@@ -504,7 +524,11 @@ fn real_gh(args: &[&str]) -> Result<(bool, String), String> {
 /// coord rows); the subject is the identity and `held()` classifies the
 /// lifecycle per row.
 pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
-    ["inbox", "decisions", &hold_subject(slug, pr), "--json"]
+    decisions_args(&hold_subject(slug, pr))
+}
+
+fn decisions_args(subject: &str) -> Vec<String> {
+    ["inbox", "decisions", subject, "--json"]
         .iter()
         .map(|s| s.to_string())
         .collect()
@@ -512,7 +536,7 @@ pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
 
 /// The ways the hold subject's decisions read fails.
 #[derive(Debug, thiserror::Error)]
-enum HoldReadError {
+pub(crate) enum HoldReadError {
     #[error("the decisions read exited 1: {0}")]
     Unreadable(String),
     #[error("the decisions read exited {code}: {stderr}")]
@@ -521,11 +545,15 @@ enum HoldReadError {
     Spawn(String),
 }
 
-/// The decisions payload at one PR's hold subject. The cached in-process
+fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
+    decisions_at(cwd, &hold_subject(slug, pr))
+}
+
+/// The decisions payload at one subject. The cached in-process
 /// read answers the exact argv the CLI would take in process; the spawn
 /// stays for an argv shape the cache declines.
-fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
-    let args = hold_read_args(slug, pr);
+pub(crate) fn decisions_at(cwd: &Path, subject: &str) -> Result<Vec<u8>, HoldReadError> {
+    let args = decisions_args(subject);
     match crate::backlog::decisions_cache::payload(&args) {
         Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Ok(bytes),
         Some(crate::backlog::decisions_cache::Answer::Unreadable(reason)) => {

@@ -1,0 +1,2 @@
+from: c0ffee00 (worker, same project)
+You are titled L2 over x-demo now. Marta is busy, so start at once: two nodes are ready and nobody has picked them up.

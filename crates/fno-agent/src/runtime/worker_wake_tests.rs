@@ -245,6 +245,7 @@ fn active_parked_unowned_terminal_and_unreadable_workers_stay_quiet() {
         "complete",
         "team_cost_budget",
         "unknown_liveness",
+        "stopped",
         "quota",
         "quota_code_only",
         "promise_alt",
@@ -258,6 +259,11 @@ fn active_parked_unowned_terminal_and_unreadable_workers_stay_quiet() {
                 "parked" => std::fs::write(&f.path, json!({"timestamp":"2026-10-06T10:00:00Z", "type":"response_item", "payload":{"type":"message", "role":"assistant", "phase":"final_answer", "content":[{"text":"<watching reason=\"ci\">"}]}}).to_string()).unwrap(),
                 "unowned" => f.claims.clear(),
                 "unknown_liveness" => f.life = Life::Unknown,
+                "stopped" => {
+                    f.life = Life::Dead;
+                    f.row.status = crate::AgentStatus::Exited;
+                    crate::state::record_stop(&mut f.row, "stop-command", None);
+                }
                 "quota" => f.write(&[json!({"type":"task_complete", "error":{"codex_error_info":"usage_limit_exceeded", "message":"You've hit your usage limit"}})]),
                 "quota_code_only" => f.write(&[json!({"type":"task_complete", "error":{"codex_error_info":"usage_limit_exceeded"}})]),
                 "promise_alt" => f.write(&[json!({"type":"task_complete", "last_agent_message":"<promise>COMPLETE</promise>"})]),

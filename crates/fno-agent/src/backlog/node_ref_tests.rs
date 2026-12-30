@@ -31,10 +31,6 @@ fn find_node_prefers_the_exact_id_over_a_number_shaped_token() {
     let entries = vec![json!({"id": "x-15"}), json!({"id": "x-bbbb"})];
     assert!(find_node(&entries, "x-15").is_some());
     assert!(find_node_index(&entries, "x-15").is_some());
-    // The gate admits the number shape beside the id grammar.
-    assert!(names_node_token("x-15"));
-    assert!(names_node_token("x-bbbb"));
-    assert!(!names_node_token("--flag"));
 }
 
 #[test]
@@ -141,4 +137,80 @@ fn resolution_index_answers_what_resolve_tiers_answers() {
     // An empty index (the soft read's degrade) answers None.
     let empty = ResolutionIndex::new(&[]);
     assert_eq!(empty.resolve("x-abcd1234"), None);
+}
+
+fn write_graph(entries: &[Value]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("graph.json");
+    crate::graph_store::seed_rows(&path, entries).expect("seed graph.db");
+    (dir, path)
+}
+
+#[test]
+fn resolve_node_token_answers_residency_and_the_write_door_refuses_the_archive_file() {
+    let now = crate::graph_store::now_isoformat();
+    let (dir, graph) = write_graph(&[
+        json!({"id": "x-aaaa1111", "slug": "alpha-one", "title": "Alpha One", "status": "ready"}),
+        // Residency is presence of the stamp, not its content; the nodes
+        // table CHECKs the stamp as a timestamp, so the seed mints a real
+        // one at run time and no date lands in the file.
+        json!({"id": "x-cccc3333", "slug": "charlie-three", "status": "done", "aliases": ["alpha-one"], "archived_at": now.as_str()}),
+        json!({"id": "ab-cccc4444", "slug": "delta-four"}),
+    ]);
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    // Exact tier and folded slug tier both name the live row.
+    let live = resolve_node_token(&graph, "x-aaaa1111").expect("exact id");
+    assert_eq!(live.id, "x-aaaa1111");
+    assert_eq!(live.residency, Residency::Live);
+    let folded = resolve_node_token(&graph, "ALPHA-ONE").expect("folded slug");
+    assert_eq!(folded.id, "x-aaaa1111");
+    assert_eq!(folded.residency, Residency::Live);
+    // A retired alias on an archived row never outranks a live row's exact
+    // slug: the tiers run over live rows first, then archived ones, the
+    // residency order get serves. Most store rows are archived, so one
+    // combined pass would make that inversion the common case.
+    let beats_alias = resolve_node_token(&graph, "alpha-one").expect("live slug");
+    assert_eq!(beats_alias.id, "x-aaaa1111");
+    assert_eq!(beats_alias.residency, Residency::Live);
+    // Exact tiers only: a title never resolves here, so a write door that
+    // runs this first cannot free-text-match a row.
+    let title_miss = resolve_node_token(&graph, "alpha one").expect_err("titles never resolve");
+    assert!(matches!(title_miss, ResolveMiss::NoMatch { .. }));
+    // The legacy `ab-` short-prefix tier answers when every exact tier
+    // missed, the same contract find_node serves.
+    let short = resolve_node_token(&graph, "ab-cccc").expect("short prefix");
+    assert_eq!(short.id, "ab-cccc4444");
+    // An archived-stamped store row reports Archived, and a write door may
+    // still resolve it: residency is reported, never a wake or a move.
+    let stamped = resolve_node_token(&graph, "charlie-three").expect("archived slug");
+    assert_eq!(stamped.id, "x-cccc3333");
+    assert_eq!(stamped.residency, Residency::Archived);
+    assert!(resolve_for_write(&graph, "charlie-three").is_ok());
+    // A token that names no node misses on the store and on the archive
+    // files alike, so a write has no row to touch.
+    let miss = resolve_node_token(&graph, "x-missing").expect_err("no match");
+    assert!(matches!(miss, ResolveMiss::NoMatch { .. }));
+    assert!(miss
+        .refusal_body()
+        .contains("no node resolves to 'x-missing'"));
+    assert!(resolve_for_write(&graph, "x-missing").is_err());
+    // Rows only an archive file carries resolve there, and the write door
+    // refuses naming the file: rows there are read-only.
+    let archive = crate::graph_store::archive_file_path(dir.path(), "graph-archive.json");
+    std::fs::create_dir_all(archive.parent().unwrap()).expect("archive dir");
+    std::fs::write(
+        &archive,
+        r#"{"entries":[{"id":"x-eeee2222","slug":"echo-two","status":"done"}]}"#,
+    )
+    .expect("write archive");
+    let filed = resolve_node_token(&graph, "echo-two").expect("archive row");
+    assert_eq!(filed.id, "x-eeee2222");
+    assert_eq!(filed.residency, Residency::ArchiveFile(archive.clone()));
+    let refused = resolve_for_write(&graph, "echo-two").expect_err("read-only rows");
+    assert!(matches!(refused, ResolveMiss::ArchiveFile { .. }));
+    assert!(refused.refusal_body().contains("read-only"));
+    assert!(refused.refusal_body().contains(archive.to_str().unwrap()));
 }

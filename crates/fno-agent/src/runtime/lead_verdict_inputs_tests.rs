@@ -418,6 +418,54 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A valid chat grant still does not stamp an unstamped row when another
+/// live row already holds the same scope: a real rival is a conflict to
+/// raise, never a dropped stamp to heal silently over, and healing would
+/// mint a second holder of one territory.
+#[test]
+fn a_live_holder_still_blocks_the_chat_grant_heal() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tmp("chat-grant-rival");
+    let _home = pin_home(&dir);
+    let mut row = teamed_row(serde_json::json!({}));
+    row.as_object_mut().unwrap().remove("role_scope");
+    row.as_object_mut().unwrap().remove("role_level");
+    let rival = teamed_row(serde_json::json!({
+        "name": "lead-rival",
+        "harness_session_id": "ses-rival-001",
+        "status": "idle",
+        "role_level": 2,
+        "role_scope": "fno-books",
+    }));
+    let law = serde_json::json!({
+        "decision_id": "d-1", "subject": "role-grant:fno-books", "decision": "lead-a792",
+        "authority_source": "chat_attested", "rationale": "user in chat: promote lead-a792 over fno-books",
+        "ts": "2026-10-28T12:00:00Z",
+    });
+    let path = write_registry(&dir, serde_json::json!([row, rival]));
+    with_teamed_identity(|| {
+        resolve_scope_in(None, &path, &grants(&dir, vec![law]), &no_transcript)
+            .expect_err("a live rival holder refuses the heal, valid chat grant or not");
+    });
+    let after = crate::state::load_registry(&path).unwrap();
+    let unstamped = after
+        .entries
+        .iter()
+        .find(|r| r.name == "lead-a792")
+        .expect("unstamped row");
+    assert_eq!(unstamped.role_level, None, "the row stays unstamped");
+    assert_eq!(unstamped.role_scope, None);
+    let rival_after = after
+        .entries
+        .iter()
+        .find(|r| r.name == "lead-rival")
+        .expect("rival row");
+    assert_eq!(rival_after.role_level, Some(2), "the rival keeps its role");
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// A role event can land in the agents store or in the state root's. Both
 /// count, with no raw file beside either. A `holder_dead` row is stored under
 /// the type's alias and is not the session giving its role up.

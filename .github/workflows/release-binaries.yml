@@ -1,8 +1,8 @@
 name: release-binaries
 
-# Build standalone platform binaries (the `fno` front door and the
-# `fno-agent` binary) into one tarball per platform. fno-app ships only on
-# its own fno-app-v* line (release-app.yml). Build-only: this
+# Build the standalone `fno` binary, and pack it with the link `fno-agent`
+# that starts it as the agent program, into one tarball per platform. fno-app
+# ships only on its own fno-app-v* line (release-app.yml). Build-only: this
 # workflow publishes nothing. It runs on manual dispatch (an inspection
 # build) or as a reusable workflow called from release.yml, which owns every
 # publish leg behind the `release` environment approval, and from
@@ -10,8 +10,17 @@ name: release-binaries
 
 on:
   workflow_dispatch:
+    inputs:
+      fat_lto:
+        description: "Whole-program optimization. No release uses it: the file is about 10% smaller, the download is not, and a macOS build takes almost two hours"
+        type: boolean
+        default: false
   workflow_call:
     inputs:
+      fat_lto:
+        description: "Whole-program optimization. Neither a release nor a main build uses it"
+        type: boolean
+        default: false
       version:
         description: "Release version to stamp (PEP 440); empty builds the checked-out source version"
         type: string
@@ -28,7 +37,8 @@ jobs:
   build:
     name: binary ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runs-on }}
-    timeout-minutes: 120
+    # A fat_lto build of fno takes over 100 minutes on a macOS runner.
+    timeout-minutes: ${{ startsWith(matrix.target.name, 'macos') && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +47,7 @@ jobs:
           # macos-x64 is cross-compiled on the Apple Silicon runner (the native
           # Intel macos-13 image is retired). rustup adds the x86_64 target and
           # the universal macOS SDK links it; packaging only archives the files,
-          # so nothing here executes the x86_64 binaries.
+          # so only the symbols smoke starts an x86_64 binary, under Rosetta.
           - { name: macos-x64, runs-on: macos-15, rust-target: x86_64-apple-darwin, cargo: cargo build }
           # The linux legs build the front door with cargo-zigbuild: rio-vt (the
           # mux VT engine) pulls simdutf, whose build script compiles C++ through
@@ -95,9 +105,10 @@ jobs:
 
       # Only the two macOS legs cache: the Linux zigbuild legs finish cold well
       # under the job cap. Stamped release builds (version set) compile cold:
-      # what ships to users never links artifacts from a cache.
+      # what ships to users never links artifacts from a cache. A fat_lto build
+      # compiles dependencies in another form, so it stays out of this set.
       - name: Restore compiled dependencies
-        if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
+        if: inputs.version == '' && !inputs.fat_lto && startsWith(matrix.target.name, 'macos')
         uses: ./.github/actions/cargo-deps
         with:
           name: release-${{ matrix.target.rust-target }}
@@ -118,19 +129,69 @@ jobs:
         # both tools; cargo-zigbuild locates zig through `python -m ziglang`.
         run: python3 -m pip install --quiet cargo-zigbuild
 
-      - name: Build the fno and fno-agent binaries
-        # One call, from fno's workspace. fno links the fno-agent library, and
-        # that library is most of the build: a call per crate compiled it
-        # twice, about 25 minutes each on macOS. So fno-agent ships with the
-        # versions in crates/fno/Cargo.lock.
+      - name: Add swap (linux)
+        if: startsWith(matrix.target.name, 'linux')
+        # A fat_lto build of fno took 26 GB on arm64 and 14 GB on x64, and the
+        # runner has 16. Without memory it shuts down with no message.
+        run: |
+          df -h /
+          sudo fallocate -l 16G /fno-build.swap
+          sudo chmod 600 /fno-build.swap
+          sudo mkswap /fno-build.swap
+          sudo swapon /fno-build.swap
+          free -m
+
+      - name: Build the fno binary
+        # It holds the whole fno-agent program, with the versions in
+        # crates/fno/Cargo.lock.
         working-directory: crates/fno
         # The public PostHog key for the opt-in usage report. Only this
         # release build embeds it; every other build never sends.
         env:
           FNO_POSTHOG_PUBLIC_KEY: ${{ vars.FNO_POSTHOG_PUBLIC_KEY }}
+          FAT_LTO: ${{ inputs.fat_lto }}
         # The matrix builder: rio-vt's simdutf is C++, and a plain cargo build
         # on the musl target finds no g++.
-        run: ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno -p fno-agent --bins
+        # The setting is here and not in Cargo.toml: a manifest profile also
+        # reaches cargo install, which the bootstrap script stops at 900 s.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Cargo asks the linker to drop debug info by default, and zig answers
+          # by dropping every symbol, before the split step can save them. Linux
+          # only: the setting is part of each dependency's fingerprint, and the
+          # macOS legs share their cache with the paint build.
+          if [ "$RUNNER_OS" = Linux ]; then
+            export CARGO_PROFILE_RELEASE_STRIP=none
+            # Memory and swap in use, printed at each new peak: a runner that
+            # dies leaves its last number in the log.
+            (
+              peak=0
+              while sleep 5; do
+                used="$(awk '/^(MemTotal|SwapTotal):/ {n += $2} /^(MemAvailable|SwapFree):/ {n -= $2} END {print int(n / 1024)}' /proc/meminfo)"
+                if [ "$used" -gt "$((peak + 200))" ]; then
+                  peak="$used"
+                  echo "build-memory peak_mb=$peak $(awk '/^(MemAvailable|SwapFree):/ {printf "%s%d ", $1, $2 / 1024}' /proc/meminfo)"
+                fi
+              done
+            ) &
+            trap 'kill %1' EXIT
+          fi
+          if [ "$FAT_LTO" = true ]; then export CARGO_PROFILE_RELEASE_LTO=fat; fi
+          ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno --bin fno
+
+      - name: Split the symbols and strip the binary
+        # The script comes from THIS workflow's commit, as the version stamp
+        # does, so a pinned older ref still ships its symbols.
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git show "${{ github.sha }}:scripts/release/split-symbols.sh" > "$RUNNER_TEMP/split-symbols.sh"
+          release="crates/fno/target/${{ matrix.target.rust-target }}/release"
+          bash "$RUNNER_TEMP/split-symbols.sh" split "${{ matrix.target.name }}" "$RUNNER_TEMP/symbols" "$release/fno"
+          # Named entries: a "./" would carry this folder's mode to the user's.
+          tar -czf "fno-symbols-${{ matrix.target.name }}.tar.gz" -C "$RUNNER_TEMP/symbols" $(ls "$RUNNER_TEMP/symbols")
 
       - name: Check macOS signing secrets
         id: signing
@@ -179,15 +240,12 @@ jobs:
           git fetch --depth=1 origin "${{ github.sha }}"
           git show "${{ github.sha }}:scripts/release/macos-sign.sh" > "$RUNNER_TEMP/macos-sign.sh"
           sign="bash $RUNNER_TEMP/macos-sign.sh"
-          bins=(
-            "crates/fno/target/$RUST_TARGET/release/fno-agent"
-            "crates/fno/target/$RUST_TARGET/release/fno"
-          )
-          $sign sign "${bins[@]}"
+          bin="crates/fno/target/$RUST_TARGET/release/fno"
+          $sign sign "$bin"
           # A bare Mach-O cannot carry a stapled ticket, so Gatekeeper checks
           # the notarization online.
           if [ "${{ steps.signing.outputs.notarize }}" = "true" ]; then
-            $sign notarize "${bins[@]}"
+            $sign notarize "$bin"
           fi
           $sign cleanup
 
@@ -199,16 +257,25 @@ jobs:
           # crates/fno/compat-bins holds the shims an updater that predates
           # the fold still requires in the tarball.
           compat=( $(ls crates/fno/compat-bins) )
+          release="$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release"
+          # A restored cache can hold a real file of this name.
+          ln -sf fno "$release/fno-agent"
           args=(
             tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz"
-            -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release"
+            -C "$release"
               "fno-agent" "fno"
             -C "$PWD/crates/fno/compat-bins" "${compat[@]}"
           )
           "${args[@]}"
 
-      # macos-x64 is cross-built on an Apple Silicon runner and cannot run its
-      # binaries here; the arm64 leg proves the identical packaging.
+      - name: Symbols smoke (the packaged binary starts by both names and its symbols fit)
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/split-symbols.sh" smoke "${{ matrix.target.name }}" \
+            "fno-agent-${{ matrix.target.name }}.tar.gz" "fno-symbols-${{ matrix.target.name }}.tar.gz"
+
+      # macos-x64 is cross-built on an Apple Silicon runner, where the installer
+      # picks arm64; the arm64 leg proves the identical packaging.
       - name: fno.sh smoke (the installer adopts this tarball)
         if: matrix.target.name != 'macos-x64'
         shell: bash
@@ -217,6 +284,7 @@ jobs:
           tgz="fno-agent-${{ matrix.target.name }}.tar.gz"
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$tgz" > "$tgz.sha256"; else shasum -a 256 "$tgz" > "$tgz.sha256"; fi
           bash tests/smoke/fno_sh_smoke.sh "$tgz"
+          UNINSTALL_SMOKE_TARBALL="$PWD/$tgz" bash tests/smoke/channel_matrix_smoke.sh uninstall-reinstall
           rm -f "$tgz.sha256"
 
       - name: brew-channel smoke (the formula installs this tarball)
@@ -236,8 +304,18 @@ jobs:
           # durable copy is the bin-cache or release asset.
           retention-days: 1
 
+      - name: Upload the symbols
+        uses: actions/upload-artifact@v4
+        with:
+          # release.yml publishes every artifact of the run, so each release
+          # carries its own symbols.
+          name: symbols-${{ matrix.target.name }}
+          path: fno-symbols-${{ matrix.target.name }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Save compiled dependencies
-        if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
+        if: inputs.version == '' && !inputs.fat_lto && startsWith(matrix.target.name, 'macos')
         uses: ./.github/actions/cargo-deps
         with:
           name: release-${{ matrix.target.rust-target }}

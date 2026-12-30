@@ -6,12 +6,12 @@
 //! read counts only when it is one absolute path. Anything else reads plain
 //! `--git-common-dir` and joins it to `cwd`.
 //!
-//! Twin of `fno::git_paths` (this crate links `fno` as a dev-dependency only);
-//! `tests/git_paths_twin.rs` pins the two to the same answers.
+//! Twin of `fno::git_paths`. The dependency runs one way: the fno crate
+//! links fno-agent (never the reverse), and `crates/fno/tests/git_paths_twin.rs`
+//! pins the two to the same answers.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The common dir of `cwd`, with `rev_parse` running `git rev-parse <args>` in
 /// `cwd` and returning stdout on exit 0. `None` outside a repo.
@@ -43,9 +43,7 @@ pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
 /// any failure.
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     common_dir_with(cwd, |args| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(cwd)
+        let out = fno_proto::git::git_at(cwd)
             .arg("rev-parse")
             .args(args)
             .output_bounded(LOCAL_SECS)

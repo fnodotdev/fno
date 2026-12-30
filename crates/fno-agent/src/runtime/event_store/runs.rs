@@ -86,8 +86,46 @@ fn run_matches(run: &Value, filter: &RunFilter) -> bool {
 pub fn query_runs(journal: &Path, filter: &RunFilter) -> Result<Vec<Value>, String> {
     let mut q = EventQuery::of_types(&["run_recorded", "run_imported"]);
     q.since_ms = filter.since_ms;
-    let rows = query_events(journal, &q)?;
+    let mut rows = query_events(journal, &q)?;
+    if let Some(pr) = filter.pr_number {
+        narrow_to_pr(&mut rows, pr);
+    }
     fold_rows(&rows, filter)
+}
+
+/// Drop the rows that cannot change the answer for one PR, by their text, so
+/// the fold parses a few lines and not the whole history. A run's newest row
+/// decides, and that row can name another PR or none. So each row that names
+/// the id of a matching run stays.
+fn narrow_to_pr(rows: &mut Vec<EventRow>, pr: i64) {
+    let digits = pr.to_string();
+    let mut ids: Vec<String> = Vec::new();
+    for row in rows.iter().filter(|row| row.line.contains(&digits)) {
+        let Some(run) = run_from_line(&row.line) else {
+            continue;
+        };
+        if run.pointer("/pr_number").and_then(Value::as_i64) != Some(pr) {
+            continue;
+        }
+        match run_key(&run) {
+            // Node and PR make this key, so each of its rows holds the digits.
+            Some(key) if key.contains('\u{1f}') => {}
+            // JSON can spell other characters in two ways, and a text search
+            // finds only one.
+            Some(key)
+                if key
+                    .bytes()
+                    .any(|b| !b.is_ascii_graphic() || matches!(b, b'"' | b'\\')) =>
+            {
+                return
+            }
+            Some(key) if !ids.contains(&key) => ids.push(key),
+            _ => {}
+        }
+    }
+    rows.retain(|row| {
+        row.line.contains(&digits) || ids.iter().any(|id| row.line.contains(id.as_str()))
+    });
 }
 
 /// The fold over already-read rows, split out so the semantics are pinnable

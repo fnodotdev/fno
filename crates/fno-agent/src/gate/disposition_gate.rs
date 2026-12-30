@@ -34,6 +34,7 @@ pub(crate) fn gate_finding_blocks(primitive: &Value) -> bool {
         fields.verdict,
         fields.category,
         fields.pre_existing,
+        fields.repeat,
     );
     record.blocking(&shipped_allow())
 }

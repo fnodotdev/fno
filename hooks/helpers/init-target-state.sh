@@ -367,6 +367,11 @@ if [[ -f "$_CONFIG_SH" ]]; then
   # shellcheck source=/dev/null
   source "$_CONFIG_SH"
 fi
+_OWN_GIT_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/own-git.sh"
+if [[ -f "$_OWN_GIT_SH" ]]; then
+  # shellcheck source=/dev/null
+  source "$_OWN_GIT_SH"
+fi
 # config.sh sources the `fno config doctor --paths` shell-stub, which exports STATE_DIR as the
 # GLOBAL fno home ($HOME/.fno) - a name collision with this
 # script's project-local STATE_DIR. Re-derive ours or every sentinel/manifest
@@ -514,7 +519,7 @@ _resolve_plan_node() {
   local -a match_ids=() unit_ids=()
   [[ "$raw_target" == /* ]] || raw_target="$repo_root/$raw_target"
   target="$(realpath "$raw_target" 2>/dev/null || printf '%s' "$raw_target")"
-  rows="$("${FNO_AGENT_FRONT:-fno}" backlog script-door rows 2>/dev/null)" || return 0
+  rows="$(FNO_FRONT_DOOR=1 "${FNO_AGENT_FRONT:-fno}" backlog script-door rows 2>/dev/null)" || return 0
   while IFS=$'\t' read -r id plan contained; do
     [[ -n "$plan" ]] || continue
     [[ "$plan" == /* ]] && abs="$plan" || abs="$repo_root/$plan"

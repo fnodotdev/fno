@@ -106,6 +106,14 @@ pub(crate) fn node_identity(stdout: &str) -> Option<(String, Option<String>, Opt
     found
 }
 
+/// A spawn this launcher runs answers a person's click or key, which peak
+/// hours never refuse. The spawn seam clears the mark, so no child inherits it.
+fn mark_person_spawn(argv: &[&str], command: &mut tokio::process::Command) {
+    if argv.get(1) == Some(&"agent") && argv.get(2) == Some(&"spawn") {
+        command.env("FNO_SPAWN_PERSON", "1");
+    }
+}
+
 /// One bounded `fno` shell-out capturing both streams (change 3): the
 /// board reads need stdout; the spawn leg needs the door's stderr for the
 /// refusal-reason mapping. `None` on a timeout or a failed spawn - the caller
@@ -144,11 +152,12 @@ pub(crate) async fn run_fno_captured_full(
     timeout: Duration,
     deadline: tokio::time::Instant,
 ) -> Result<(bool, String, String, i32), CaptureFailure> {
-    let mut command = crate::process_admission::tokio_command(argv[0]);
+    let command = fno_proto::git::argv_in(argv, ".");
+    let mut command = tokio::process::Command::from(command);
     command
-        .args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    mark_person_spawn(argv, &mut command);
     let fut = crate::process_admission::tokio_output(&mut command);
     // Two bounds: the per-subprocess budget AND the whole dispatch's
     // deadline, so two sequential legs can never exceed the one budget the
@@ -310,6 +319,7 @@ pub(crate) async fn run_fno_captured_with_stdin_full(
     deadline: tokio::time::Instant,
 ) -> Result<(bool, String, String, i32), CaptureFailure> {
     let mut command = crate::process_admission::tokio_command(argv[0]);
+    mark_person_spawn(argv, &mut command);
     command
         .args(&argv[1..])
         .stdin(std::process::Stdio::piped())
@@ -360,8 +370,8 @@ pub(crate) enum LaunchOutcome {
     Launched {
         name: String,
         pane: Option<u64>,
-        /// Seed fact off the receipt, kept SEPARATE from birth: an
-        /// intentionally empty seed ("unattempted") is not a failed delivery.
+        /// Seed fact off the receipt, kept SEPARATE from birth: a worker can
+        /// be born while its task was held and never sent ("unattempted").
         seed_delivered: Option<bool>,
     },
     /// The door refused before any effect. Deliberate retry is safe.
@@ -523,9 +533,8 @@ pub(crate) fn decode_launch_outcome(exit_ok: bool, stdout: &str, stderr: &str) -
                 .unwrap_or("")
                 .to_string();
             let pane = v.get("pane_id").and_then(|p| p.as_u64());
-            // seed: "submitted" proves delivery; "unattempted" with an empty
-            // request message is the intentional interactive case. Absent or
-            // other -> unproven.
+            // seed: "submitted" proves delivery; "unattempted" means the task
+            // was held and never sent. Absent or other -> unproven.
             let seed_delivered = v
                 .get("seed")
                 .and_then(|s| s.as_str())
@@ -1232,9 +1241,8 @@ mod tests {
                 seed_delivered: None
             }
         );
-        // An intentionally seedless launch: "unattempted" is NOT a failure
-        // when the request carried no message - it stays a birth whose seed
-        // fact reads false.
+        // A task held and never sent is still a birth; its seed fact reads
+        // false.
         assert_eq!(
             decode_launch_outcome(
                 true,

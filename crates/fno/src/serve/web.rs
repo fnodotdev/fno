@@ -508,6 +508,7 @@ fn status_web(session: &str, socket: &Path) -> i32 {
     if !tcp_answers(bind, port) {
         println!("  note:    port {port} is not answering (bridge may be mid-start or wedged)");
     }
+    crate::remote::phone_link::status();
     // Sibling sessions: the measured pain was TWO bridges nobody could find.
     // One line each for the other sessions this server's socket dir records.
     let dir = socket.parent().map(|p| p.to_path_buf());
@@ -1273,7 +1274,7 @@ async fn trace_model(
 /// Every served page refuses to be framed (so a leaked URL cannot be laid
 /// under another site's click) and sends no referrer (so the token in its
 /// URL never leaves in a link click).
-fn html_response(body: String) -> Response {
+pub(super) fn html_response(body: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -1496,17 +1497,19 @@ async fn hq_decisions(
 
 async fn refresh_hq(st: AppState) {
     let inputs = model_inputs(&st).await;
-    let (fleet, questions, mine) = tokio::join!(
+    let (fleet, questions, mine, requests) = tokio::join!(
         crate::client::org_seats::read_fleet(),
         crate::needs_overlay::questions_now(),
-        crate::needs_overlay::mine_now()
+        crate::needs_overlay::mine_now(),
+        crate::requests_model::gather()
     );
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     let agents = layout_agents(&st.snap).unwrap_or_default();
-    st.hq
-        .board()
-        .await
-        .record(fleet, questions, mine, &inputs, measured_at, &agents);
+    // One guard across both writes: a reader must never see the fresh
+    // read_at beside the previous refresh's requests.
+    let mut board = st.hq.board().await;
+    board.record(fleet, questions, mine, &inputs, measured_at, &agents);
+    board.record_requests(requests);
 }
 
 /// `GET /backlog/model.json`: the whole board as JSON behind the token.
@@ -3587,6 +3590,9 @@ console.log("backlog page helpers: 25 cases ok");
         hq.board()
             .await
             .record(Ok(fleet), Err("x".into()), None, &none, 1, &[]);
+        hq.board()
+            .await
+            .record_requests(crate::requests_model::RequestsRead::Failed("gone".into()));
         hq.first.set(()).unwrap();
         let state = AppState {
             tx,
@@ -3659,6 +3665,9 @@ console.log("backlog page helpers: 25 cases ok");
         hq.board()
             .await
             .record(Ok(fleet), Err("x".into()), None, &none, 1, &[]);
+        hq.board()
+            .await
+            .record_requests(crate::requests_model::RequestsRead::Rows(Vec::new()));
         hq.first.set(()).unwrap();
         let state = AppState {
             tx,
@@ -4173,14 +4182,11 @@ console.log("backlog page helpers: 25 cases ok");
             async move { raw_request(addr, &head, body).await }
         };
         let stub_log = std::env::temp_dir().join("fno-hq-mine-do-stub-log");
-        let stub = std::env::temp_dir().join("fno-hq-mine-do-stub.sh");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stub = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            "fno-hq-mine-do-stub.sh",
+            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
+        );
         let _ = std::fs::remove_file(&stub_log);
         let mut st = answer_state(true, None);
         st.hq.first.set(()).unwrap();

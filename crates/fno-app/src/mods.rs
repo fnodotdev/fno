@@ -13,6 +13,10 @@
 //! so the consent card and its prompt stay the CLI's: the app never installs
 //! on its own.
 
+mod claude;
+mod harness;
+mod layouts;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
@@ -26,7 +30,7 @@ use super::palette::Palette;
 use super::ui::{self, Button, Edit, LineField, Role};
 use super::window::{Action, MainView, Root};
 use fno::app_api::client::node_detail::backlog_md::md_lines;
-use fno::app_api::plugins_feed::{self as feed, Component, Published, ReadFailed};
+use fno::app_api::plugins_feed::{self as feed, Component, Published, ReadFailed, Shipped};
 use fno_proto::pack::{Block as DeclaredBlock, View};
 
 const MAX_URL: usize = 512;
@@ -40,7 +44,10 @@ type Rows = Vec<(String, Component)>;
 
 /// Work for the plugins thread.
 pub(super) enum Ask {
+    Claude(claude::Work),
     Installed,
+    /// A pack this Mac has not installed, offered under Available (AC11-HP).
+    ShippedPacks,
     Gallery,
     Recipe(String),
     /// Read and parse the view file at `path` (the selected mod's declared,
@@ -57,10 +64,24 @@ pub(super) enum Ask {
         anchor: u64,
         server: String,
     },
+    /// Graft `target`'s layout at `anchor`, or (`new_tab`) at a fresh tab's
+    /// pane, through `fno mux layout graft --layout`.
+    Layout {
+        target: String,
+        anchor: u64,
+        server: String,
+        new_tab: bool,
+    },
+    /// Turn a shipped pack on through `config plugin activate <dir>`.
+    Activate {
+        pack_id: String,
+        dir: String,
+    },
 }
 
 /// What the plugins thread read or did.
 pub(super) enum Reply {
+    Claude(claude::Answer),
     Installed(Result<Rows, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     Recipe(String, Result<String, ReadFailed>),
@@ -68,6 +89,9 @@ pub(super) enum Reply {
     Switched(String, bool, Result<(), ReadFailed>),
     Removed(String, Result<(), ReadFailed>),
     Paned(String, Result<(), ReadFailed>),
+    Layout(String, Result<Vec<String>, ReadFailed>),
+    ShippedPacks(Result<Vec<Shipped>, ReadFailed>),
+    Activated(String, Result<(), ReadFailed>),
 }
 
 /// What a reply asks of the window: a notice, and whether to show the
@@ -89,6 +113,22 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
         .spawn(move || {
             for ask in ask_rx {
                 let reply = match ask {
+                    // Each harness call runs on its own thread, so a slow one
+                    // holds neither the others nor the mod reads.
+                    Ask::Claude(work) => {
+                        let sender = out.clone();
+                        let failed = work.clone();
+                        let started = std::thread::Builder::new()
+                            .name("fno-app-harness".into())
+                            .spawn(move || {
+                                // A failed send means the page is gone.
+                                drop(sender.send(Reply::Claude(claude::perform(work))));
+                            });
+                        match started {
+                            Ok(_) => continue,
+                            Err(e) => Reply::Claude(claude::start_failed(failed, e.to_string())),
+                        }
+                    }
                     Ask::Installed => {
                         Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
                     }
@@ -129,6 +169,21 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                         let done = feed::run_in_pane(&words, &what, anchor, Some(&server));
                         Reply::Paned(what, done)
                     }
+                    Ask::Layout {
+                        target,
+                        anchor,
+                        server,
+                        new_tab,
+                    } => {
+                        let done = layouts::apply(&target, anchor, &server, new_tab);
+                        Reply::Layout(target, done)
+                    }
+                    Ask::ShippedPacks => {
+                        Reply::ShippedPacks(feed::parse_shipped(feed::fno_read_json(&feed::LS)))
+                    }
+                    Ask::Activate { pack_id, dir } => {
+                        Reply::Activated(pack_id, feed::activate(&dir))
+                    }
                 };
                 if out.send(reply).is_err() {
                     return;
@@ -149,6 +204,7 @@ enum Gallery {
 /// A click in the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Act {
+    Claude(claude::Click),
     Select(String),
     /// Turn `pack/mod` on (`true`) or off (`false`).
     Set(String, bool),
@@ -166,12 +222,18 @@ pub(super) enum Act {
     /// A gallery row: open the URL field holding its URL.
     Pick(String),
     Submit,
+    /// Apply `pack/id`'s layout: beside the focused pane, or (`true`) in a
+    /// new tab.
+    Layout(String, bool),
+    /// Turn a shipped pack on: `(pack_id, dir)`.
+    Activate(String, String),
 }
 
 /// The stable control id a click's [`Act`] ships to the usage events arm
 /// (`fno::ui_usage`). One constant per control, never a label.
 fn click_id(act: &Act) -> &'static str {
     match act {
+        Act::Claude(_) => "mod_claude",
         Act::Select(_) => "mod_select",
         Act::Set(_, true) => "mod_add",
         Act::Set(_, false) => "mod_off",
@@ -184,6 +246,9 @@ fn click_id(act: &Act) -> &'static str {
         Act::Browse => "mod_browse",
         Act::Pick(_) => "mod_pick",
         Act::Submit => "mod_submit",
+        Act::Layout(_, false) => "mod_layout_add",
+        Act::Layout(_, true) => "mod_layout_tab",
+        Act::Activate(..) => "mod_activate",
     }
 }
 
@@ -192,6 +257,7 @@ fn click_id(act: &Act) -> &'static str {
 /// switches still out and the install pane being watched.
 #[derive(Default)]
 pub(super) struct Page {
+    claude: claude::Page,
     rows: Rows,
     error: Option<ReadFailed>,
     read: bool,
@@ -209,6 +275,9 @@ pub(super) struct Page {
     /// The session panel's view mod cards, by view path: `None` while the
     /// read is out.
     panel: HashMap<String, Option<Result<View, ReadFailed>>>,
+    /// Packs this Mac has not installed, offered under Available (AC11-HP).
+    shipped: Vec<Shipped>,
+    shipped_error: Option<ReadFailed>,
 }
 
 /// The install pane, followed so the list re-reads when it closes.
@@ -228,6 +297,11 @@ fn target(pack: &str, c: &Component) -> String {
 
 fn native(c: &Component) -> bool {
     c.kind == "native"
+}
+
+/// A layout row, not a mod: `ls --json` gives a layout no `kind`.
+fn is_layout(c: &Component) -> bool {
+    c.kind.is_empty()
 }
 
 /// What you have: on, or built in. Everything else is Available.
@@ -329,17 +403,24 @@ impl Page {
     pub(super) fn read(&mut self) {
         if !self.reading && self.ask(Ask::Installed) {
             self.reading = true;
+            self.ask(Ask::ShippedPacks);
         }
     }
 
     fn can_show_everything_in_use(&self) -> bool {
-        self.read && self.error.is_none() && self.gallery == Gallery::Idle
+        self.read
+            && self.error.is_none()
+            && self.gallery == Gallery::Idle
+            && self.shipped.is_empty()
     }
 
     /// Store what the plugins thread sent.
     pub(super) fn apply(&mut self, reply: Reply) -> Landed {
         let mut landed = Landed::default();
         match reply {
+            Reply::Claude(answer) => {
+                self.claude.apply(answer);
+            }
             Reply::Installed(read) => {
                 self.reading = false;
                 self.read = true;
@@ -398,6 +479,34 @@ impl Page {
                 self.watch = Watch::Idle;
                 landed.failed = true;
                 landed.notice = Some(e.0);
+            }
+            Reply::Layout(target, done) => {
+                self.pending.remove(&target);
+                landed.failed = done.is_err();
+                landed.terminal = done.is_ok();
+                landed.notice = Some(match done {
+                    Ok(fallbacks) if fallbacks.is_empty() => format!("{target} applied"),
+                    Ok(fallbacks) => format!("{target} applied; {}", fallbacks.join(", ")),
+                    Err(e) => e.0,
+                });
+            }
+            Reply::ShippedPacks(read) => match read {
+                Ok(rows) => {
+                    self.shipped = rows;
+                    self.shipped_error = None;
+                }
+                Err(e) => self.shipped_error = Some(e),
+            },
+            Reply::Activated(pack_id, done) => {
+                self.pending.remove(&pack_id);
+                landed.failed = done.is_err();
+                if done.is_ok() {
+                    self.read();
+                }
+                landed.notice = Some(match done {
+                    Ok(()) => format!("{pack_id} activated"),
+                    Err(e) => e.0,
+                });
             }
         }
         landed
@@ -509,6 +618,35 @@ impl Page {
         }
     }
 
+    /// Apply `target`'s layout at `anchor` on `server`, unless it is already
+    /// out.
+    fn apply_layout(&mut self, target: String, anchor: u64, server: String, new_tab: bool) {
+        if self.pending.contains(&target) {
+            return;
+        }
+        if self.ask(Ask::Layout {
+            target: target.clone(),
+            anchor,
+            server,
+            new_tab,
+        }) {
+            self.pending.insert(target);
+        }
+    }
+
+    /// Turn a shipped pack on, unless it is already out.
+    fn activate(&mut self, pack_id: String, dir: String) {
+        if self.pending.contains(&pack_id) {
+            return;
+        }
+        if self.ask(Ask::Activate {
+            pack_id: pack_id.clone(),
+            dir,
+        }) {
+            self.pending.insert(pack_id);
+        }
+    }
+
     fn set(&mut self, want: String, on: bool) {
         if self.ask(Ask::Switch(want.clone(), on)) {
             self.pending.insert(want);
@@ -555,6 +693,7 @@ impl Page {
 pub(super) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
     fno::ui_usage::click("app", click_id(&act));
     match act {
+        Act::Claude(click) => claude::act(root, click),
         Act::Select(t) => root.ext.select(t),
         Act::Set(t, on) => root.ext.press(t, on),
         Act::Uninstall(pack) => {
@@ -601,6 +740,13 @@ pub(super) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
             }
             None => return root.say("Type a git URL".into(), cx),
         },
+        Act::Layout(target, new_tab) => {
+            let (anchor, server) = (root.layout.focus, root.session.clone());
+            root.ext.apply_layout(target, anchor, server, new_tab);
+        }
+        Act::Activate(pack_id, dir) => {
+            root.ext.activate(pack_id, dir);
+        }
     }
     cx.notify();
 }
@@ -622,6 +768,9 @@ fn pane(root: &mut Root, args: Vec<String>, what: String, install: bool) {
 
 /// A key in the view. True when the page took it.
 pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
+    if root.ext.claude.section != 0 {
+        return claude::key(root, key, cx);
+    }
     if root.ext.url.is_some() {
         let text = key.key_char.filter(|_| !key.ctrl && !key.cmd);
         match root.ext.edit(key.key, text) {
@@ -658,6 +807,11 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
 
 /// A paste while the view shows goes to the URL field, or nowhere.
 pub(super) fn paste(root: &mut Root, text: &str, cx: &mut Context<Root>) {
+    if root.ext.claude.section == 1 {
+        root.ext.claude.install.edit("", Some(text));
+        cx.notify();
+        return;
+    }
     if root.ext.url.is_some() {
         root.ext.edit("", Some(text));
         cx.notify();
@@ -920,7 +1074,45 @@ fn list(root: &Root, cx: &mut Context<Root>) -> Div {
             out = out.child(ui::quiet("Everything installed is in use", &p).px_3());
         }
     }
-    out.child(gallery(root, cx)).child(more(root, cx))
+    out.child(shipped(root, cx))
+        .child(gallery(root, cx))
+        .child(more(root, cx))
+}
+
+/// Packs this Mac has not installed, each one press away from on (AC11-HP):
+/// a fresh Mac's `rows` is empty, so this is the one row it has to press.
+fn shipped(root: &Root, cx: &mut Context<Root>) -> Div {
+    let p = root.palette;
+    let page = &root.ext;
+    let mut out = div().flex().flex_col();
+    if let Some(e) = &page.shipped_error {
+        out = out.child(
+            ui::text(e.0.clone(), Role::Meta, &p)
+                .text_color(rgb(p.error))
+                .px_3()
+                .py_1(),
+        );
+    }
+    out.children(page.shipped.iter().enumerate().map(|(i, s)| {
+        let pending = root.ext.pending.contains(&s.pack_id);
+        let titles: Vec<&str> = s
+            .mods
+            .iter()
+            .chain(&s.layouts)
+            .map(|c| c.title.as_str())
+            .collect();
+        ui::row(named("ext-shipped", i), false, &p)
+            .when(pending, |d| d.opacity(0.5))
+            .child(div().w(root.adv * 2.0).flex_none())
+            .child(ui::clamp(titles.join(", "), Role::Name, &p))
+            .child(ui::clamp(s.pack_id.clone(), Role::Meta, &p))
+            .child(
+                div().flex_none().flex().flex_row().justify_end().child(
+                    ui::button(named("ext-activate", i), "Activate", Button::Primary, &p)
+                        .on_click(on(Act::Activate(s.pack_id.clone(), s.dir.clone()), cx)),
+                ),
+            )
+    }))
 }
 
 /// A recipe split at its fence lines: prose the view wraps and code it draws
@@ -1057,6 +1249,9 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
             .when(root.picking, |c| c.child(ui::kbd("O", &p)));
     }
     out = out.child(controls);
+    if is_layout(c) && c.enabled {
+        out = out.child(layouts::buttons(want, pending, &p, cx));
+    }
     if !c.preview.is_empty() {
         let (path, error, faint, ground) = (c.preview.clone(), p.error, p.faint, p.bg);
         let caption = if installed(c) {
@@ -1241,6 +1436,25 @@ pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
 /// its own and set apart by space alone. The bottom pad keeps the last row
 /// whole above the window edge.
 pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(claude::sections(root, cx))
+        .child(if root.ext.claude.section == 0 {
+            render_fno(root, cx)
+        } else {
+            claude::render(root, cx)
+        })
+}
+
+pub(super) fn seed_claude_shot(page: &mut Page, state: &str) {
+    claude::seed(page, state);
+}
+
+fn render_fno(root: &Root, cx: &mut Context<Root>) -> Div {
     let column = |id: &'static str| -> Stateful<Div> {
         div()
             .id(id)
@@ -1422,6 +1636,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         page.layout(&[1, 2]);
         assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
         page.layout(&[1]);
         assert!(rx.try_recv().is_err(), "the read ran twice");
 
@@ -1468,6 +1683,34 @@ mod tests {
     }
 
     #[test]
+    fn pack_layout_a_press_activates_a_shipped_pack_and_reads_again() {
+        let (mut page, rx) = page();
+        page.apply(Reply::ShippedPacks(Ok(vec![feed::Shipped {
+            pack_id: "fno-panels".into(),
+            dir: "/stage/plugins/fno-panels".into(),
+            mods: Vec::new(),
+            layouts: Vec::new(),
+        }])));
+        assert_eq!(page.shipped.len(), 1);
+
+        page.activate("fno-panels".into(), "/stage/plugins/fno-panels".into());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ask::Activate { pack_id, dir })
+                if pack_id == "fno-panels" && dir == "/stage/plugins/fno-panels"
+        ));
+        assert!(page.pending.contains("fno-panels"));
+
+        page.reading = false;
+        let landed = page.apply(Reply::Activated("fno-panels".into(), Ok(())));
+        assert!(!landed.failed);
+        assert!(landed.notice.as_deref() == Some("fno-panels activated"));
+        assert!(!page.pending.contains("fno-panels"));
+        assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
+    }
+
+    #[test]
     fn a_timed_out_installed_read_leaves_reading_and_keeps_the_error() {
         let (mut page, _rx) = page();
         page.reading = true;
@@ -1492,6 +1735,22 @@ mod tests {
         page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
         assert!(page.read);
         assert!(page.error.is_some());
+        assert!(!page.can_show_everything_in_use());
+    }
+
+    #[test]
+    fn everything_in_use_hides_above_an_activate_row() {
+        let (tx, _rx) = channel();
+        let mut page = Page::new(tx);
+        page.apply(Reply::Installed(Ok(Vec::new())));
+        assert!(page.can_show_everything_in_use());
+
+        page.apply(Reply::ShippedPacks(Ok(vec![feed::Shipped {
+            pack_id: "fno-panels".into(),
+            dir: "/stage/plugins/fno-panels".into(),
+            mods: Vec::new(),
+            layouts: Vec::new(),
+        }])));
         assert!(!page.can_show_everything_in_use());
     }
 

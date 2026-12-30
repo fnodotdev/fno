@@ -35,6 +35,10 @@ fn repo_with_origin() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let canonical = tmp.path().join("canonical");
     git(&canonical, &["config", "user.email", "t@t"]);
     git(&canonical, &["config", "user.name", "t"]);
+    let base = tmp.path().join("trees");
+    let config = format!("[paths]\nworktrees_base = \"{}\"\n", base.display());
+    std::fs::create_dir(canonical.join(".fno")).unwrap();
+    std::fs::write(canonical.join(".fno/config.toml"), config).unwrap();
     (tmp, seed, canonical)
 }
 
@@ -105,7 +109,7 @@ fn a_canonical_checkout_behind_origin_probes_the_merged_tree_and_cleans_up() {
 
     let root = resolve(&canonical);
     let dir = root.path().to_path_buf();
-    assert_ne!(dir, canonical);
+    assert_eq!(dir.parent(), Some(job_worktrees(&canonical).as_path()));
     assert!(dir.join("merged.md").exists());
     assert!(
         !canonical.join("merged.md").exists(),

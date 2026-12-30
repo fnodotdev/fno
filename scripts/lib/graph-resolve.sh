@@ -66,7 +66,7 @@ resolve_arg() {
     local sandbox_result rc
     local door=("${FNO_AGENT_FRONT:-fno}" backlog script-door resolve-plan "$arg")
     [[ -n "${GRAPH_JSON:-}" ]] && door+=(--graph "$GRAPH_JSON")
-    sandbox_result=$("${door[@]}" 2>/dev/null)
+    sandbox_result=$(FNO_FRONT_DOOR=1 "${door[@]}" 2>/dev/null)
     rc=$?
     [[ $rc -ne 0 ]] && sandbox_result=""
     if [[ $rc -eq 0 && -n "$sandbox_result" ]]; then

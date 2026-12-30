@@ -30,3 +30,21 @@ fn the_lock_timeout_reason_rides_the_demotion_door() {
         .expect("the peer names the receipt");
     assert_eq!(target, "alpha");
 }
+
+/// The one relay lookup key every call site shares: a session-shaped
+/// token's canonical handle, or a plain name verbatim. `dispatch_send_to_project`
+/// reuses this for its resolved project peer, the same key
+/// `name_lane_send`'s token and recipient branches already stamped.
+#[test]
+fn relay_lookup_key_handles_a_session_token_and_a_plain_name() {
+    assert_eq!(
+        relay_lookup_key("ed2495bd"),
+        crate::identity::canonical_handle("ed2495bd"),
+        "a session-shaped short id resolves to its canonical handle"
+    );
+    assert_eq!(
+        relay_lookup_key("fno/scarlett"),
+        "fno/scarlett",
+        "a plain name rides verbatim"
+    );
+}
