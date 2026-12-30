@@ -219,7 +219,7 @@ fn flag_entry(spec: &str) -> Option<(String, String)> {
 
 fn clip(desc: &str) -> String {
     match desc.char_indices().nth(DESC_MAX_CHARS) {
-        Some((end, _)) => format!("{}\u{2026}", desc[..end].trim_end()),
+        Some((end, _)) => format!("{}\u{2026}", desc.split_at(end).0.trim_end()),
         None => desc.to_string(),
     }
 }
