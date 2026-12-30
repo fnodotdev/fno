@@ -595,6 +595,7 @@ fn an_older_builds_rows_wait_and_then_apply() {
     for (qid, images) in [
         ("q-old", json!([])),
         ("q-relay", json!([])),
+        ("q-grant", json!([])),
         ("../q-path", json!([shot])),
     ] {
         let event = json!({"ts": "2026-12-01T00:00:00Z", "type": "operator_question",
@@ -615,7 +616,7 @@ fn an_older_builds_rows_wait_and_then_apply() {
     assert_eq!(notices.borrow().len(), 1, "a restart repeats no notice");
 
     beat(remote, &b).unwrap();
-    assert_eq!(beat(remote, &a).unwrap().copied, 3);
+    assert_eq!(beat(remote, &a).unwrap().copied, 4);
     let copy = fold(&a.index()).asked.remove("../q-path@hostb").unwrap();
     assert_eq!(
         copy.pointer("/data/images/0").and_then(Value::as_str),
@@ -672,8 +673,8 @@ fn an_older_builds_rows_wait_and_then_apply() {
         .unwrap();
     assert!(left.rows.is_empty());
 
-    let question = fold(&b.index()).asked.remove("q-old").unwrap();
-    let mut request = peer_request(&b, "q-old", &question, "peer:hosta");
+    let question = fold(&b.index()).asked.remove("q-grant").unwrap();
+    let mut request = peer_request(&b, "q-grant", &question, "peer:hosta");
     request.answer = Some("yes".into());
     request.closed_by = None;
     assert!(!crate::question_clear::run_clear(&request).closed.is_empty());
