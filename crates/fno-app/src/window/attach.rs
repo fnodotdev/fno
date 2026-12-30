@@ -176,6 +176,7 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
         | Action::AnswerChoice
         | Action::SubmitLaunch
         | Action::Mail(_)
+        | Action::MailUi(_)
         | Action::OpenLaunch(_)
         | Action::RestartForUpdate
         | Action::OpenDiff
