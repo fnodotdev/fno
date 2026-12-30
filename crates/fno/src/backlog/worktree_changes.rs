@@ -446,6 +446,8 @@ fn literal(path: &str) -> String {
 
 /// git with no terminal and the message on stdin. `setsid` takes the terminal
 /// away, so a hook or a signing prompt cannot read the mux's keys.
+// Unbounded on purpose: killing a commit leaves `index.lock` behind.
+#[allow(clippy::disallowed_methods)]
 fn run_commit(top: &Path, paths: &[String], message: &str) -> std::io::Result<Output> {
     use std::os::unix::process::CommandExt;
     let mut command = git(top, &["commit", "--only", "-F", "-", "--"]);
