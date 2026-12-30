@@ -819,6 +819,8 @@ pub(super) fn mail_inject_pane(
         pane.to_string(),
         "--lines".to_string(),
         "40".to_string(),
+        // `prompt_refusal` reads the JSON form; plain screen text reads as unread.
+        "--json".to_string(),
     ];
     let captured = run_captured(&read_argv, "", false, 10.0);
     if let Some(why) = prompt_refusal(captured.status, &captured.stdout, guarded) {
