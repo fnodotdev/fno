@@ -1345,9 +1345,13 @@ fn scope_split_answer_in(
         // The reason rides stderr, not the note, so a caller's labels stay
         // byte-stable.
         Err(reason) => {
-            eprintln!(
-                "fno inbox decisions: project unresolvable ({reason}); no project decision hidden"
-            );
+            // No row means nothing to hide: a clean install, where every
+            // filed question would print this line, stays quiet.
+            if !req.rows.is_empty() {
+                eprintln!(
+                    "fno inbox decisions: project unresolvable ({reason}); no project decision hidden"
+                );
+            }
             None
         }
     };
@@ -2758,12 +2762,29 @@ pub(crate) fn all_decision_rows() -> Result<(Vec<Value>, usize), String> {
 /// rather than apply it, so the owner reaches a law bound to another machine,
 /// or to a mistyped id that binds nowhere, from any machine. An unresolvable
 /// project fails open, as every reader does.
+///
+/// A retraction states no reach of its own, so it shows exactly where its
+/// target does. Read any other way, a retracted law reads as live.
 pub(crate) fn scope_filtered_rows(rows: Vec<Value>) -> Vec<Value> {
     let project = resolve_project(None, &settings_sources()).ok();
+    let shown = |r: &Value| {
+        decision_index::binds_here(decision_index::row_scope(r)).is_some()
+            || decision_index::row_visible(r, project.as_deref())
+    };
+    let visible: std::collections::HashSet<String> = rows
+        .iter()
+        .filter(|r| !is_retraction_row(r) && shown(r))
+        .map(|r| row_id(r).to_lowercase())
+        .collect();
     rows.into_iter()
         .filter(|r| {
-            decision_index::binds_here(decision_index::row_scope(r)).is_some()
-                || decision_index::row_visible(r, project.as_deref())
+            if is_retraction_row(r) {
+                r.get(decision_index::de::TARGET)
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| visible.contains(&t.to_lowercase()))
+            } else {
+                shown(r)
+            }
         })
         .collect()
 }
@@ -4239,6 +4260,172 @@ pub(crate) mod scope_tests {
         let (rows, _) = all_decision_rows().expect("the store reads");
         let addressable = scope_filtered_rows(rows);
         assert!(addressable.iter().any(|r| r["subject"] == "typo-one"));
+    }
+
+    /// A door with every field set. A new `RecordDoor` field has no literal
+    /// here until it gets a value. A filtered law takes no file delivery,
+    /// and `date_end` picks the guard a renewal replaces.
+    fn every_field_door(filtered: bool, date_end: bool) -> RecordDoor {
+        let text = |w: &str| w.to_string();
+        let mut at = crate::law_at::LawAt {
+            commands: vec![text("git push")],
+            door: None,
+        };
+        at.set_door("merge").expect("a door word");
+        let guard = if date_end {
+            json!({"kind": "date", "at": "end-a"})
+        } else {
+            json!({"kind": "event", "node_id": "zz-node"})
+        };
+        let filters = |k: &str| {
+            if filtered {
+                vec![(text(k), text("codex"))]
+            } else {
+                Vec::new()
+            }
+        };
+        RecordDoor {
+            subject: text("zz-files"),
+            decision: Some(text("Keep zz files short.")),
+            decision_file: None,
+            rationale: Some(text("r")),
+            options: vec![text("short")],
+            supersedes: None,
+            graduation: Some(text("enforced")),
+            graduation_ref: Some(text("test:zz")),
+            reads: vec![text("echo ok")],
+            widen: None,
+            raw_paths: vec![text("yy/*")],
+            quote: Some(text("record it")),
+            at_skill: Some(text("tdd")),
+            at,
+            delivery: (!filtered).then(|| text("rules")),
+            audience: Some(text("customers")),
+            why: Some(text("g")),
+            job: vec![text("developer/ship")],
+            filters: filters("harness"),
+            not_filters: filters("model"),
+            strength: Some(text("warn")),
+            from: None,
+            whiles: vec![text("true")],
+            between: None,
+            guard: Some(guard),
+            until: Some(text("end-a")),
+            keep: Vec::new(),
+            sweep: Vec::new(),
+        }
+    }
+
+    /// The source law comes from the record door with every field it takes,
+    /// so a field the door gains and the copy drops fails here.
+    #[test]
+    fn a_renewed_or_restored_law_keeps_every_field_and_a_retraction_reads() {
+        // Never carried: they belong to the recording, not to the law.
+        const OWN: &[&str] = &[
+            "authority_source",
+            "decided_by",
+            "attested_by",
+            "relayed_by",
+            "quote",
+            "supersedes",
+            "decision_id",
+            "person",
+            "machine_id",
+            "user_cert",
+            "user_sig",
+        ];
+        let text = |w: &str| w.to_string();
+        let operator = Caller::as_authority("operator");
+        for (filtered, date_end) in [(true, false), (false, true)] {
+            let env = DoorEnv::new();
+            crate::paths::pin_test_claims_root(env.0.path());
+            std::fs::write(
+                env.0.path().join("decisions.jsonl"),
+                concat!(
+                    "{\"ts\":\"2026-08-29T19:00:00Z\",\"type\":\"operator_decision\",\"source\":\"test\",",
+                    "\"data\":{\"decision_id\":\"d-5eed5eed\",\"subject\":\"zz-files\",",
+                    "\"decision\":\"Old\",\"reach\":\"project:demo\",\"authority_source\":\"operator\"}}\n"
+                ),
+            )
+            .expect("writes");
+            let door = every_field_door(filtered, date_end);
+            assert_eq!(
+                record_door_write(door, text("Keep zz files short."), &operator),
+                0
+            );
+            let source = env
+                .index_text()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|envelope| envelope.pointer("/data").cloned())
+                .find(|data| data.pointer("/decision_id") != Some(&json!("d-5eed5eed")))
+                .expect("the door's row");
+            let source_id = source
+                .pointer("/decision_id")
+                .and_then(Value::as_str)
+                .expect("id")
+                .to_string();
+            let fields = source.as_object().expect("an object");
+            let (rows, _) = all_decision_rows().expect("the store reads");
+            let renewed = crate::law_renew::renewed_data(&source_id, "end-b", &rows, &operator)
+                .expect("renews");
+            for (key, value) in fields {
+                let want = match key.as_str() {
+                    k if OWN.contains(&k) => continue,
+                    "until" => Some(json!("end-b")),
+                    "guard" if date_end => None,
+                    _ => Some(value.clone()),
+                };
+                assert_eq!(renewed.get(key), want.as_ref(), "renew: {key}");
+            }
+            assert_eq!(renewed.pointer("/reach"), Some(&json!("project:demo")));
+            assert_eq!(renewed.pointer("/quote"), None);
+            // An ordinary project law needs no certificate; a wide one does.
+            assert_eq!(crate::law_restore::copy_refusal(&renewed), None);
+            let mut wide = renewed.clone();
+            if let Some(map) = wide.as_object_mut() {
+                map.insert(text("reach"), json!("global"));
+            }
+            assert!(crate::law_restore::copy_refusal(&wide).is_some());
+
+            let outcome = write_retraction_event(&RetractWrite {
+                target_decision_id: source_id.clone(),
+                subject: text("zz-files"),
+                reason: text("no"),
+                retracted_by: text("operator"),
+                authority_source: text("operator"),
+                attested_by: None,
+                relayed_by: None,
+                quote: None,
+            });
+            assert!(matches!(outcome, RetractOutcome::Done));
+            // The filtered row hides from a session its filters refuse, so
+            // the scoped read is checked on the unfiltered one.
+            let (rows, _) = all_decision_rows().expect("the store reads");
+            let rows = if filtered {
+                rows
+            } else {
+                scope_filtered_rows(rows)
+            };
+            let history = history_answer("zz-files", &rows);
+            let lifecycle = history
+                .pointer("/chain")
+                .and_then(Value::as_array)
+                .and_then(|chain| {
+                    chain
+                        .iter()
+                        .find(|r| row_id(r) == source_id)
+                        .and_then(|r| r.pointer("/lifecycle"))
+                });
+            assert_eq!(lifecycle, Some(&json!("retracted")));
+            let restored =
+                crate::law_restore::restored_data(&source_id, &rows, &operator).expect("restores");
+            for (key, value) in fields {
+                if !OWN.contains(&key.as_str()) {
+                    assert_eq!(restored.get(key), Some(value), "restore: {key}");
+                }
+            }
+        }
     }
 
     #[test]

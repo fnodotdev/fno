@@ -125,7 +125,7 @@ check_frontdoor() {
   cand="$(first_executable fno || command -v fno 2>/dev/null || true)"
   if [[ -z "$cand" ]]; then
     emit_check "frontdoor" "missing" 1 "" "the fno front door is not installed (looked in $BIN_DIR, $LINK_DIR and ~/.cargo/bin)." \
-      "run this script with --repair, or: curl -fsSL fno.sh | sh"
+      "run this script with --repair, or: curl -fsSL https://fno.sh | sh"
     return 0
   fi
   # `mux ls` is the discriminator: a foreign `fno` has no mux command and

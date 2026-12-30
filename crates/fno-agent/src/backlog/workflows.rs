@@ -11,7 +11,7 @@ use std::path::Path;
 use super::merge_evidence::{
     node_pr_refs, render_merge_evidence_failure, resolve_merge_evidence, Outcome,
 };
-use super::node_ref::has_node_id_prefix;
+use super::node_ref::{has_node_id_prefix, resolve_for_write};
 use super::settings;
 use super::supersession::{coverage_clause, normalize_surface};
 use crate::backlog::mutate_single_row;
@@ -752,6 +752,23 @@ pub fn run_done(tail: &[String]) -> i32 {
         );
         return 2;
     }
+    // The exact tiers answer before the title surface: a token that names a
+    // node closes on it in any spelling. A node-shaped token that misses
+    // refuses with the resolver's line; a title query keeps the completion
+    // surface. External backends resolve at the tracker, not here.
+    if args.id.is_some() && active_backend_name() == "graph" {
+        let token = args.id.clone().unwrap_or_default();
+        let token_names_a_node =
+            has_node_id_prefix(&token) || crate::numbers::reads_as_node_number(&token);
+        match resolve_for_write(&settings::graph_path(), &token) {
+            Ok(resolved) => args.id = Some(resolved.id),
+            Err(miss) if token_names_a_node => {
+                eprintln!("Error: {}", miss.refusal_body());
+                return 1;
+            }
+            Err(_) => {}
+        }
+    }
     // A plain title query that resolves keeps the canonical close; a query
     // that does not resolve answers from the completion surface.
     if !close_flags
@@ -810,8 +827,12 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
             args.note.as_deref(),
         );
     }
-    if !super::node_ref::names_node_token(task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
+    // The exact tiers answer here: run already rewrote args.id to the
+    // canonical id, and this re-verifies under close_node's own read. An
+    // archived store row still answers "not found" below, so a close never
+    // lands on a row the store stamped archived.
+    if let Err(miss) = resolve_for_write(&settings::graph_path(), task_id) {
+        eprintln!("Error: {}", miss.refusal_body());
         return 1;
     }
     if args.force && args.reason.is_none() {
@@ -1120,10 +1141,18 @@ pub fn run_reopen(tail: &[String]) -> i32 {
         eprintln!("Usage: fno backlog reopen <id> --reason TEXT [--force]");
         return 2;
     };
-    if !super::node_ref::names_node_token(&task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
+    // The exact tiers answer before the reason check, and the canonical id
+    // flows on: find_node below has no slug tier of its own, so a folded
+    // slug would else answer not-found after the gate just proved it.
+    // An archive-file row refuses at the gate, naming the file (its rows
+    // are read-only; unarchive cannot restore them).
+    let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     let cleaned_reason = reason.trim().to_string();
     if cleaned_reason.is_empty() {
         eprintln!("Error: --reason cannot be blank");
@@ -1135,18 +1164,6 @@ pub fn run_reopen(tail: &[String]) -> i32 {
         return 1;
     };
     let Some(node) = find_node(&rows, &task_id) else {
-        if let Some(archived) = archived_entry(&task_id) {
-            let when = archived
-                .get("completed_at")
-                .and_then(Value::as_str)
-                .or_else(|| archived.get("updated").and_then(Value::as_str))
-                .unwrap_or("unknown");
-            eprintln!(
-                "Refused: {task_id} is archived (terminal since {when}), not in the \
-                 working graph. Run `fno backlog unarchive {task_id}` first, then reopen it."
-            );
-            return 4;
-        }
         eprintln!(
             "Error: feature {task_id} not found{}",
             super::node_ref::display_miss_suffix(&task_id)
@@ -1166,9 +1183,6 @@ pub fn run_reopen(tail: &[String]) -> i32 {
         );
         return 4;
     }
-    // The CANONICAL id, not the argument: a partial-id spelling resolves
-    // here, and the cascade walks full ids.
-    let task_id: String = text_at(node, "id").map(String::from).unwrap_or(task_id);
     // The done fact, not the derived column (is_done_door_fact's twin at
     // the patch door): `status: done` is also written by the children
     // rollup, and a derived-done row reopens with its reopened_at stamping
@@ -1567,32 +1581,6 @@ fn reopen_statuses(rows: &[Value], node_id: &str) -> std::collections::HashMap<S
     rungs
 }
 
-pub(super) fn archived_entry(node_id: &str) -> Option<Value> {
-    let archive = settings::graph_path().parent()?.join("graph-archive.json");
-    let read = graph_store::read_archive_raw(&archive).ok()?;
-    let rows = match read {
-        graph_store::RawRead::Entries(rows) => rows,
-        _ => return None,
-    };
-    // The archive probe resolves a partial legacy id the way the working
-    // graph does, or `reopen ab-2222` reports "not found" for a node sitting
-    // readable in the archive.
-    let exact = rows.iter().find(|e| text_at(e, "id") == Some(node_id));
-    if exact.is_some() {
-        return exact.cloned();
-    }
-    if node_id.starts_with("ab-") && node_id.len() < 11 {
-        let matches: Vec<&Value> = rows
-            .iter()
-            .filter(|e| text_at(e, "id").is_some_and(|id| id.starts_with(node_id)))
-            .collect();
-        if matches.len() == 1 {
-            return Some(matches[0].clone());
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // small shared pieces
 // ---------------------------------------------------------------------------
@@ -1777,21 +1765,31 @@ fn expand_id_args(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// The shared prologue of the batch commands: expand, refuse an empty set and
-/// non-node ids (the _expand_valid_ids twin, message for message).
+/// The shared prologue of the batch commands: expand, refuse an empty set
+/// and a token that names no node, and hand back the canonical ids so the
+/// batch lands on the same records a read names.
 fn expand_valid_ids(raw: &[String]) -> Result<Vec<String>, i32> {
     let ids = expand_id_args(raw);
     if ids.is_empty() {
         eprintln!("Error: at least one task_id is required");
         return Err(1);
     }
+    let mut resolved = Vec::with_capacity(ids.len());
     for tid in &ids {
-        if !super::node_ref::names_node_token(tid) {
-            eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{tid}'");
-            return Err(1);
+        match resolve_for_write(&settings::graph_path(), tid) {
+            Ok(target) => {
+                if resolved.iter().any(|e| e == &target.id) {
+                    continue;
+                }
+                resolved.push(target.id);
+            }
+            Err(miss) => {
+                eprintln!("Error: {}", miss.refusal_body());
+                return Err(1);
+            }
         }
     }
-    Ok(ids)
+    Ok(resolved)
 }
 
 /// The missing-node gate for the multi-id commands (the _require_nodes twin).
@@ -2868,21 +2866,23 @@ fn parse_supersede_args(tail: &[String]) -> Option<SupersedeArgs> {
     })
 }
 fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
-    if !has_node_id_prefix(&args.new_id) {
-        eprintln!(
-            "Error: new_id must be a <prefix>-<4..8 hex> node id, got '{}'",
-            args.new_id
-        );
-        return 1;
-    }
-    if !has_node_id_prefix(&args.old_id) {
-        eprintln!(
-            "Error: --replaces must be a <prefix>-<4..8 hex> node id, got '{}'",
-            args.old_id
-        );
-        return 1;
-    }
-    if args.new_id == args.old_id {
+    // Both tokens resolve the way get resolves them, and the canonical ids
+    // flow on: a token that names no node refuses here, so nothing writes.
+    let new_id = match resolve_for_write(graph, &args.new_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
+    let old_id = match resolve_for_write(graph, &args.old_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
+    if new_id == old_id {
         eprintln!("Error: cannot supersede self");
         return 1;
     }
@@ -2940,28 +2940,28 @@ fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
             if *exit_code.borrow() != 0 {
                 return Ok(false);
             }
-            let Some(new_node) = find_node(working, &args.new_id) else {
+            let Some(new_node) = find_node(working, &new_id) else {
                 exit_code.replace(1);
-                eprintln!("Error: new node {} not found", args.new_id);
+                eprintln!("Error: new node {} not found", new_id);
                 return Ok(false);
             };
             let new_canon = text_at(new_node, "id")
-                .unwrap_or(args.new_id.as_str())
+                .unwrap_or(new_id.as_str())
                 .to_string();
-            let Some(old_node) = find_node(working, &args.old_id) else {
+            let Some(old_node) = find_node(working, &old_id) else {
                 exit_code.replace(1);
-                eprintln!("Error: old node {} not found", args.old_id);
+                eprintln!("Error: old node {} not found", old_id);
                 return Ok(false);
             };
             let old_canon = text_at(old_node, "id")
-                .unwrap_or(args.old_id.as_str())
+                .unwrap_or(old_id.as_str())
                 .to_string();
             if text_at(old_node, "status") == Some("done") {
                 exit_code.replace(1);
                 eprintln!(
                     "Error: cannot supersede {}: it is already shipped \
                      (status=done). Open a follow-up node instead.",
-                    args.old_id
+                    old_id
                 );
                 return Ok(false);
             }
@@ -2971,7 +2971,7 @@ fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
                 eprintln!(
                     "Error: cannot supersede {}: it is already superseded \
                      by {by}. Resolve the existing supersede chain first.",
-                    args.old_id
+                    old_id
                 );
                 return Ok(false);
             }
@@ -2983,7 +2983,7 @@ fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
                      child(ren): {}. Superseding would strand them under a \
                      dead unit. Re-run with --force to supersede anyway \
                      (their parent is cleared so they stay dispatchable).",
-                    args.old_id,
+                    old_id,
                     kids.len(),
                     kids.join(", ")
                 );
@@ -3002,7 +3002,7 @@ fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
                     "Error: --reason is required and cannot be blank. Say why {} \
                      replaces {}; a superseded node with no reason is scope nobody \
                      can audit.\n  {}",
-                    args.new_id, args.old_id, SUPERSEDE_EXAMPLE
+                    new_id, old_id, SUPERSEDE_EXAMPLE
                 );
                 return Ok(false);
             };
@@ -3119,14 +3119,14 @@ fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
         return code;
     }
     let _ = canonical.into_inner();
-    println!("superseded {} with {}", args.old_id, args.new_id);
+    println!("superseded {} with {}", old_id, new_id);
     let freed = freed.into_inner();
     if !freed.is_empty() {
         println!(
             "Released {} contained node(s) from {}; they are \
              dispatchable again: {}",
             freed.len(),
-            args.old_id,
+            old_id,
             freed.join(", ")
         );
     }
@@ -3136,11 +3136,11 @@ fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
             "Cleared parent on {} child(ren) of {} (revive-safe; a later \
              undefer/unsupersede cannot strand them): {}",
             parent_freed.len(),
-            args.old_id,
+            old_id,
             parent_freed.join(", ")
         );
     }
-    let mut project_ids = vec![args.old_id.clone(), args.new_id.clone()];
+    let mut project_ids = vec![old_id.clone(), new_id.clone()];
     project_ids.extend(proj_kids.into_inner());
     project_plans(graph, &project_ids);
     0

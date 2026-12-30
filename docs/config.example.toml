@@ -25,7 +25,7 @@ repo_aliases = {}
 done_probes = []
 # Per-loop level overrides: {<name>: {level: report|assisted|unattended}} (default report).
 loops = {}
-# Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}.
+# Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress|lead-mail), events, match, url|url_env, template, field, cloudevents, enabled, scope}. scope names the team a lead-mail sink mails.
 status_sinks = []
 # While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup.
 debug = false
@@ -115,8 +115,12 @@ favorite_skills = []
 timezone = ""
 # When you are at work, as weekday lists (mon to sun) of HH:MM-HH:MM ranges under [user.working_hours]. Outside the ranges you are away, and a prompt that needs a person is denied at once instead of held. An empty list means away all day, and so does a missing weekday. With no table you are never away.
 # working_hours = <unset>   # optional; no default
-# Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in an interactive terminal. A command with no terminal cannot set it. That check slows an agent down and does not stop one with a Bash tool, so the Bash permission is the real guard.
+# Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in your own terminal or mux pane. Config set refuses turning it on from a call that runs inside an agent session or has no terminal. Turning it off is open to any caller. That check does not cover every route an agent has, so the Bash permission is the real guard.
 auto_approve_routine = false
+# Let fno learn from your own agent conversations. Off by default. While on, the background service reads the conversation files of every agent CLI on this machine, older ones too, and keeps short quotes of the messages where you correct an agent. The You view and the Requests list then cover every session. If a registered project holds evals/bank, fno sends quotes to a model that labels them, and drafts eval cases from the quotes of that repository into a pull request there. While off, fno does none of this in a session it did not start and where no fno command or skill ran. PRIVACY.md lists what is read and kept. Read from the global config only. Only you turn it on, with `fno config set user.learn_from_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes nothing already kept.
+learn_from_conversations = false
+# Keep a readable copy of each Claude Code or pi session in ~/.fno/db/saved-sessions, written at compaction and at the end. Off by default, for every session. Both keep their own file of the conversation, so this is a second copy. It stays after they clean up their files, and fno never deletes it. Read from the global config only. Only you turn it on, with `fno config set user.save_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes no copy.
+save_conversations = false
 
 [allow_rules]
 # Ride fno's allow rules with each spawn (user ruling D3653): every Claude Code spawn composes a settings file whose permissions.allow carries fno's must-enable command rows, so a worker never waits on a classifier prompt for fno's own commands. On by default. A value that is missing or mistyped reads as on; only an explicit false turns the ride-along off. Claude Code still applies deny and ask rules first, so a rule here never grants past your own settings.
@@ -263,7 +267,7 @@ invites = []
 # output_dir = <unset>   # optional; no default
 
 [review]
-# How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent.
+# How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent. target's review step also reads the rung: on independent_review it runs its review round in one fresh reviewer instead of inline, and the coverage gate counts only a fresh-context reviewer toward the rung.
 # posture = <unset>   # optional; no default
 # GitHub App bot logins that must have reviewed before the ship gate goes green (the GATE). Legacy alias: required_bots.
 # github_apps = <unset>   # optional; no default
@@ -548,6 +552,10 @@ context_bytes = 400000
 # Seconds between remote-store pulls by the daemon's mail arm. Read from the global config only. A value of 0 or below keeps the default.
 pull_interval_secs = 15
 
+[agents.thread_permission]
+# Minutes an opencode thread's permission ask waits for an answer before it is rejected.
+hold_minutes = 30
+
 [process_admission]
 # Maximum fno-attributed OS processes admitted by the native pre-spawn gate; counts processes, not agents or panes (default 400).
 max_processes = 400
@@ -723,7 +731,7 @@ scratch_threshold = 3
 scratch_window_days = 28
 
 [evals.gate]
-# Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off.
+# Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off. Config set and config unset refuse a raised cap, or a lowered or removed lane price, from a call that runs inside an agent session. A tighter cap is open to any caller.
 daily_usd = 15.0
 # Lane the gate's golden runs use. Defaults zai-flash.
 lane = "zai-flash"
@@ -731,6 +739,16 @@ lane = "zai-flash"
 [evals.propose]
 # Per-cycle USD cap on the propose-and-prove loop's base and candidate cohorts, priced at the run lane's evals.gate.lane_usd entry. Over cap the cycle drops candidates from the last; a cap that fits no candidate refuses the cycle.
 cycle_usd = 10.0
+
+[evals.drafter]
+# Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.
+max_per_day = 5
+
+[evals.labels]
+# Backlog node the label pass files its go findings under. Unset files them with no parent.
+# go_parent = <unset>   # optional; no default
+# Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.
+max_sessions_per_day = 40
 
 [recovery]
 # Enable the bg-session recovery sweep: provider failover on swap-class deaths plus close-surfacing for finished-but-lingering sessions (rides the pr_watch tick). Assumes bypass workers (the config.agents.defaults.permission_mode built-in for autonomous dispatch, answered per harness: claude rides auto, every other harness rides bypassPermissions); a non-bypass worker cannot run autonomously and is not resumed.
@@ -929,6 +947,8 @@ wheel_lines = 1
 wheel_passthrough_rate = 3
 # ssh names the mux probes and lists on its Remote Hosts page: a tailnet name, a host or user@host. Added from the mux with + host. Default empty.
 remote_hosts = []
+# Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.
+themes = {}
 
 [mux.restore]
 # Rebuild named held panes for pane-substrate workers after a mux server restart; focusing a held pane resumes its persisted harness session (default on).
@@ -1005,6 +1025,8 @@ write_roots = []
 checkin_interval = "55m"
 # The /loop prompt text a lead self-injects at each check-in (default: run fno agent hq checkin, which gathers the readings, diffs the last beat, and journals lead_checkin; print 'no change' when idle).
 checkin_text = "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. "
+# Minutes a worker may go without a turn before the lead's answer read calls it quiet.
+quiet_worker_minutes = 30
 
 [accounts]
 # Name of the account record currently active for provider rotation.
@@ -1113,6 +1135,10 @@ first_edit_minutes = 20
 [fleet]
 # The person's display name, as a nonblank token. A display name, never proof: the law door's wide-scope gate reads the certificate. Read from the global config only.
 # owner = <unset>   # optional; no default
+# This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.
+# name = <unset>   # optional; no default
+# This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.
+# role = <unset>   # optional; no default
 
 [friction.refusal_fold]
 # While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.
@@ -1145,3 +1171,23 @@ questions = {}
 [fnod.judge]
 # Path to the judge decision tags file.
 tags_file = ""
+
+[notify]
+# Signals the notify_watch arm samples. Default empty: the arm samples nothing.
+signals = []
+# Seconds a changed token waits before the same change may notify again.
+min_interval_s = 300
+# Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.
+arm_failing_after_s = 1800
+# Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.
+arm_starved_after_s = 604800
+
+[executors.impeccable]
+# Critique score the frontend executor works toward. Read from the project file only: set it with -l.
+critique_target = 35
+# Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.
+critique_floor = 25
+# Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.
+max_iterations_per_task = 8
+# Most backlog nodes one critique pass files. Read from the project file only: set it with -l.
+backlog_filings_per_iteration = 3

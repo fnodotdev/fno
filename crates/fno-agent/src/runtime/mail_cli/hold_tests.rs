@@ -86,8 +86,8 @@ fn the_register_door_binds_the_live_pid_and_stamps_a_print_run() {
 
     let outcome = register_existing_session("codex", "sid-join");
     assert!(outcome.is_ok(), "{outcome:?}");
-    register_session_row("claude", "sid-print", true).unwrap();
-    register_session_row("claude", "sid-plain", false).unwrap();
+    register_session_row("claude", "sid-print", true, None).unwrap();
+    register_session_row("claude", "sid-plain", false, None).unwrap();
 
     let registry = crate::state::load_registry(&AgentsHome::shared_registry_json()).unwrap();
     let row = |sid: &str| {
@@ -125,4 +125,32 @@ fn the_register_door_binds_the_live_pid_and_stamps_a_print_run() {
         Some(v) => std::env::set_var(crate::paths::HOME_ENV, v),
         None => std::env::remove_var(crate::paths::HOME_ENV),
     }
+}
+
+/// A hand session's row takes its pane at the join, so the pane shows the
+/// row's turn state, and the next session in that pane takes it over.
+#[test]
+fn a_joined_hand_session_takes_its_pane_from_the_one_before_it() {
+    crate::mail_hold::tests::with_hold_env(|_| {
+        let claim = crate::pane_claim::PaneClaim {
+            session: "main".into(),
+            pane_id: 7,
+            pid: None,
+            entered: false,
+        };
+        register_session_row("claude", "sid-first", false, Some(&claim)).unwrap();
+        register_session_row("codex", "sid-next", false, None).unwrap();
+        register_session_row("codex", "sid-next", false, Some(&claim)).unwrap();
+        let rows = crate::state::load_registry(&AgentsHome::shared_registry_json())
+            .unwrap()
+            .entries;
+        let pane_of = |sid: &str| {
+            rows.iter()
+                .find(|e| e.harness_session_id.as_deref() == Some(sid))
+                .and_then(|e| e.mux.as_ref())
+                .map(|m| (m.session.clone(), m.pane_id))
+        };
+        assert_eq!(pane_of("sid-first"), None);
+        assert_eq!(pane_of("sid-next"), Some(("main".to_string(), 7)));
+    });
 }

@@ -49,7 +49,7 @@ happens when that misses, and it is recovery, not delivery.**
 - `msg-<id> accepted-new-turn` or `accepted-steer` - the recipient's own turn record holds the envelope id. It does not prove the recipient acted on it.
 - `msg-<id> parked` or `injected` - the bytes reached the recipient, but no turn took them yet. Peek before you resend: a resend reaches it twice.
 - `msg-<id> queued (durable)` - live delivery was not confirmed. This is durable fallback, not delivery.
-- the send command re-checks the recipient after a settle window. The receipt then ends `landed (...)`, `queued, not landed yet`, `FAILED on the live leg`, or a `NOT LANDED` block. `queued, not landed yet` means the inject went out unconfirmed. A live recipient drains it at its next turn boundary. That send exits 0, so do not re-send. `FAILED on the live leg` means the live leg hit a never-lands refusal (`no-pane-ref`, `no-lane`, `no-recipient`, `stage-failed`, `turn-parse-failed`). Nothing landed, nothing will drain it unprompted. That receipt names peek, attach, withdraw, and the resend, and exits non-zero (14). NOT LANDED names the recovery and verify commands for that substrate and exits non-zero (14).
+- the send command re-checks the recipient after a settle window. The receipt then ends `landed (...)`, `queued, not landed yet`, `FAILED on the live leg`, or a `NOT LANDED` block. `queued, not landed yet` means the inject went out unconfirmed. A live recipient drains it at its next turn boundary. That send exits 0, so do not re-send. `FAILED on the live leg` means the live leg hit a never-lands refusal (`no-pane-ref`, `no-lane`, `no-recipient`, `stage-failed`, `turn-parse-failed`, `io-error`, `permission-denied`). Nothing landed, nothing will drain it unprompted. That receipt names peek, attach, withdraw, and the resend, and exits non-zero (14). NOT LANDED names the recovery and verify commands for that substrate and exits non-zero (14). `NOT LANDED - nobody will deliver this` means this session cannot reach the recipient. It exits 14 and the copy stays queued. Do not wait for a reply: tell the user. Mail to your starter can end `the fno daemon took it` or `[by the fno daemon]`. Both exit 0, so do not send it again.
 
 The recipient's own `unread` / `ack` / `drain-self` commands exist to consume that
 fallback queue, which is why they read like a mailbox. They are the recovery
@@ -144,7 +144,7 @@ fno mail send --to-project "<to_project>" "<body>"
 
 #### 3. REPORT (echo ONLY what actually happened)
 
-`fno mail send` exits 0 for both outcomes, so the receipt line is the only signal:
+`fno mail send` can exit 0 for a message that was not delivered, so read the receipt line. Exit 14 says that nothing will deliver it unprompted:
 
 - `msg-<id> accepted-new-turn` or `accepted-steer` - the recipient's turn record holds it. That does not prove the recipient acted on it. `parked` and `injected` are not taken yet.
 - `msg-<id> queued (durable)` - **report this as NOT delivered**, not as success.

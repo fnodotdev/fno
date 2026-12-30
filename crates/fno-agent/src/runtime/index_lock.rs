@@ -88,7 +88,7 @@ fn holders(lock: &Path) -> Holders {
     };
     let Ok(out) = crate::loopcheck::bounded_read_unadmitted(
         "lsof".as_ref(),
-        &["-nP", "-F", "p", "--", path],
+        &["-w", "-nP", "-F", "p", "--", path],
         parent,
         "index-lock",
         Duration::from_secs(2),

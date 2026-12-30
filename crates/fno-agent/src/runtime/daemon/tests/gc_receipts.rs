@@ -120,6 +120,7 @@ pub(super) fn graph_read(
         branch_prs: std::collections::HashMap::default(),
         open_extras: std::collections::HashMap::default(),
         extra_reads: std::collections::HashMap::default(),
+        staged_rulings: None,
     })
 }
 

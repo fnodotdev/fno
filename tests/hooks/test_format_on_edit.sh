@@ -39,6 +39,10 @@ mkdir -p "${REPO}/crates/demo/src" "${REPO}/docs" "${REPO}/scripts"
 # A bare .git DIRECTORY is enough: the hook walks up looking for `.git`, it
 # never runs a git command.
 mkdir -p "${REPO}/.git"
+# The hook formats only fno's own repo. This suite pins that behavior; the
+# refusal elsewhere lives in test_format_on_edit_scope.sh.
+mkdir -p "${REPO}/crates/fno-agent"
+: > "${REPO}/crates/fno-agent/Cargo.toml"
 
 run_hook() {
   python3 -c '

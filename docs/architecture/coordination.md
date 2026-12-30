@@ -83,11 +83,12 @@ is that contested or ambiguous liveness degrades to **skip**, never to
 **steal** and never to a stalled lane:
 
 - **acquire** treats `suspect` exactly like `live` and refuses (never reclaims
-  it). Only TTL expiry (`suspect` -> `stale`) makes a claim reclaimable; pid
-  death alone never frees one.
+  it). Pid death alone never frees one. TTL expiry does,
+  and on a `node:` or `task:` key so does a session the witness reads gone.
 - **dispatch** (`fno agent admit guard`, `dispatch-node.sh`, `backlog next`
   selection) skips a `suspect`-claimed node with a `skipped-contested` outcome
   and advances to the next unblocked ready node - it does not park the lane.
+- **every take asks the witness.** `claims::acquire` asks on a `node:` or `task:` key another holder owns. All doors then answer as `claim status` does. A registry row can still name an unreachable session. That session can be resumed, so the claim stays held. A worker parked on a person has no process and is such a case. The claim holds to its lease plus the unresolved grace. A crash-death proof or a terminal roster row still frees it early.
 - **lease renewal** rides `fno agent loop check`. On every stop, a matching manifest holder extends `expires_at` by the claim TTL. With a shared primary, the daemon heartbeat also renews live local holders between stops. A shared-host node or task claim stops receiving heartbeat renewal after one awake day without turn activity. Bookkeeping rows do not count. An open tool call counts through its declared timeout. Missing activity evidence keeps renewal. The session witness answers unresolved for idle holders. An explicit park or watch lease still holds until expiry and the unresolved grace. Renewal is best-effort. A missed renewal only shortens the lease, never blocks the loop.
 - **`fno do target init`** may archive-and-reclaim a prior manifest only when the
   lockfile is `free`/`stale`/`corrupted` AND the worktree shows no fresh activity
@@ -98,6 +99,8 @@ is that contested or ambiguous liveness degrades to **skip**, never to
   is legitimately cwd'd in the worktree, so a "process cwd'd here" check would
   false-positive every run.) A `suspect` claim, or fresh activity, makes init
   refuse as `contested` (`RESULT: BLOCKED`) rather than steal.
+
+A claim fences acquire. The `worktree-owner-guard` fences writes. A session that acquired nothing still cannot edit, commit or push in a tree another live session owns. See [session-liveness](session-liveness.md).
 
 The live lockfile holder is the only ownership truth: the `target_claim_*`
 manifest fields are an init-time snapshot and graph `status: claimed` names no
@@ -329,7 +332,7 @@ The store also failed in the opposite direction. When nobody was building, it sa
 |---|---|---|---|
 | `node:<id>` | a session | yes, the daemon respawns it | same-machine pid dead and session witness absent, or node settlement proves abandonment |
 | `node:<id>` | a planner, `blueprint-session:<sid>` | no, the lease is the whole life | the 2h lease expiry; the clock decides, never a pid |
-| `dispatch:<id>` | `spawn-cli:<pid>` | no, but its TTL is the boot window | expiry in a sweep, dead pid at the guard about to launch |
+| `dispatch:<id>` | `spawn-cli:<pid>` | no, but its TTL is the boot window | expiry in a sweep, dead pid at the guard about to launch, or a stop that frees the same node with the pid absent |
 | any, expired TTL | any | n/a | expiry and grace, unless a live pid or session witness keeps it live |
 
 An **expired TTL** is a wall-clock fact and needs no same-machine proof. Requiring one is what made the store fill forever. This machine wrote `us-MBP`, `us-MacBook-Pro.local` and a tailnet name within one hour. Rows predating the `machine_id` field carry only that moving name, so nothing satisfies their same-machine proof.

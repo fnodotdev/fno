@@ -6,15 +6,20 @@ To take a machine out of service, use it on each session. Use `--all --to <host>
 
 ## What a move carries
 
-A move carries five things.
+A move carries six things.
 
 1. The commits. The source pushes the branch straight to the target's git directory over ssh. The move needs no GitHub.
 2. The worktree. The target adds a worktree at the same path. A dirty tree is copied with rsync after the source stops.
 3. The transcript. The source copies the transcript, its `<session-id>/` sidecar directory and the origin record to the same paths on the target.
 4. The lead canon doc. A row with a `role_scope` carries its handoff file. A lead is not resumed on the target. The move prints the hand-off command for a successor.
 5. The claims. The target takes over the `node:` claims that the session held.
+6. The registry row, written on the target as the source holds it: model, route, node and spawner. A move never carries a role. A lead on the target grants it. A route settings file it names is copied too, and a file the target already has is kept.
 
 A move needs the same absolute worktree and transcript paths on both hosts. If they differ, the move refuses.
+
+## Which worktree moves
+
+A row whose cwd is a linked worktree names it. Many rows record the main checkout instead. The move then asks, in order: the target manifest that names the session, a linked worktree named for the node, and the latest transcript cwd that is a linked worktree. When none answers, the move refuses before it stops the source. git decides what a main checkout is: its git dir is the common dir.
 
 ## The step order
 
@@ -26,7 +31,7 @@ The order is the contract. The source stops before it copies any transcript byte
 4. Worktree sync. This step runs only for a dirty tree.
 5. Transcript sync.
 6. Canon doc sync.
-7. Target row. The target registers the row under the same name.
+7. Target row. The target writes the carried row under the same name, and the source reads the list back.
 8. Claims handover.
 9. Resume. The target resumes the session and sends it a first message.
 10. Verify. The move polls the target for 120 seconds.
@@ -43,9 +48,18 @@ A refusal exits 2 with one line that names the cause. It happens before any step
 - The name has no row in this host's registry.
 - The row has no session id, or no transcript is found.
 - git does not say whether the source worktree holds unsaved work.
+- The row records a main checkout and no worktree is found.
+- The target fno cannot take a carried row, or has another row under the same name.
+- The target path is a main checkout, another repository's tree, or unreadable.
+- The target worktree holds uncommitted paths, links or commits that the source does not have. The refusal names them.
+- The same check runs again right before the worktree sync. A refusal there leaves the source stopped and resumable.
 - The target does not answer `ssh -o BatchMode=yes` with `fno --version`.
 - The target claude daemon is not gui-born. A daemon born in an ssh session or a launchd job loses DNS, and a resume lands under it. Start the daemon from a login session on the target, then retry.
-- The target path already holds a different worktree, or a newer transcript or canon doc.
+- The target path already holds a different branch or commit, or a newer transcript or canon doc.
+
+## Finish a half-made move
+
+A step that fails names what may be half written on the target. Resume the source, or run the move again to finish it. A second run keeps the files the first one synced.
 
 ## Recover from a failed verify
 
@@ -65,5 +79,5 @@ Use this for a codex or opencode session. Run each step once, in this order.
 2. Stop the session. Run `fno agent session stop <name>`.
 3. Copy the worktree to the same path on the target.
 4. Copy the transcript and its sidecar. `fno agent registry transcript send` and `receive` carry one transcript over a pairing code.
-5. On the target, run `fno agent registry adopt <session-id>`. Then run `fno agent registry rename cc-<short-id> <name>`.
+5. On the target, run `fno agent registry adopt <session-id>`. Then run `fno agent registry rename cc-<short-id> --name <name>`.
 6. Run `fno agent session resume <name>` on the target.

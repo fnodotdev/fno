@@ -413,7 +413,9 @@ impl<'a> TailPass<'a> {
                         .to_string(),
                     prev_assistant_ms: self.last_assistant_ms,
                 });
-                if self.entry.operator_texts.len() < crate::intel_scorecard::TEXT_CAP_TURNS {
+                if self.entry.operator_texts.len() < crate::intel_scorecard::TEXT_CAP_TURNS
+                    && crate::own_conversations::may_keep_words(session)
+                {
                     self.entry
                         .operator_texts
                         .push(crate::intel_scorecard::capture_text(

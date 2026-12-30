@@ -140,7 +140,7 @@ pub fn main() {
     // Raise this process's own open-file soft limit once, here, before the
     // daemon or any one-shot command spawns a thread or a child: every
     // later fork of this process inherits the raised value for free
-    // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs).
     // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
     // call: the real daemon runs in process there, through
     // `fno agent internal runtime daemon`, and never reaches this bin.
@@ -955,6 +955,23 @@ fn run_client_spawn(
         return Some(code);
     }
     // A relay checked for the host it picked. Every other lane is born here.
+    // A Codex worker born here on an unapproved plugin copy, with no bypass,
+    // runs with no fno hooks. A relayed or cloud worker reads another copy.
+    if substrate != "cloud" && params.pointer("/provider").and_then(Value::as_str) == Some("codex")
+    {
+        let harness_args: Vec<String> = params
+            .pointer("/harness_args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if let Some(refusal) = fno_agent::codex_hook_trust::spawn_refusal(&harness_args) {
+            eprintln!("fno agent spawn: {refusal}");
+            return Some(2);
+        }
+    }
     if substrate == "bg" {
         if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
         {
@@ -1096,6 +1113,11 @@ fn admit_client_spawn(
         return Err(2);
     }
     lease.promotion = fno_agent::spawn_promote::plan(params, agent_name, &substrate)?;
+    // A local promote with the lead loop off launches and records nothing:
+    // the gate refuses before every settle. A relay skips it: that host owns lead.enabled.
+    if !relays_elsewhere {
+        fno_agent::spawn_promote::lead_gate(&lease.promotion)?;
+    }
     if params["dry_run"] == true {
         println!(
             "{}",
@@ -1353,6 +1375,9 @@ fn hold_daemon_spawn_gate(
                 flags: daemon_gate_flags,
                 seed: daemon_gate_seed.clone(),
                 route_provider: daemon_gate_route_provider.clone(),
+                // The params key "provider" holds the harness value (the axis
+                // rename); nothing writes "harness" into request params.
+                harness: fno_agent::spawn_gate_command::payload_str(params, "provider"),
                 node: fno_agent::spawn_gate::gate_node_from_params(params),
                 ..fno_agent::spawn_promote::gate_input(lease.promotion.as_ref())
             },
@@ -2082,6 +2107,9 @@ fn run_spawn_gate(
                 flags,
                 seed: fno_agent::spawn_phase::params_seed(&params),
                 route_provider: fno_agent::claude_adopt::gate_route_provider(&params),
+                // The params key "provider" holds the harness value (the axis
+                // rename); nothing writes "harness" into request params.
+                harness: fno_agent::spawn_gate_command::payload_str(params, "provider"),
                 node: fno_agent::spawn_gate::gate_node_from_params(&params),
                 account: params
                     .get("account")
@@ -4276,6 +4304,16 @@ fn finish_spawn_request(
         }
         if let Some(c) = cwd {
             params.insert("spawned_by_cwd".into(), Value::String(c));
+        }
+    }
+    if params.contains_key("spawned_by_explicit") {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).map(String::from);
+        if let Some(session) = text("spawned_by_session") {
+            fno_agent::spawn_lineage::set_explicit_parent(
+                &session,
+                text("spawned_by_harness"),
+                text("spawned_by_cwd"),
+            );
         }
     }
     // With --name the whole positional tail is the message; without it the

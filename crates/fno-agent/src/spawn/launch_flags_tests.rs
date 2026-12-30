@@ -47,6 +47,14 @@ fn parses_commander_clap_and_opencode_help() {
     let titles: Vec<&str> = s.iter().map(|x| x.title.as_str()).collect();
     assert_eq!(titles, ["FLAGS", "GLOBAL FLAGS", "SUBCOMMANDS"]);
     assert_eq!(s[0].entries, vec![row("--title string", "Session title")]);
+
+    // muse groups flags under headers that name no kind.
+    let muse = "Options:\n      --oss\n          Local\n\nSafety (on by default):\n      --yolo\n          No sandbox\n\nExamples:\n  muse --yolo\n";
+    let s = parse_help(muse);
+    let titles: Vec<&str> = s.iter().map(|x| x.title.as_str()).collect();
+    assert_eq!(titles, ["Options", "Safety (on by default)"]);
+    let safety = s.last().map(|x| x.entries.clone());
+    assert_eq!(safety, Some(vec![row("--yolo", "No sandbox")]));
 }
 
 /// A snapshot that lost its header names the file and the line it wants;

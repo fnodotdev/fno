@@ -264,7 +264,9 @@ fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
 /// runs listing (the listing trails the check-runs one); `"coverage"` adds a
 /// failing review-coverage status; `"closure"` names row 201
 /// check-pr-node-closure, a PR-body guard; `"paused"` cancels the rust-ci run;
-/// `"rerun"` adds the failed attempt 1 of the rust-ci job.
+/// `"rerun"` adds the failed attempt 1 of the rust-ci job; `"main_red"`
+/// answers main's run list and jobs with node-closure failing, and
+/// `"main_other"` with a different job failing.
 fn hold_gate_stub(
     dir: &std::path::Path,
     labels: &str,
@@ -299,8 +301,28 @@ fn hold_gate_stub(
     } else {
         ("node-closure", ".github/workflows/node-closure.yml")
     };
+    let main_job = match quirk {
+        Some("main_red") => "node-closure",
+        Some("main_other") => "some-other-job",
+        _ => "",
+    };
+    let main_reads = if main_job.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"if [ "$1" = run ] && [ "$2" = list ]; then
+  echo '[{{"databaseId":900,"conclusion":"failure","headSha":"m","workflowName":"rust-ci"}}]'
+  exit 0
+fi
+if [ "$1" = run ] && [ "$2" = view ]; then
+  echo '{{"jobs":[{{"name":"{main_job}","conclusion":"failure"}}]}}'
+  exit 0
+fi
+"#
+        )
+    };
     let script = r#"#!/bin/sh
-for a in "$@"; do case "$a" in
+@MAIN_READS@for a in "$@"; do case "$a" in
   *check-runs*)
     echo '{"check_runs":[
       @EXTRA_CHECKS@
@@ -325,6 +347,7 @@ esac; done
 echo '{}'
 exit 1
 "#
+        .replace("@MAIN_READS@", &main_reads)
         .replace("@EXTRA_CHECKS@", extra_checks)
         .replace("@EXTRA_RUNS@", extra_runs)
         .replace("@ROW_NAME@", row_name)
@@ -554,6 +577,32 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     );
 }
 
+/// A failing check that also fails in main's latest run is no red this
+/// push heals, so the wait cancels nothing and says main carries it. Main
+/// carrying only some other job, or no readable main at all (the stub
+/// answers nothing for `run list`), cancels as before.
+#[test]
+fn a_red_main_carries_cancels_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", false, false, Some("main_red"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
+    assert!(
+        lines.iter().all(|l| !l.contains("cancelled run")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("also fails on main")),
+        "{lines:?}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", false, false, Some("main_other"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
+    assert!(
+        lines.iter().all(|l| l.contains("cancelled run 302")),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn a_bare_wait_in_a_checkout_with_no_pr_refuses_instead_of_polling_pr_zero() {
     // PR 0 404s on every tick; the old loop burned its whole timeout on
@@ -644,8 +693,8 @@ fn a_red_spares_the_run_hosting_the_bell_shots_job() {
     let shots = row("bell panel snapshot shots", 301);
     let lint = row("lint", 301);
     let other = row("hook latency", 302);
-    assert_eq!(cancellable_runs(&[&shots, &lint, &other]), vec![302]);
-    assert_eq!(cancellable_runs(&[&lint, &other]), vec![301, 302]);
+    assert_eq!(cancellable_runs(&[&shots, &lint, &other], &[]), vec![302]);
+    assert_eq!(cancellable_runs(&[&lint, &other], &[]), vec![301, 302]);
 }
 
 #[test]

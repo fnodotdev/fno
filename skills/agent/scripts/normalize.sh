@@ -61,7 +61,7 @@ ALLOW_MERGE=""
 YES=0              # 1 = -y/--yes: skip the confirm (consumed by the SKILL policy)
 MODE="exec"        # exec | interactive  (-i routes codex/gemini -> spawn --as pane)
 SUBSTRATE=""       # ""|pane|thread|headless. The retired `bg` spelling
-                   # refuses. Empty = the default `pane` (owned-PTY).
+                   # refuses. Empty = the default `thread` (settle_substrate).
 YOLO=0             # 1 = full-auto (codex/gemini bypass); sandboxed default
 HANDOFF_MODE=0     # 1 = `handoff` command: payload is a doc path -> continuation seed
 PROJECT=""         # cross-project target: a registry project name/short_name to

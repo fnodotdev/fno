@@ -44,11 +44,15 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_PAGES: usize = 3;
 const USAGE: &str = "usage: fno do pr create [--title <t>] --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only [--title <t>] [--base <branch>]";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Args {
     title: String,
     body_file: String,
+    /// The PR base as given: the plain branch name, defaulting to "main"
+    /// until the run resolves the remote's own default branch (an explicit
+    /// `--base` wins; `base_given` marks it so the run never re-resolves).
     base: String,
+    base_given: bool,
     not_duplicates: Vec<i64>,
     check_only: bool,
     cwd: PathBuf,
@@ -64,6 +68,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         title: String::new(),
         body_file: String::new(),
         base: "main".to_string(),
+        base_given: false,
         not_duplicates: Vec::new(),
         check_only: false,
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -88,6 +93,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             "--base" => {
                 a.base = take("--base")?;
+                a.base_given = true;
                 i += 1;
             }
             "--not-duplicate" => {
@@ -326,6 +332,7 @@ pub(crate) fn create_bound(
         title: title.to_string(),
         body_file: body_file.to_string(),
         base: "main".to_string(),
+        base_given: false,
         not_duplicates: Vec::new(),
         check_only: false,
         cwd: cwd.to_path_buf(),
@@ -349,12 +356,21 @@ fn run_stdin_check_only(payload: &str) -> i32 {
         }
     };
     let title = parsed.get("title").and_then(Value::as_str).unwrap_or("");
-    let base = parsed.get("base").and_then(Value::as_str).unwrap_or("main");
     let cwd = parsed
         .get("cwd")
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let base = match parsed.get("base").and_then(Value::as_str).map(String::from) {
+        Some(explicit) => explicit,
+        None => match super::base_branch::resolve("git", &cwd) {
+            Ok(name) => name,
+            Err(msg) => {
+                eprintln!("pr-create: {msg}; nothing checked");
+                return 2;
+            }
+        },
+    };
     let branch = git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .filter(|b| !b.is_empty() && b != "HEAD");
@@ -363,7 +379,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
         &[
             "diff",
             "--name-only",
-            &format!("{}...HEAD", crate::pr_body_check::base_ref(base)),
+            &format!("{}...HEAD", crate::pr_body_check::base_ref(&base)),
         ],
     )
     .map(|f| f.lines().map(String::from).collect())
@@ -408,7 +424,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
     }
     let touched = crate::docs_gate::surface_files_with_diff(
         &my_files,
-        &[format!("{}...HEAD", crate::pr_body_check::base_ref(base))],
+        &[format!("{}...HEAD", crate::pr_body_check::base_ref(&base))],
         &cwd,
     );
     if refusal.is_empty() && !touched.is_empty() && !crate::docs_gate::body_names_doc(body) {
@@ -424,10 +440,28 @@ fn run_stdin_check_only(payload: &str) -> i32 {
 /// The audited-owners gate for the create leg: a code PR (a changed
 /// non-test Python or Rust file) whose mapped owner test files went
 /// unaudited is refused, so every session either prunes the tests that own
-/// its changed files or records in the body why nothing was cut. Returns
-/// `Some(5)` on refusal. A body or diff read failure is exit 2, never a
-/// refusal: the gate refuses on evidence, not on a broken transport.
+/// its changed files or records in the body why nothing was cut. The rule
+/// is opt-in per repo, on the same table the scoped gate reads: a repo
+/// with no `docs/test-audit/scopes.tsv` never opted in, so the gate is
+/// absent there and an ordinary change with a new test opens its pull
+/// request at the first try. A table that exists and does not read is
+/// exit 2: it never switches the rule off. A body or diff read failure is
+/// exit 2, never a refusal: the gate refuses on evidence, not on a broken
+/// transport.
 fn owners_gate_refusal(a: &Args) -> Option<i32> {
+    match crate::test_delta::scopes_opt_in("git", &a.cwd) {
+        Err(gate) => {
+            let msg = match gate {
+                crate::test_delta::ShrinkGate::OverCap(msg)
+                | crate::test_delta::ShrinkGate::Table(msg)
+                | crate::test_delta::ShrinkGate::Diff(msg) => msg,
+            };
+            eprintln!("pr-create: could not read the shrink opt-in: {msg}");
+            return Some(2);
+        }
+        Ok(None) => return None,
+        Ok(Some(_)) => {}
+    }
     let body = match std::fs::read_to_string(&a.body_file) {
         Ok(b) => b,
         Err(err) => {
@@ -1267,6 +1301,26 @@ fn run(a: &Args, gh: Gh) -> i32 {
             return 2;
         }
     };
+    // One base answer for every range below and for the created PR: an
+    // explicit --base wins, everything else asks origin for its own
+    // default branch (no origin/HEAD read, no "main" guess).
+    let base_name = if a.base_given {
+        a.base.clone()
+    } else {
+        match super::base_branch::resolve("git", &a.cwd) {
+            Ok(name) => name,
+            Err(msg) => {
+                eprintln!("pr-create: {msg}; nothing opened");
+                return 2;
+            }
+        }
+    };
+    // The gates read the base off the args; shadow them with the resolved
+    // answer so their bodies stay untouched.
+    let a = &Args {
+        base: base_name.clone(),
+        ..a.clone()
+    };
     let base = crate::pr_body_check::base_ref(&a.base);
     let my_files = match git(
         &a.cwd,
@@ -1370,7 +1424,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
             }
             blocker_gate(&body);
             related_gate(&a.title, &my_files, &body, &branch);
-            contained_gate(&a.cwd, &body, &a.base, &branch, &a.head);
+            contained_gate(&a.cwd, &body, &base_name, &branch, &a.head);
             if !a.body_file.is_empty() {
                 let touched = crate::docs_gate::surface_files_with_diff(
                     &my_files,
@@ -1401,7 +1455,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 "--body-file".to_string(),
                 a.body_file.clone(),
                 "--base".to_string(),
-                a.base.clone(),
+                base_name.clone(),
             ];
             if a.bound_branch.is_some() {
                 cmd.extend(["--head".to_string(), branch.clone()]);
@@ -1419,7 +1473,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                     if let Ok(line) = git(&a.cwd, &["ls-remote", "origin", &remote]) {
                         let sha = line.split_whitespace().next().unwrap_or_default();
                         let run = crate::stacked_base_stamp::runner("git", "gh");
-                        let base = a.base.trim_start_matches("origin/");
+                        let base = base_name.trim_start_matches("origin/");
                         crate::stacked_base_stamp::stamp(&a.cwd, base, sha, &run);
                     }
                     0

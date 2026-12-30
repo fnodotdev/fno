@@ -812,6 +812,9 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     if args.iter().any(|a| a == "--pass") {
+        if crate::own_conversations::allowed_or_say("evals candidates --labels --pass").is_none() {
+            return 1;
+        }
         let repo = crate::evals::canonical_repo_root();
         return match score(&state, now_ms(), max_sessions(&repo), &|name, prompt| {
             spawn_judge(&repo, name, prompt)
@@ -1139,7 +1142,11 @@ pub struct Arm {
 
 /// The fleet tick's entry: once a day, one pass in flight, off the core
 /// loop. A failed pass retries in five minutes.
-pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
+pub fn maybe_tick(
+    arm: &Arm,
+    home: crate::paths::AgentsHome,
+    _allowed: crate::own_conversations::Allowed,
+) {
     let stamp = home.root().join("evals-labels.stamp");
     {
         let mut next = arm.next.lock().unwrap_or_else(|e| e.into_inner());

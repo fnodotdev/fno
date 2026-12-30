@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # install-journey.sh - prove the public install path end to end, in a fresh HOME.
 #
-# Runs the README install line (`curl -fsSL fno.sh | sh`) against the published
+# Runs the README install line (`curl -fsSL https://fno.sh | sh`) against the published
 # release in a throwaway HOME, then walks the steps a new user takes: binaries
 # on PATH, versions, plugin wiring, the two sign-ins, config setup, doctor, a
 # backlog round trip, a demo clone plus one worker, a mail round trip, a first
@@ -115,7 +115,7 @@ step_dry() {
     case $1 in
         0) echo 'pgrep -f -U <uid> "agent internal runtime daemon"; launchctl list | grep -i fno; ls -la <home>; env -i ... command -v curl shasum git gh claude codex opencode; shasum -a 256 over the system gh positions into <run>/baseline/system-gh.txt' ;;
         1) echo 'curl -fsSL https://fno.sh -o <run>/fno.sh; shasum -a 256; gh api repos/fnodotdev/fno/contents/scripts/install/fno.sh?ref=v<ver> | base64 -d | shasum -a 256; curl the release tarball + .sha256 and compare' ;;
-        2) echo 'sh -c '"'"'curl -fsSL fno.sh | sh'"'"'   (the exact README line)' ;;
+        2) echo 'sh -c '"'"'curl -fsSL https://fno.sh | sh'"'"'   (the exact README line)' ;;
         3) echo 'zsh -ic '\''command -v fno fno-agent'\''; grep "added by fno.sh" <home>/.zshrc' ;;
         4) echo 'fno version --json; fno-agent --version' ;;
         5) echo 'claude plugin list --json; fallback: test -d <home>/.claude/skills/fno' ;;
@@ -216,9 +216,9 @@ v$VERSION scripts/install/fno.sh sha256: $tagged"
 
 step_2() {
     local out rc last
-    out=$(fresh sh -c 'curl -fsSL -H x-fno-probe:1 fno.sh | sh' 2>&1); rc=$?
+    out=$(fresh sh -c 'curl -fsSL -H x-fno-probe:1 https://fno.sh | sh' 2>&1); rc=$?
     last=$(printf '%s' "$out" | tail -1)
-    EV="${EV}README line replayed with x-fno-probe:1: curl -fsSL fno.sh | sh
+    EV="${EV}README line replayed with x-fno-probe:1: curl -fsSL https://fno.sh | sh
 exit code: $rc
 last installer line: $(clean "$last")"
     if [ $rc -eq 0 ]; then

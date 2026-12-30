@@ -197,6 +197,24 @@ fn hanging_probe_is_killed_within_the_timeout_budget() {
     );
 }
 
+// Model: 1 probe shell, 1 setsid holder, 3 bytes.
+#[test]
+fn a_probe_whose_setsid_holder_keeps_the_pipe_reads_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let probe = "perl -e 'use POSIX; setsid(); open(my $f, \">\", \"held.pid\"); print $f $$; close $f; sleep 30' & \
+                 while [ ! -s held.pid ]; do sleep 0.05; done; echo ok";
+    let start = std::time::Instant::now();
+    let outcome = run_probe(probe, tmp.path(), Duration::from_secs(1));
+    let elapsed = start.elapsed();
+    if let Ok(pid) = std::fs::read_to_string(tmp.path().join("held.pid")) {
+        if let Some(pid) = pid.trim().parse::<u32>().ok().and_then(Pid::new) {
+            let _ = pid.signal(libc::SIGKILL);
+        }
+    }
+    assert_eq!(outcome.render(), "blocked:held");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
 #[test]
 fn a_code_plan_without_probes_holds_done_and_a_docs_plan_does_not() {
     let tmp = tempfile::tempdir().unwrap();

@@ -787,24 +787,16 @@ pub(crate) fn build_seams(
 /// never an empty answer. The projection fold lives in the fno crate; the
 /// daemon reaches it through this door, never a copy.
 fn projection_rows(questions_path: &Path, mode: &str, query: &Value) -> Result<Value, String> {
-    let bin = crate::scrape::fno_bin();
-    let mut child = std::process::Command::new(&bin)
-        .args(["doctor", "event", "rows", "--events"])
+    let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
+    cmd.args(["doctor", "event", "rows", "--events"])
         .arg(questions_path)
-        .arg(mode)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("projection door spawn failed: {e}"))?;
-    crate::runtime::arm_pass::note_launch();
-    use std::io::Write as _;
-    if let Some(stdin) = child.stdin.as_mut() {
-        let _ = stdin.write_all(query.to_string().as_bytes());
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("projection door read failed: {e}"))?;
+        .arg(mode);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(
+        cmd,
+        crate::bounded_cmd::LOCAL_SECS,
+        &query.to_string(),
+    )
+    .map_err(|e| format!("projection door read failed: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "projection door refused: {}",

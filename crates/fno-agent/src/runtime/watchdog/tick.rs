@@ -99,10 +99,8 @@ fn gate_reason(mode: Option<&str>) -> Option<String> {
         Some(false) => return Some("recovery.enabled=false".to_string()),
         None => return Some("watchdog keys unresolved (partial settings)".to_string()),
     }
-    match config_bool(&["autonomy", "enabled"], true) {
-        Some(true) => {}
-        Some(false) => return Some("autonomy.enabled=false".to_string()),
-        None => return Some("watchdog keys unresolved (partial settings)".to_string()),
+    if !crate::agents_config::autonomy_enabled(&cwd()) {
+        return Some("autonomy.enabled=false".to_string());
     }
     None
 }

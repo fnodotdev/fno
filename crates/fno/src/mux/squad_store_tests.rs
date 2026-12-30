@@ -938,6 +938,35 @@ fn name_liveness_rows() {
         "a resumable worker is not reaped by absence"
     );
 
+    // A dead pane row beside a resumable session is a crash, not a finish:
+    // the untombstoned member stays, and a tombstoned one still reads dead.
+    let crashed = crate::agents_view::RegistryAgent {
+        name: "w-crash".into(),
+        harness: Some("claude".into()),
+        harness_session_id: Some("5c5c5c5c-0000-4000-8000-000000000005".into()),
+        mux: Some(("main".into(), 3)),
+        liveness: crate::agents_view::Liveness::Dead,
+        ..Default::default()
+    };
+    let mut after_crash = MemberEvidence::from_sets(HashSet::new(), HashSet::new());
+    after_crash.fold_registry_rows(&[crashed], HashSet::new(), HashSet::new(), true);
+    let mut kept = StoredMember {
+        attach_id: String::new(),
+        tombstone: false,
+        tombstone_reason: None,
+        detached: false,
+        tab_name: None,
+        cwd: None,
+        worker: Some("w-crash".into()),
+        harness: Some("claude".into()),
+        harness_session_id: Some("5c5c5c5c-0000-4000-8000-000000000005".into()),
+        pane_id: None,
+    };
+    assert_eq!(after_crash.verdict(&kept), MemberLiveness::Unknown);
+    assert!(!after_crash.is_dead_name("w-crash"));
+    kept.tombstone = true;
+    assert_eq!(after_crash.verdict(&kept), MemberLiveness::Dead);
+
     let dead_row = |name: &str| crate::agents_view::RegistryAgent {
         name: name.into(),
         harness: Some("codex".into()),
@@ -1997,4 +2026,10 @@ fn a_named_server_gets_its_own_squad_file() {
         super::squads_file_name(Some("a/../b c")),
         "squads.a_.._b_c.json"
     );
+}
+
+#[test]
+fn named_scope_skips_legacy_fallback() {
+    assert!(!super::legacy_fallback_for(Some("demo")));
+    assert!(super::legacy_fallback_for(None));
 }

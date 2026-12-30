@@ -342,6 +342,10 @@ pub fn run(args: &[String], login: Option<&str>) -> i32 {
         for word in &plan.words {
             argv.push(OsString::from(word));
         }
+        // The spawn seam took the person mark out of the environment.
+        if crate::spawn::peak::caller_is_person() {
+            std::env::set_var(crate::spawn::peak::PERSON_ENV, "1");
+        }
         // No @ name rides, so the front door forwards, never re-enters.
         return crate::mail_remote::exec_forward(&argv, "fno agent spawn", false);
     }
@@ -352,7 +356,14 @@ pub fn run(args: &[String], login: Option<&str>) -> i32 {
     let (session, _harness, _cwd) = crate::claims::ambient_parent_edge();
     let words = relay_words(&plan.words, session.as_deref());
     let target = ssh_target(&plan.host, login);
-    let argv = crate::mail_remote::ssh_argv(&target, &words);
+    // ssh sends no tty and no environment, so a person's mark rides in the
+    // script. An agent's relay sends none and the receiver holds it.
+    let script = if crate::spawn::peak::caller_is_person() {
+        format!(r#"{}=1 exec fno "$@""#, crate::spawn::peak::PERSON_ENV)
+    } else {
+        r#"exec fno "$@""#.to_string()
+    };
+    let argv = crate::mail_remote::ssh_script_argv(&target, &script, &words);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     match cmd.status() {

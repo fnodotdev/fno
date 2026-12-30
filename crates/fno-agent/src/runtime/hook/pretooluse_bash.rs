@@ -268,6 +268,7 @@ fn gate_native_launch(payload: &Value, cwd: &Path) -> Option<String> {
                 ..Default::default()
             },
             route_provider: None,
+            harness: Some(launch.harness.clone()),
             node: launch.node.clone(),
             account: None,
             caller_session: caller_session.clone(),

@@ -52,6 +52,10 @@ pub(crate) fn truthy_value(value: &Value) -> bool {
 /// The config candidates walk for one nested key, first hit wins. Best-effort:
 /// a missing or unparseable file contributes nothing.
 fn config_flag(keys: &[&str]) -> Option<Value> {
+    if keys == ["autonomy", "enabled"] {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        return Some(Value::Bool(crate::agents_config::autonomy_enabled(&cwd)));
+    }
     for doc in super::settings::config_candidates() {
         let mut cur = &doc;
         let mut found = true;

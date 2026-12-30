@@ -124,6 +124,20 @@ pub fn resolve_row_route(entry: &Value, cwd: &Path) -> Result<Option<CodexRoute>
     }
 }
 
+/// The machine record for `provider`. A provider only a project file defines
+/// refuses with the line naming it: the lane never runs on a builtin endpoint
+/// or a default in its place.
+fn trusted_record(
+    cwd: &Path,
+    provider: &str,
+) -> Result<Option<crate::provider_route::ProviderRecord>, CodexRouteError> {
+    let key = crate::trusted_config::TrustedKey::RoutingProviders;
+    match crate::agents_config::ignored_entry(cwd, key, provider) {
+        Some(note) => Err(CodexRouteError::Refused(note)),
+        None => Ok(crate::provider_route::provider_record(cwd, provider)),
+    }
+}
+
 /// Resolve the codex route for a (provider, model) identity from today's
 /// config: read the provider record, resolve the key, build the three `-c`
 /// tokens. The tokens must equal Python's recorded launch tokens byte for
@@ -149,7 +163,7 @@ pub fn resolve_codex_route(
             "provider name {provider:?} is not a safe codex provider id"
         )));
     }
-    let record = crate::provider_route::provider_record(cwd, provider);
+    let record = trusted_record(cwd, provider)?;
     let reach = crate::provider_route::reach_endpoint(provider, "openai");
     // A record of any protocol is the consent to bill the vendor; a builtin
     // reach vendor needs none.

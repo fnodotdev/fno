@@ -183,7 +183,8 @@ pub fn truth_line(payload: &Value) -> String {
         let reason = nonempty(&payload["reason"]).unwrap_or_else(|| "unresolved".to_string());
         format!("truth {handle}: unknown ({reason})")
     } else {
-        let age = humanize_age(payload["last_activity_age_s"].as_i64());
+        let stamp = payload.get("last_event_at").and_then(Value::as_str);
+        let age = humanize_age(crate::truth_probe::real_age_from_now(stamp).map(|a| a as i64));
         let model = model_clause(&payload["observed_model"]);
         let suffix = nonempty(&payload["last_activity_basis"])
             .map(|b| format!(" by {b}"))

@@ -123,6 +123,7 @@ case "\$1 \$2" in
       printf '{"holder":"target-session:${SID}","state":"live"}\n'
     fi ;;
   "claim acquire"|"claim release"|"claim refresh") exit 0 ;;
+  "config get") echo True ;;
   "agents spawn")
     printf '{"name":"${CHILD_NAME}","short_id":"abc123","session_id":"${CHILD_SID}","harness":"claude","status":"live","bound":true,"readiness":"ready","model":"opus"}\n' ;;
   "agents truth")

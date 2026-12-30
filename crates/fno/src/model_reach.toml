@@ -18,6 +18,11 @@ builtin = true         # the built-in preset `provider_route.rs` serves
 anthropic = { base_url = "https://api.z.ai/api/anthropic", key_env = "ZAI_API_KEY", key_file = "~/.fno/.env" }
 openai = { base_url = "https://api.z.ai/api/v1", key_env = "ZAI_API_KEY", key_file = "~/.fno/.env" }
 haiku_model = "glm-4.7"
+# Peak hours cost three times the quota. A config record's `peak` list replaces
+# these windows and `[]` removes them. `billed_by` names harness tags that bill
+# this vendor's quota.
+peak = [{ tz = "Asia/Singapore", days = ["mon", "tue", "wed", "thu", "fri"], hours = "14-18" }]
+billed_by = ["zcode"]
 
 [vendor.deepseek]
 catalog = "deepseek"

@@ -22,6 +22,9 @@ pub(super) struct AdoptedKeeper {
     pub(super) argv: Vec<String>,
     pub(super) cwd: String,
     pub(super) placed: bool,
+    /// Session ids of the registry rows that name this pane. The argv keeps
+    /// the id the child launched with; a row follows a mid-session change.
+    pub(super) row_sessions: Vec<String>,
 }
 
 impl Core {
@@ -154,6 +157,7 @@ impl Core {
             ) {
                 Ok(crate::pty::KeeperAdopt::NoListener) => {
                     let _ = std::fs::remove_file(&sock);
+                    std::fs::remove_file(sock.with_extension("submit")).ok();
                     self.notice_all(format!(
                         "keeper readopt: {} had no live keeper behind it; removed",
                         sock.display()
@@ -170,116 +174,7 @@ impl Core {
                     ));
                 }
                 Ok(crate::pty::KeeperAdopt::Adopted(adoption)) => {
-                    let str_list = |key: &str| -> Vec<String> {
-                        adoption
-                            .reply
-                            .get(key)
-                            .and_then(serde_json::Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(serde_json::Value::as_str)
-                                    .map(str::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    };
-                    let str_field = |key: &str| -> String {
-                        adoption
-                            .reply
-                            .get(key)
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_string()
-                    };
-                    let num_field = |key: &str| -> u16 {
-                        adoption
-                            .reply
-                            .get(key)
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(24)
-                            .clamp(1, u16::MAX as u64) as u16
-                    };
-                    let argv = str_list("argv");
-                    let cwd = str_field("cwd");
-                    let child_pid = adoption
-                        .reply
-                        .get("child_pid")
-                        .and_then(serde_json::Value::as_u64)
-                        .map(|p| p as u32);
-                    let rows = num_field("rows");
-                    let cols = num_field("cols");
-                    if let Err(e) = self.register_pane(
-                        id,
-                        adoption.shell,
-                        rows,
-                        cols,
-                        node_from_argv(&argv),
-                        agent_self_from_argv(&argv),
-                        cwd.clone(),
-                        cmd_from_argv(&argv),
-                        account_from_argv(&argv),
-                        resume_target_from_argv(&argv),
-                        refused_worker_from_argv(&argv),
-                        portal_hold_from_argv(&argv),
-                        transient_view_from_argv(&argv),
-                    ) {
-                        self.notice_all(format!(
-                            "keeper readopt: {} refused registration ({e}); child was not adopted",
-                            sock.display()
-                        ));
-                        continue;
-                    }
-                    // The detached window (AC3-HP): the keeper replayed its
-                    // ring during the handshake; feed it before any layout
-                    // push so the first frame the operator sees carries it.
-                    if !adoption.ring.is_empty() {
-                        if let Some(entry) = self.panes.get_mut(&id) {
-                            entry.vt.feed(&adoption.ring);
-                            // Replay is history, not news (see the spawn-side
-                            // clear): stale notices never re-fire.
-                            entry.vt.clear_notices();
-                        }
-                    }
-                    if !reconciled {
-                        if let Some(entry) = self.panes.get_mut(&id) {
-                            entry.unreconciled = true;
-                        }
-                    }
-                    // The resume birthright rides the adoption: the argv's
-                    // resume token is the session id the identity join answers
-                    // with on THIS server, exactly as the spawning server
-                    // recorded it. Without this, a restart drops a resumed
-                    // worker's only address and every send to it refuses.
-                    if let Some(session_id) = resume_target_from_argv(&argv) {
-                        let harness = argv
-                            .iter()
-                            .find(|a| !a.contains('='))
-                            .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
-                            .unwrap_or_default();
-                        self.worker_session_pane.insert((harness, session_id), id);
-                    }
-                    // The shell-integration rc dir a keeper shell's argv
-                    // references outlived the spawning server: re-own it, so
-                    // a later close removes it and an adopted shell never
-                    // loses its rc to a server death.
-                    let rc_dir = crate::pty::shell_rc_dir(&self.session_name, id);
-                    if rc_dir.exists() {
-                        self.shell_rc_dirs.insert(id, rc_dir);
-                    }
-                    self.keeper_adopted.push(AdoptedKeeper {
-                        pane: id,
-                        child_pid,
-                        argv,
-                        cwd,
-                        placed: false,
-                    });
-                    self.notice_all(format!(
-                        "keeper readopt: re-adopted pane {id} (child pid {}) from {}",
-                        child_pid
-                            .map(|p| p.to_string())
-                            .unwrap_or_else(|| "?".into()),
-                        sock.display()
-                    ));
+                    self.register_adoption(id, reconciled, &sock, adoption);
                 }
                 Err(e) => {
                     // A keeper that refuses the handshake is wedged or speaks
@@ -297,11 +192,158 @@ impl Core {
                 }
             }
         }
+        let rows = agents_view::registry_text()
+            .ok()
+            .and_then(|raw| agents_view::derive_rows(&raw, 0));
+        self.note_row_sessions(&rows.unwrap_or_default());
+    }
+
+    /// Stamp each adopted keeper with the session ids of the rows that name
+    /// its pane on this mux server.
+    pub(super) fn note_row_sessions(&mut self, rows: &[RegistryAgent]) {
+        for a in &mut self.keeper_adopted {
+            a.row_sessions = rows
+                .iter()
+                .filter(|r| {
+                    r.mux
+                        .as_ref()
+                        .is_some_and(|(s, p)| *s == self.session_name && *p == a.pane)
+                })
+                .filter_map(agent_harness_session_id)
+                .map(str::to_string)
+                .collect();
+        }
+    }
+
+    /// Wire one adopted keeper into this server: register its pane at `id`,
+    /// replay the detached window, re-own its rc dir and stage it in
+    /// `keeper_adopted` unplaced. `false` = registration refused, nothing staged.
+    pub(super) fn register_adoption(
+        &mut self,
+        id: u64,
+        reconciled: bool,
+        sock: &std::path::Path,
+        adoption: crate::pty::KeeperAdoption,
+    ) -> bool {
+        let str_list = |key: &str| -> Vec<String> {
+            adoption
+                .reply
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let str_field = |key: &str| -> String {
+            adoption
+                .reply
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let num_field = |key: &str| -> u16 {
+            adoption
+                .reply
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(24)
+                .clamp(1, u16::MAX as u64) as u16
+        };
+        let argv = str_list("argv");
+        let cwd = str_field("cwd");
+        let child_pid = adoption
+            .reply
+            .get("child_pid")
+            .and_then(serde_json::Value::as_u64)
+            .map(|p| p as u32);
+        let rows = num_field("rows");
+        let cols = num_field("cols");
+        if let Err(e) = self.register_pane(
+            id,
+            adoption.shell,
+            rows,
+            cols,
+            node_from_argv(&argv),
+            agent_self_from_argv(&argv),
+            cwd.clone(),
+            cmd_from_argv(&argv),
+            account_from_argv(&argv),
+            resume_target_from_argv(&argv),
+            refused_worker_from_argv(&argv),
+            portal_hold_from_argv(&argv),
+            transient_view_from_argv(&argv),
+        ) {
+            self.notice_all(format!(
+                "keeper readopt: {} refused registration ({e}); child was not adopted",
+                sock.display()
+            ));
+            return false;
+        }
+        // The detached window (AC3-HP): the keeper replayed its
+        // ring during the handshake; feed it before any layout
+        // push so the first frame the operator sees carries it.
+        if !adoption.ring.is_empty() {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.vt.feed(&adoption.ring);
+                // Replay is history, not news (see the spawn-side
+                // clear): stale notices never re-fire.
+                entry.vt.clear_notices();
+            }
+        }
+        if !reconciled {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.unreconciled = true;
+            }
+        }
+        // The resume birthright rides the adoption: the argv's
+        // resume token is the session id the identity join answers
+        // with on THIS server, exactly as the spawning server
+        // recorded it. Without this, a restart drops a resumed
+        // worker's only address and every send to it refuses.
+        if let Some(session_id) = resume_target_from_argv(&argv) {
+            let harness = argv
+                .iter()
+                .find(|a| !a.contains('='))
+                .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
+                .unwrap_or_default();
+            self.worker_session_pane.insert((harness, session_id), id);
+        }
+        // The shell-integration rc dir a keeper shell's argv
+        // references outlived the spawning server: re-own it, so
+        // a later close removes it and an adopted shell never
+        // loses its rc to a server death.
+        let rc_dir = crate::pty::shell_rc_dir(&self.session_name, id);
+        if rc_dir.exists() {
+            self.shell_rc_dirs.insert(id, rc_dir);
+        }
+        self.keeper_adopted.push(AdoptedKeeper {
+            pane: id,
+            child_pid,
+            argv,
+            cwd,
+            placed: false,
+            row_sessions: Vec::new(),
+        });
+        self.notice_all(format!(
+            "keeper readopt: re-adopted pane {id} (child pid {}) from {}",
+            child_pid
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "?".into()),
+            sock.display()
+        ));
+        true
     }
 
     /// Bind one stored worker member to its re-adopted pane, once. The join
     /// is the member's own identity read back out of the pane's argv: the
-    /// registered worker name (FNO_AGENT_SELF) or the resumed session id.
+    /// resumed session id, then a registry row with the member's session id
+    /// naming the pane, else the registered worker name (FNO_AGENT_SELF).
+    /// The name decides only when one side carries no session id.
     /// Returns the pane and registers the `worker_pane` mapping restore's
     /// reconcile-first resume relies on, so a later resume FOCUSES the
     /// adopted pane instead of spawning a second writer.
@@ -311,16 +353,31 @@ impl Core {
     ) -> Option<u64> {
         let worker = m.worker.as_deref();
         let session_id = m.harness_session_id.as_deref();
-        let hit = self.keeper_adopted.iter_mut().find(|a| {
-            if a.placed {
-                return false;
-            }
-            let by_name = worker.is_some() && agent_self_from_argv(&a.argv).as_deref() == worker;
-            let by_session =
-                session_id.is_some() && resume_target_from_argv(&a.argv).as_deref() == session_id;
-            by_name || by_session
+        let open = || {
+            self.keeper_adopted
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !a.placed)
+        };
+        let by_session = open().find(|(_, a)| {
+            session_id.is_some() && resume_target_from_argv(&a.argv).as_deref() == session_id
         });
-        let a = hit?;
+        let by_row = || {
+            open().find(|(_, a)| {
+                a.row_sessions
+                    .iter()
+                    .any(|s| Some(s.as_str()) == session_id)
+            })
+        };
+        let by_name = || {
+            open().find(|(_, a)| {
+                worker.is_some()
+                    && agent_self_from_argv(&a.argv).as_deref() == worker
+                    && (session_id.is_none() || resume_target_from_argv(&a.argv).is_none())
+            })
+        };
+        let index = by_session.or_else(by_row).or_else(by_name)?.0;
+        let a = self.keeper_adopted.get_mut(index)?;
         a.placed = true;
         Some(a.pane)
     }

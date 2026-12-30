@@ -2,7 +2,7 @@ name: install-script-portability
 
 # ab-f49b54c1 US6 / AC6-ERR: a deploy gate that keeps a non-POSIX or broken
 # scripts/install/fno.sh from ever reaching https://fno.sh. The script is served
-# verbatim and run as `curl -fsSL fno.sh | sh`, so a single bashism is a remote
+# verbatim and run as `curl -fsSL https://fno.sh | sh`, so a single bashism is a remote
 # break for every new user. This runs on every PR that touches the installer
 # (the release-binaries smoke runs only on a release build, too late to gate a PR).
 #
@@ -35,14 +35,15 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install dash + shellcheck
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           # The runner image's google-chrome apt source intermittently serves a
           # stale Packages file (hash-sum mismatch), which fails `apt-get update`
           # (exit 100) before dash and shellcheck ever install - twice on
           # 2026-09-09, an hour apart. That source is irrelevant to this gate:
           # drop it in both legacy (.list) and deb822 (.sources) forms, then
-          # update + install.
+          # update + install. apt-install.sh drops the azure mirror itself and
+          # retries each call once; worst case fits 10 minutes.
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list
           sudo rm -f /etc/apt/sources.list.d/google-chrome.sources
           bash scripts/ci/apt-install.sh dash shellcheck

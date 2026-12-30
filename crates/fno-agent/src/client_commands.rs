@@ -2527,6 +2527,12 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         return 0;
     }
 
+    crate::spawn::peak::warn_resume(crate::spawn::peak::session_held(
+        home,
+        &plan.session_id,
+        crate::spawn::peak::now_epoch(),
+    ));
+
     // The recovery is proceeding: the same re-seat a resume runs, so a
     // recovered lead comes back holding its vacated seat. Best effort.
     crate::boot_revival::reseat_resumed_row(home, &name);
@@ -2645,6 +2651,9 @@ fn parse_adopt_args(rest: &[String]) -> Result<String, i32> {
 }
 
 pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
+    if let Some(code) = crate::adopt_row::dispatch(rest, home) {
+        return code;
+    }
     let session_id = match parse_adopt_args(rest) {
         Ok(v) => v,
         Err(code) => {
@@ -2660,6 +2669,16 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
 
     match crate::adopt_identity::synthesize_and_adopt(&session_id, home) {
         Ok((row, fno_id, source)) => {
+            // A store hit can answer with a row it never wrote. Success is
+            // only what a read-back shows.
+            if source != AdoptSource::Registry
+                && !crate::adopt_row::answered_row_is_stored(home, &row)
+            {
+                eprintln!(
+                    "fno agent registry adopt: no registry row was written for session {session_id}; nothing was adopted"
+                );
+                return 13;
+            }
             let name = row.get("name").and_then(Value::as_str).unwrap_or("");
             let short = row.get("short_id").and_then(Value::as_str).unwrap_or("");
             // Name on stdout so it composes; provenance + ids on stderr.
@@ -2705,7 +2724,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
                             || format!("last_message_at={stamp} (unparseable or ahead of now)"),
                             |age| {
                                 format!(
-                                    "last_activity_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
+                                    "last_message_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
                                 )
                             },
                         ),
@@ -3169,13 +3188,14 @@ fn build_report_params(rest: &[String]) -> Result<Value, String> {
 
 /// `fno-agent report --session-id <uuid> --seq <n> --state
 /// working|blocked|done [--reason <text>] [--ttl-ms <n>]` -- the inside-leg state
-/// push (E3.2). A per-turn hook calls this; it builds the `agent.report` RPC and
-/// sends it to an ALREADY-RUNNING daemon (never lazy-starts one -- a hook must
-/// not boot the daemon). Fire-and-forget: a down daemon is exit 0 (no grid to
-/// report to), a wedged-but-live daemon that never answers is exit 0 too (the
-/// report is lost, not the turn), a successful store/drop is exit 0; only a
-/// malformed invocation (exit 2) or a real transport error (exit 1) is loud,
-/// so a per-turn hook never reds a turn. Bounded at its OWN short deadline,
+/// push (E3.2). It builds the `agent.report` RPC and sends it to an
+/// ALREADY-RUNNING daemon (never lazy-starts one). Exit codes: exit 2 is a
+/// malformed invocation; exit 1 is one stderr line, for a live daemon's
+/// refusal (registry write failed) or a transport error; exit 0 covers
+/// everything else (stored, dropped, a down daemon, a timeout -- the
+/// report is lost, not the turn). No hook calls this command: the turn
+/// hook sends its report in process (session_state::send_report).
+/// Bounded at its OWN short deadline,
 /// not `client::RESPONSE_DEADLINE` -- that one is sized for the human-facing
 /// blocking rm/stop RPCs, and inheriting it here would let a wedged daemon
 /// stall a turn for a minute-plus before this call's own permissive fallback
@@ -3197,7 +3217,17 @@ pub async fn run_report(rest: &[String], home: &AgentsHome) -> i32 {
         // REPORT_TIMEOUT is far shorter) -- both are a lost report, not a
         // turn failure.
         Err(_) => 0,
-        Ok(Ok(_)) => 0,
+        Ok(Ok(resp)) => {
+            // A live daemon that refused the report (registry write failed)
+            // is a lost report with a name: one stderr line and exit 1, so
+            // the caller sees the drop. A stored or dropped report stays 0.
+            if let crate::protocol::ResponsePayload::Err(e) = resp.payload {
+                eprintln!("fno-agent: report not stored: {}", e.message);
+                1
+            } else {
+                0
+            }
+        }
         Ok(Err(crate::client::ClientError::DaemonNotRunning)) => 0,
         Ok(Err(crate::client::ClientError::DaemonUnresponsive { .. })) => 0,
         Ok(Err(e)) => {

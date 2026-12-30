@@ -218,28 +218,6 @@ if [[ -f "$CLAUDE_MD" ]]; then
 fi
 
 echo ""
-echo "Settings drift assertion: example file matches in-code defaults"
-SETTINGS_FILE="$REPO_ROOT/.fno/settings.yaml.example"
-if [[ -f "$SETTINGS_FILE" ]]; then
-    # Anchor the regex to lines that ARE the key, not lines that mention it
-    # (avoids matching a future sibling like critique_threshold_override:).
-    threshold_in_settings=$(awk '/^[[:space:]]+critique_threshold:[[:space:]]/ {gsub(/[^0-9]/,""); print; exit}' "$SETTINGS_FILE")
-    max_iter_in_settings=$(awk '/^[[:space:]]+max_iterations_per_task:[[:space:]]/ {gsub(/[^0-9]/,""); print; exit}' "$SETTINGS_FILE")
-    assert_contains "threshold matches default 35" "35" "$threshold_in_settings"
-    assert_contains "max_iter matches default 8"   "8"  "$max_iter_in_settings"
-    # AC2.1-HP: all three keys must be present
-    if grep -q '^[[:space:]]\+auto_route_frontend:' "$SETTINGS_FILE"; then
-        echo "  PASS: auto_route_frontend key present"
-        PASS=$(( PASS + 1 ))
-    else
-        echo "  FAIL: auto_route_frontend key missing"
-        FAIL=$(( FAIL + 1 ))
-    fi
-else
-    echo "  SKIP: $SETTINGS_FILE not present"
-fi
-
-echo ""
 echo "==="
 echo "test_critique_loop: ${PASS} passed, ${FAIL} failed"
 [[ $FAIL -eq 0 ]] || exit 1

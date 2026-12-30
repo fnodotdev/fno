@@ -818,6 +818,43 @@ fn a_tap_attaches_by_the_listed_job_after_a_session_change() {
     .unwrap();
     assert_eq!(plan.transition, "resume");
     assert_eq!(plan.mechanism, "bg-resume");
+    assert_eq!(plan.argv.get(2).map(String::as_str), Some(REVIVE_SCRIPT));
+
+    // A crash leaves a working report and a gone pid on a pane row. It never
+    // plans an attach; the live-process gate answers instead.
+    let crashed = revive_with_row(ClaudeAgentsSnapshot::unknown("timed out"), |e| {
+        e.mux = serde_json::from_value(serde_json::json!({"session": "main", "pane_id": 1})).ok();
+        e.pid = Some(i32::MAX as u32);
+        e.inside_leg = serde_json::from_value(
+            serde_json::json!({"state": "working", "seq": 1, "received_at": "t"}),
+        )
+        .ok();
+        assert!(e.mux.is_some() && e.inside_leg.is_some());
+    });
+    match crashed {
+        Ok(plan) => assert_eq!(plan.transition, "resume"),
+        Err(why) => assert!(why.contains("may still be running"), "{why}"),
+    }
+
+    // The sweep marks a crashed row exited, and it still owes the holder
+    // check. A stop command's own stop does not.
+    let mut swept = row("t-swept");
+    swept.mux = serde_json::from_value(serde_json::json!({"session": "main", "pane_id": 1})).ok();
+    swept.pid = Some(i32::MAX as u32);
+    crate::liveness_sweep::apply_reconcile_change(
+        &mut swept,
+        Some(crate::AgentStatus::Exited),
+        Some("dead"),
+        "t",
+    );
+    assert!(swept.pid.is_none());
+    assert!(crate::session_holder::resume_needs_holder_check(&swept));
+    swept.stop = Some(crate::state::StopRecord {
+        by: "stop-command".into(),
+        at: "t".into(),
+        reason: None,
+    });
+    assert!(!crate::session_holder::resume_needs_holder_check(&swept));
 
     // AC1: a gone registry pid is stale after a resume, so a live argv
     // naming the session attaches it - even when the listing is unread.

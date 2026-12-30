@@ -50,6 +50,10 @@ fn the_v2_document_carries_the_rule_list_the_docs_flatten() {
     }
     assert_eq!(list[0]["resource"], json!("/w/t"));
     assert_eq!(list[1]["resource"], json!("/w/t/*"));
+    // Permissions only: a typed model rides OPENCODE_CONFIG_CONTENT, the
+    // one source that loads after every project file. A model written
+    // here would lose to a project `model` key (see the module doc).
+    assert!(doc.pointer("/model").is_none(), "{doc}");
 }
 
 #[test]
@@ -64,7 +68,8 @@ fn a_readable_version_writes_the_grant_and_names_it_in_the_env() {
     // The grant file lands in the declared test home, never the
     // operator's ambient state root.
     let _h = EnvGuard::set(crate::paths::HOME_ENV, &tmp.path().display().to_string());
-    let pairs = pane_grant_env_with(&cwd, &bin.display().to_string());
+    let classified = crate::opencode_install::classify_contract(&bin.display().to_string());
+    let pairs = pane_grant_env_with(&cwd, &classified);
     assert_eq!(pairs.len(), 1, "{pairs:?}");
     assert_eq!(pairs[0].0, "OPENCODE_CONFIG");
     let written = std::fs::read_to_string(&pairs[0].1).unwrap();
@@ -84,6 +89,11 @@ fn an_unreadable_binary_earns_no_grant() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().join("wt");
     std::fs::create_dir_all(&cwd).unwrap();
-    let pairs = pane_grant_env_with(&cwd, "/nonexistent/opencode-missing");
+    // A missing binary classifies (V2, None): no reported version proves
+    // no config shape, so no grant and no env pair. A typed model rides
+    // OPENCODE_CONFIG_CONTENT now and degrades the same way, the ask a
+    // person can answer at the pane.
+    let classified = crate::opencode_install::classify_contract("/nonexistent/opencode-missing");
+    let pairs = pane_grant_env_with(&cwd, &classified);
     assert!(pairs.is_empty(), "{pairs:?}");
 }

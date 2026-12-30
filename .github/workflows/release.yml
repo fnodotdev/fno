@@ -72,15 +72,21 @@ on:
         type: boolean
         default: false
 
-# Per channel: an rc or stable run can wait at the approval for days, and a
-# shared group would park every nightly behind it. The nightly-dispatched
-# daily candidate cancels its own group in progress, which is what makes
-# the candidate roll in code instead of by platform courtesy: when today's
-# dispatch enters release-rc, yesterday's still-parked run (waiting or
-# building) is cancelled, so the click always holds the newest sha. A
-# hand-dispatched rc keeps cancel-in-progress false and parks safely.
+# Per channel for rc and nightly: an rc run can sit parked, and a shared
+# group would park every nightly behind it. The nightly-dispatched daily
+# candidate cancels its own group in progress, so today's dispatch replaces
+# yesterday's still-parked run (waiting or building) and the candidate rolls
+# in code instead of by platform courtesy. A hand-dispatched rc keeps
+# cancel-in-progress false and parks safely.
+# Stable runs get a group of their own each. Concurrency cancels by group,
+# never by state, so a stable run parked at the approval would hold the group
+# and park every newer stable run whole, and cancel-in-progress would also
+# stop a run that is publishing. The replace lives in the
+# replace-waiting-stable job instead, which cancels only runs still waiting
+# on the approval. The publish job's own group serializes two approved
+# stable publishes.
 concurrency:
-  group: release-${{ inputs.channel || 'nightly' }}
+  group: release-${{ inputs.channel || 'nightly' }}${{ inputs.channel == 'stable' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ inputs.channel == 'rc' && inputs.from_nightly == true }}
 
 permissions:
@@ -399,7 +405,7 @@ jobs:
     with:
       version: ${{ needs.resolve.outputs.version }}
       ref: ${{ needs.resolve.outputs.sha }}
-      fat_lto: true
+      fat_lto: false
 
   publish-nightly:
     name: publish the nightly pre-release (rolling, replaceable, no registry)
@@ -508,12 +514,47 @@ jobs:
             -f channel=rc -f sha="$SHA" -f from_nightly=true
           echo "dispatched the daily rc candidate at ${SHA}; it publishes with no approval click"
 
+  replace-waiting-stable:
+    name: replace an older stable run still waiting on the approval
+    needs: [resolve, binaries]
+    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'stable' && inputs.dry_run != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # cancel an older run that only waits on the approval
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OWN_RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cancel older stable runs waiting on the release approval
+        # Runs after the builds, so a newer run that fails a refusal or a
+        # build never kills a good waiting one. Nothing here approves or
+        # rejects a deployment: the click stays with a person. A failed
+        # cancel never blocks the publish; the run then parks behind the
+        # older one at the click, as before.
+        continue-on-error: true
+        run: bash scripts/release/cancel-waiting-stable.sh
+
   publish:
     name: publish rc / stable (stable waits on one approval click)
-    needs: [resolve, binaries]
-    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel != 'nightly'
+    needs: [resolve, binaries, replace-waiting-stable]
+    # The status function drops the implicit "every need succeeded", so the
+    # results are named. replace-waiting-stable is not named: whatever it
+    # ends as (failed, skipped, timed out), a cancel never blocks the
+    # publish. resolve and binaries must succeed.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.binaries.result == 'success' && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel != 'nightly' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One approved stable publish at a time: the per-run workflow group no
+    # longer serializes them. An rc keeps a group of its own per run.
+    concurrency:
+      group: ${{ needs.resolve.outputs.channel == 'stable' && 'release-publish-stable' || format('release-publish-{0}', github.run_id) }}
+      cancel-in-progress: false
     # THE click, for stable only. Every publish leg sits in this one job, so
     # one approval releases one job: the tag, the GitHub Release, the tap,
     # the catalog pin the plugin marketplaces resolve, and crates.io last.
@@ -972,7 +1013,9 @@ jobs:
     # job: a red proof holds the candidate under the sequencing law's
     # check-before-tagging rule.
     needs: [resolve, publish]
-    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true
+    # The status function keeps the implicit success() off the skipped
+    # replace-waiting-stable ancestor, which every rc run skips.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -1014,7 +1057,9 @@ jobs:
     # run here never holds the stable promotion. The sequencing law's gate
     # is plugin-install-proof above.
     needs: [resolve, publish]
-    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true
+    # The status function keeps the implicit success() off the skipped
+    # replace-waiting-stable ancestor, which every rc run skips.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true

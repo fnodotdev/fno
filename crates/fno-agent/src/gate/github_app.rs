@@ -969,26 +969,12 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
         "silent\nshow-error\nmax-time = {max_time}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n",
         auth.replace('"', "\\\"")
     );
-    let mut child = Command::new("curl")
-        .arg("-K")
-        .arg("-")
-        .args(["-X", method])
-        .arg(url)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl spawn failed: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("curl stdin unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|e| format!("curl config write failed: {e}"))?;
-    // unbounded wait is safe: the stdin config carries max-time
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("curl wait failed: {e}"))?;
+    // curl ends itself at max-time; the bound behind it is the slack for a
+    // curl that does not.
+    let mut curl = Command::new("curl");
+    curl.args(["-K", "-", "-X", method]).arg(url);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(curl, max_time + 5, &config)
+        .map_err(|e| format!("curl failed: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (body, code) = match text.rsplit_once('\n') {
         Some((body, code)) => (body.to_string(), code.trim().parse::<u16>().unwrap_or(0)),
