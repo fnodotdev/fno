@@ -24,6 +24,8 @@ fn keeper_screen(stream: &std::os::unix::net::UnixStream) -> Option<crate::scree
     }
     let mut stream = stream;
     stream.write_all(&encode(&Frame::Identify)).ok()?;
+    // Put back after: the confirm loop's drain shares this socket.
+    let before = stream.read_timeout().ok()?;
     stream
         .set_read_timeout(Some(Duration::from_millis(200)))
         .ok()?;
@@ -57,7 +59,7 @@ fn keeper_screen(stream: &std::os::unix::net::UnixStream) -> Option<crate::scree
             }
         }
     }
-    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_read_timeout(before);
     grid.map(|g| g.snapshot())
 }
 

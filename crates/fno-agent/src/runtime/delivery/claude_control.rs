@@ -185,6 +185,28 @@ fn attach_worker(daemon_dir: &Path, session: &str) -> Result<UnixControlTranspor
     Ok(transport)
 }
 
+/// Reads the session's panes again right before the submit: a screen can
+/// change after the text.
+struct SubmitGate<'a, T> {
+    inner: T,
+    session: &'a str,
+}
+
+impl<T: crate::claude_attach::ControlTransport> crate::claude_attach::ControlTransport
+    for SubmitGate<'_, T>
+{
+    fn send_line(&mut self, line: &str) -> io::Result<()> {
+        use crate::mail_cli::pane_prepare::{session_panes_all, takes_submit};
+        if line == "\r" && !session_panes_all(self.session, |p| takes_submit("", p, "claude")) {
+            return Err(io::Error::other("screen does not take text"));
+        }
+        self.inner.send_line(line)
+    }
+    fn recv_line(&mut self) -> io::Result<Option<String>> {
+        self.inner.recv_line()
+    }
+}
+
 /// The control.sock lane with the state it reached. `Err` is a refusal
 /// before any byte was typed. `steer` types the answer as a TRUE
 /// single line, which a mid-turn claude absorbs within seconds; the default
@@ -215,6 +237,10 @@ pub fn deliver_via_control_sock_state(
     {
         return Err("attach-failed");
     }
+    let mut transport = SubmitGate {
+        inner: transport,
+        session,
+    };
     let typed_text = if steer {
         steer_line(text)
     } else {

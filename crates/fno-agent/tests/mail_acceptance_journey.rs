@@ -342,6 +342,7 @@ fn unconfirmable_lane_keeps_draining_keeper_output() {
     let script = Script {
         flood_bytes: 512 * 1024,
         flood_done: Some(tx),
+        screen: Some("  → Plan, search, build anything"),
         ..Default::default()
     };
     let handle = spawn_keeper(&rig, ENVELOPE, script);
