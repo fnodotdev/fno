@@ -267,18 +267,25 @@ pub(crate) fn join_claim(harness: &str, session_id: &str, cwd: &str) -> Option<P
     })
 }
 
-/// The claim at a turn start, the one moment an Enter names the pane. It is
-/// kept for the doors that run later, when another pane may hold the newest.
+/// The claim at a turn start. A living remembered claim is kept: mail starts a
+/// turn with no Enter, so another tab's Enter must not move it. Without one, the
+/// Enter just sent names the pane, which is kept for the doors that run later.
 pub(crate) fn turn_start_claim(harness: &str, session_id: &str, cwd: &str) -> Option<PaneClaim> {
     ambient().or_else(|| {
-        if !daemon_hosted(harness) {
-            return None;
-        }
-        let found = lookup(harness, session_id, cwd, true);
-        if let Some(claim) = &found {
-            remember(session_id, claim);
-        }
-        found.or_else(|| remembered(session_id))
+        daemon_hosted(harness)
+            .then(|| kept_else_found(session_id, || lookup(harness, session_id, cwd, true)))
+            .flatten()
+    })
+}
+
+fn kept_else_found(
+    session_id: &str,
+    find: impl FnOnce() -> Option<PaneClaim>,
+) -> Option<PaneClaim> {
+    remembered(session_id).or_else(|| {
+        let found = find()?;
+        remember(session_id, &found);
+        Some(found)
     })
 }
 

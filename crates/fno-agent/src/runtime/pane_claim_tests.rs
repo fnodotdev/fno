@@ -196,4 +196,18 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         Some(1),
         "the one TUI pane takes the next session in it"
     );
+
+    // A turn with no Enter keeps the living claim, whatever a lookup names.
+    let session_id = format!("kept-{}", std::process::id());
+    let turn = |pane_id: u64| {
+        let claim = PaneClaim {
+            session: "main".into(),
+            pane_id,
+            pid: Some(std::process::id()),
+        };
+        super::kept_else_found(&session_id, || Some(claim)).map(|c| c.pane_id)
+    };
+    assert_eq!(turn(11), Some(11));
+    assert_eq!(turn(13), Some(11));
+    std::fs::remove_file(super::claim_path(&session_id).expect("claim path")).ok();
 }
