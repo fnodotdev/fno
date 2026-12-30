@@ -370,6 +370,10 @@ jobs:
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/bell-${width}.png" --format png --view bell --bell-width "$width" --size 200x56 --fit
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/bell-lag-${width}.png" --format png --view bell --bell-width "$width" --board-lag --size 200x56 --fit
           done
+          # A question the index still lists after it closed.
+          for theme in dark light; do
+            bash scripts/ops/mux-demo-snapshot.sh --out "shots/question-closed-${theme}.png" --format png --view question-detail --stale-index --theme "$theme" --size 200x56 --fit
+          done
           # One live-to-exited pair chat from each side: fmail-demo-15 opens on
           # migrator (exited), fmail-demo-16 on wren (live). Both sides list it
           # on the same tab.
