@@ -137,3 +137,101 @@ fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_p
         Some(&json!(["accept", "cancel"]))
     );
 }
+
+#[test]
+fn entered_and_exited_workers_are_symmetric_set_differences() {
+    let previous = json!({"server_reachable": true, "rows": [{"holder": "a"}, {"holder": "b"}]});
+    let current = json!({"server_reachable": true, "rows": [{"holder": "b"}, {"holder": "c"}]});
+    // b stayed parked both beats: present on neither side.
+    assert_eq!(
+        entered_workers(Some(&current), Some(&previous)),
+        vec!["c".to_string()]
+    );
+    assert_eq!(
+        exited_workers(Some(&current), Some(&previous)),
+        vec!["a".to_string()]
+    );
+    // No previous beat: everything parked now reads as entered, nothing as
+    // exited (there is no prior row to have left).
+    assert_eq!(
+        entered_workers(Some(&current), None),
+        vec!["b".to_string(), "c".to_string()]
+    );
+    assert!(exited_workers(Some(&current), None).is_empty());
+    // The prompt answered with nothing new parked, a reachable reading that
+    // saw an empty board: everyone from the previous beat exits.
+    let empty_reachable = json!({"server_reachable": true, "rows": []});
+    assert!(entered_workers(Some(&empty_reachable), Some(&previous)).is_empty());
+    assert_eq!(
+        exited_workers(Some(&empty_reachable), Some(&previous)),
+        vec!["a".to_string(), "b".to_string()]
+    );
+
+    // scarlett, x-97ab round 2: a failed reading (current absent) or an
+    // unreachable mux (server_reachable: false) both give empty rows too.
+    // Read either as "everyone answered" and a true outage withdraws every
+    // standing notice. Both must instead exit nobody.
+    //
+    // The beat's own reading errored outright: data carries no
+    // "prompt_parked" key at all this beat.
+    assert!(exited_workers(None, Some(&previous)).is_empty());
+    // The reading ran but the mux was unreachable.
+    let unreachable = json!({"server_reachable": false, "rows": []});
+    assert!(exited_workers(Some(&unreachable), Some(&previous)).is_empty());
+    // A reachable reading with an explicitly-absent server_reachable key
+    // (a malformed or stale row) reads the same safe way: not reachable.
+    let malformed = json!({"rows": []});
+    assert!(exited_workers(Some(&malformed), Some(&previous)).is_empty());
+
+    // The mux answered (server_reachable: true) but one holder's own pane
+    // could not be classified this beat (manifest unusable, or the grid
+    // text itself unreadable). Its absence from `rows` is a blank, not a
+    // clear, so it must not withdraw - while a genuinely-absent sibling
+    // still does.
+    let one_unread = json!({"server_reachable": true, "rows": [], "unread": ["a"]});
+    assert_eq!(
+        exited_workers(Some(&one_unread), Some(&previous)),
+        vec!["b".to_string()],
+        "a stays held open (unread), only b exits"
+    );
+
+    // scarlett, x-97ab round 3: a thread wait and a codex wait each own
+    // their own reachability flag, independent of the pane mux's and of
+    // each other. Withdraw a wait only when its own source was read.
+    let mixed_previous = json!({
+        "server_reachable": true,
+        "rows": [
+            {"holder": "pane-worker", "source": "pane"},
+            {"holder": "thread-worker", "source": "thread"},
+            {"holder": "codex-worker", "source": "codex"},
+        ],
+    });
+    // The pane mux is dead this beat, but the thread and codex listings
+    // both came back known: the dead mux must not keep a thread or codex
+    // notice open, and must not clear one either - each reads its own flag.
+    let pane_dead_others_fine = json!({
+        "server_reachable": false,
+        "rows": [],
+        "thread_reachable": true,
+        "codex_reachable": true,
+    });
+    assert_eq!(
+        exited_workers(Some(&pane_dead_others_fine), Some(&mixed_previous)),
+        vec!["codex-worker".to_string(), "thread-worker".to_string()],
+        "pane-worker stays held open on a dead mux; thread and codex both read their own flag and exit"
+    );
+    // The mux answered (so a plain pane worker would exit fine), but the
+    // claude listing came back unknown and the codex directory read failed:
+    // neither the thread nor the codex wait may exit on that alone.
+    let thread_and_codex_dark = json!({
+        "server_reachable": true,
+        "rows": [],
+        "thread_reachable": false,
+        "codex_reachable": false,
+    });
+    assert_eq!(
+        exited_workers(Some(&thread_and_codex_dark), Some(&mixed_previous)),
+        vec!["pane-worker".to_string()],
+        "a dark thread or codex read must not read as answered, even while the pane mux is fine"
+    );
+}

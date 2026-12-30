@@ -104,3 +104,19 @@ fn the_kill_switch_removes_both_directions() {
         "kill switch: no color restore"
     );
 }
+
+/// The harness pty answers no terminal query. With the image query on, the
+/// first key typed must still reach the shell.
+#[test]
+fn an_unanswered_image_query_leaves_the_first_key_alone() {
+    let scratch = Scratch::new("image-query-silent");
+    // Empty is no protocol name, so the query runs.
+    let mut h =
+        ClientHarness::spawn_sized_with(&scratch, 30, 100, &[("FNO_MUX_IMAGE_PROTOCOL", "")]);
+    // Not `wait_prompt`: its bare-CR nudge would be the first key.
+    h.wait_screen(20, |s| s.contains("$ "));
+    h.type_bytes(b"p");
+    settle(&mut h, 300);
+    h.type_bytes(b"rintf 'k%sy\\n' o\r");
+    h.wait_screen(20, |s| s.contains("koy"));
+}

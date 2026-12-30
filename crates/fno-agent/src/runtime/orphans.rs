@@ -599,7 +599,7 @@ fn seen_key(f: &Finding) -> String {
 pub fn seen_path() -> PathBuf {
     let out = crate::bounded_cmd::output_with_timeout_result(
         {
-            let mut c = std::process::Command::new("git");
+            let mut c = fno_proto::git::git_in(".");
             c.args(["rev-parse", "--show-toplevel"]);
             c
         },
@@ -751,7 +751,7 @@ fn repo_roots() -> Vec<String> {
         }
     }
     let cmd = {
-        let mut c = std::process::Command::new("git");
+        let mut c = fno_proto::git::git_in(".");
         c.args(["worktree", "list", "--porcelain"]);
         c
     };

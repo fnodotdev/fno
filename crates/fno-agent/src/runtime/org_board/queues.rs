@@ -1620,6 +1620,10 @@ fn stranded_rows(ctx: &BoardCtx<'_>, scoping: &mut BoardScope<'_>) -> (bool, Vec
             .rows()
             .into_iter()
             .filter(|row| {
+                // A repository that gave no answer.
+                if s_str(row, "unread").is_some() {
+                    return true;
+                }
                 let dirty = row.get("dirty").and_then(Value::as_i64).unwrap_or(0);
                 let unpushed = row.get("unpushed").and_then(Value::as_i64).unwrap_or(0);
                 if dirty <= 0 && unpushed <= 0 {

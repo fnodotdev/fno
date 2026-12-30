@@ -143,17 +143,21 @@ fn client_exe() -> PathBuf {
     crate::agent_binary::resolve()
 }
 
-/// `Command::new(program)`, except a bare helper name runs the matching
+/// `<program> <args>` in `cwd`, except a bare helper name runs the matching
 /// `fno-agent` subcommand. A path is spawned as given, so a staged fake
 /// helper still wins.
-pub(crate) fn helper_command(program: &OsStr) -> std::process::Command {
+pub(crate) fn helper_command(
+    program: &OsStr,
+    args: &[impl AsRef<OsStr>],
+    cwd: &Path,
+) -> std::process::Command {
     match helper_subcommand(program) {
         Some(prefix) => {
             let mut cmd = std::process::Command::new(client_exe());
-            cmd.args(prefix);
+            cmd.args(prefix).args(args).current_dir(cwd);
             cmd
         }
-        None => std::process::Command::new(program),
+        None => fno_proto::git::tool_in(program, args, cwd),
     }
 }
 
@@ -163,11 +167,9 @@ pub(crate) fn dispatch_helper(cmd: std::process::Command) -> std::process::Comma
     if helper_subcommand(cmd.get_program()).is_none() {
         return cmd;
     }
-    let mut out = helper_command(cmd.get_program());
-    out.args(cmd.get_args());
-    if let Some(dir) = cmd.get_current_dir() {
-        out.current_dir(dir);
-    }
+    let args: Vec<&OsStr> = cmd.get_args().collect();
+    let cwd = cmd.get_current_dir().unwrap_or(Path::new("."));
+    let mut out = helper_command(cmd.get_program(), &args, cwd);
     for (key, value) in cmd.get_envs() {
         match value {
             Some(value) => out.env(key, value),

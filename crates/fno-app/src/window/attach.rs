@@ -152,7 +152,6 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
         | Action::Reconnect
         | Action::DismissUpdate => true,
         Action::Send(_)
-        | Action::Answer { .. }
         | Action::OpenAnswer(_)
         | Action::CloseAnswer
         | Action::PickAnswer(_)
@@ -181,7 +180,8 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
         | Action::RestartForUpdate
         | Action::OpenDiff
         | Action::CommentLine(_, _, _)
-        | Action::SendFeedback => false,
+        | Action::SendFeedback
+        | Action::Hq(_) => false,
     }
 }
 
@@ -229,6 +229,7 @@ impl Root {
             self._plugins = None;
             self.board = Board::default();
             self.main = MainView::Chat;
+            self.hq.shown(self.main);
             self.launch.open = false;
             self.theme_cwd = PathBuf::from("/");
             self.palette = Palette::from_theme(&fno::theme::Theme::default_for(self.light));

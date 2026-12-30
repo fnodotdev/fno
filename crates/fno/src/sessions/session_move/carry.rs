@@ -35,6 +35,21 @@ pub fn transcript_cmds(plan: &MovePlan) -> Vec<Cmd> {
     cmds
 }
 
+/// The route settings the carried row names. The target keeps its own file
+/// when it has one.
+pub fn route_cmds(plan: &MovePlan) -> Vec<Cmd> {
+    plan.route_settings
+        .as_deref()
+        .map(|file| {
+            let path = file.display().to_string();
+            vec![
+                mkdir_parent(&plan.host, file),
+                rsync_cmd(&plan.host, &path, &path, &["--ignore-existing"]),
+            ]
+        })
+        .unwrap_or_default()
+}
+
 /// The lead canon doc, when the row carries a scope with one.
 pub fn canon_cmds(plan: &MovePlan) -> Vec<Cmd> {
     plan.canon_doc

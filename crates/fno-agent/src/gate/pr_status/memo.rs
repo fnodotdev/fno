@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 pub(crate) const PAYLOAD_CODE: &str = "payload-code";
 pub(crate) const RUN_ANNOTATIONS: &str = "run-annotations";
 pub(crate) const GREEN_VERDICT: &str = "green-verdict";
-pub(crate) const KINDS: [&str; 3] = [PAYLOAD_CODE, RUN_ANNOTATIONS, GREEN_VERDICT];
+/// Written by `scripts/ci/check-merge-result.sh`, one file per step and input.
+pub(crate) const MERGE_STEPS: &str = "merge-steps";
+pub(crate) const KINDS: [&str; 4] = [PAYLOAD_CODE, RUN_ANNOTATIONS, GREEN_VERDICT, MERGE_STEPS];
 
 /// Memo name prefix for one PR, the payload-code naming
 /// (reviews::payload_is_code): `@` cannot occur in a GitHub owner or repo

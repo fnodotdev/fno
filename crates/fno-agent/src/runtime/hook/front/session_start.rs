@@ -1,6 +1,7 @@
 //! The SessionStart legs: the using-fno preamble, the context producers'
-//! cached pass, the daemon liveness heal, the claude supervisor bootstrap
-//! check, and the unread auto-memory retire pass.
+//! cached pass and its uncached, per-session sibling, the daemon liveness
+//! heal, the claude supervisor bootstrap check, and the unread auto-memory
+//! retire pass.
 
 use super::{Leg, Payload};
 use crate::hook::emit_line;
@@ -20,6 +21,7 @@ pub(super) fn legs() -> Vec<Leg> {
             using_fno_leg,
         ),
         Leg::new("context-run", 50, context_run_leg),
+        Leg::new("context-run-live", 8, context_run_live_leg),
         Leg::new(
             "daemon-liveness-session-start",
             super::CLAUDE_DEFAULT_SECS,
@@ -116,6 +118,7 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     } else {
         check_due(&harness, &sid, transcript, compacted)
     };
+    let tracked_text = tracked_section(&root, &harness, &sid, transcript, &payload, compacted);
     if !due {
         // The detached context pass replays this leg and drops its answer, so
         // it must not spend the once-only line.
@@ -124,13 +127,25 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
         let shows = harness == "codex"
             || (harness == "claude" && env_nonempty("CLAUDE_CODE_SESSION_ID").is_some());
         let start = shows && !join && !compacted && event == "SessionStart";
-        if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
-            emit_line(&serde_json::json!({"systemMessage": install_line(&harness)}).to_string());
-            return 0;
+        // The install line only stands in for a stub that has nothing else
+        // to say: a real tracked-text delivery must never be clobbered by
+        // the one-time install line just because both became due on the
+        // same call.
+        if tracked_text.is_none() {
+            if start && env_nonempty("FNO_RUN_GROUP").is_none() && install_line_due() {
+                emit_line(
+                    &serde_json::json!({"systemMessage": install_line(&harness)}).to_string(),
+                );
+                return 0;
+            }
+            return noop();
         }
-        return noop();
     }
-    let text = preamble(&body);
+    let text = match (due, tracked_text.as_deref()) {
+        (true, extra) => preamble(&body, extra),
+        (false, Some(extra)) => tracked_wrap(extra),
+        (false, None) => return noop(),
+    };
     let answer = render(
         &harness,
         event,
@@ -275,12 +290,151 @@ fn check_due(harness: &str, sid: &str, transcript: Option<&str>, compacted: bool
 
 /// The skill body framed so it reads as load-bearing at the top of the
 /// conversation. The body is the stub; the framing names the full guide's
-/// door.
-fn preamble(body: &str) -> String {
+/// door. `tracked` is the tracked-work addition, appended inside the same
+/// block when this due check also owes it.
+fn preamble(body: &str, tracked: Option<&str>) -> String {
+    let mut text = body.trim_end_matches('\n').to_string();
+    if let Some(extra) = tracked {
+        text.push_str("\n\n");
+        text.push_str(extra.trim_end_matches('\n'));
+    }
+    format!("{PREAMBLE_HEAD}{text}\n</EXTREMELY_IMPORTANT>")
+}
+
+/// The tracked-work addition alone, framed the same way, for a due check
+/// that owes the tracked section but not the stub (the stub already landed
+/// this session; tracking was turned on, or the session just turned
+/// governed, since that due check).
+fn tracked_wrap(addition: &str) -> String {
     format!(
-        "{PREAMBLE_HEAD}{}\n</EXTREMELY_IMPORTANT>",
-        body.trim_end_matches('\n')
+        "<EXTREMELY_IMPORTANT>\n{}\n</EXTREMELY_IMPORTANT>",
+        addition.trim_end_matches('\n')
     )
+}
+
+/// Whether this due check owes the tracked-work section, and if so, what it
+/// says. Joined sessions only: an unjoined session gets no fno text at all
+/// (the stub's own rule), tracked work included. Reads `tracking::chosen`/
+/// `governed` only when the tracked-work lesson is itself due (its own
+/// stamp, independent of the stub's), so an ordinary prompt in an
+/// already-taught session pays no extra read. `compacted` forces due the
+/// way the stub's own `preamble_due_now` does: opencode, pi and agy
+/// transcripts carry no boundary shape the stamp could read otherwise.
+/// Stamps taught on anything but an undelivered Off: an Off that delivered
+/// nothing leaves the stamp alone, so a session that starts untracked and
+/// later turns governed still gets the section then, instead of finding the
+/// stamp already spent on nothing. Unreadable DOES stamp even though
+/// nothing settled, to bound the cost of a repeated read from this same
+/// leg on every UserPromptSubmit, not only SessionStart.
+fn tracked_section(
+    root: &Path,
+    harness: &str,
+    sid: &str,
+    transcript: Option<&str>,
+    payload: &Payload,
+    compacted: bool,
+) -> Option<String> {
+    let home = crate::paths::AgentsHome::from_env();
+    let joined = crate::join_marker::is_joined(home.root(), harness, sid)
+        || env_nonempty("FNO_AGENT_SELF").is_some();
+    if !joined {
+        return None;
+    }
+    let transcript = transcript.map(Path::new);
+    let due = compacted
+        || crate::mail_teach::lesson_due_at(
+            home.root(),
+            crate::mail_teach::Lesson::TrackedWork,
+            sid,
+            transcript,
+            None,
+            false,
+        );
+    if !due {
+        return None;
+    }
+    let cwd = payload
+        .cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(super::cwd);
+    let choice = crate::backlog::tracking::chosen(&cwd);
+    let governed = crate::backlog::tracking::governed(home.root(), harness, sid, &cwd);
+    let guide = std::fs::read_to_string(root.join(crate::whoami::GUIDE_REL)).unwrap_or_default();
+    let addition = tracked_addition(&choice, governed, &guide);
+    // Stamp on anything but an undelivered Off: On and Unreadable always
+    // stamp, Off only when governed delivered it. An undelivered Off must
+    // not stamp - a later governed escalation needs this read to run again
+    // (finding 1). Unreadable DOES stamp even though nothing settled: this
+    // leg is reachable from every UserPromptSubmit in a joined session, not
+    // only SessionStart, so leaving it due would re-run chosen()/governed()
+    // (a possible SQLite open) and re-inject the warning, or the whole
+    // section when governed, on every single prompt for the rest of the
+    // session. The cost of that outweighs catching a same-session fix of a
+    // broken config file; either way the next compaction re-arms it.
+    let settled_delivery = match choice {
+        crate::backlog::tracking::Choice::On => true,
+        crate::backlog::tracking::Choice::Off => governed,
+        crate::backlog::tracking::Choice::Unreadable(_) => true,
+    };
+    if settled_delivery {
+        crate::mail_teach::lesson_due_at(
+            home.root(),
+            crate::mail_teach::Lesson::TrackedWork,
+            sid,
+            transcript,
+            None,
+            true,
+        );
+    }
+    addition
+}
+
+/// The text itself: the guide's tracked-work topic plus the relay
+/// contract's own topic when tracking is chosen or the session is
+/// governed, one line naming an unreadable config, both when a governed
+/// session's config is also unreadable (governed always wins the section),
+/// or nothing when neither applies.
+fn tracked_addition(
+    choice: &crate::backlog::tracking::Choice,
+    governed: bool,
+    guide: &str,
+) -> Option<String> {
+    use crate::backlog::tracking::Choice;
+    let deliver = matches!(choice, Choice::On) || governed;
+    let section = if deliver {
+        guide_tracked_text(guide)
+    } else {
+        None
+    };
+    let warning = match choice {
+        Choice::Unreadable(path) => Some(format!(
+            "fno could not read {}, so it treats this project as not tracked. Tell the user.",
+            path.display()
+        )),
+        _ => None,
+    };
+    match (section, warning) {
+        (Some(s), Some(w)) => Some(format!("{s}\n\n{w}")),
+        (Some(s), None) => Some(s),
+        (None, Some(w)) => Some(w),
+        (None, None) => None,
+    }
+}
+
+/// The `## Tracked work` topic (filing rule, verified-facts rule) plus the
+/// relay contract's own `## Relay compression contract` topic, concatenated:
+/// one guide, two independently addressable sections (`skills/mail/SKILL.md`
+/// points at the latter alone), delivered together here.
+fn guide_tracked_text(guide: &str) -> Option<String> {
+    let parts: Vec<String> = [
+        crate::whoami::guide_section(guide, "tracked-work"),
+        crate::whoami::guide_section(guide, "relay-compression-contract"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// The answer shape each carrier reads: injectSteps (agy), `additional_context`
@@ -330,6 +484,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
     if codex_owned(root) && live && !codex_owned(have) {
         return;
     }
+    // The running build's own release tree also stays over a harness cache
+    // copy, which `claude plugin update` deletes under a pi session.
+    let claude_cache = crate::plugin_install::claude_config_dir().join("plugins/cache");
+    if live
+        && (codex_owned(root) || root.starts_with(claude_cache))
+        && have.starts_with(crate::plugin_tree::release_dir(home))
+        && crate::plugin_tree::matches_running_build(home)
+    {
+        return;
+    }
     if std::fs::create_dir_all(home.join("install")).is_err() {
         return;
     }
@@ -340,10 +504,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
 // ---------------------------------------------------------------------------
 // context-run: one runner for every fno context producer (the groups live in
 // hooks/context-hooks.json). Law D1839 pins the SessionStart budget near 2 s,
-// but a full pass measures tens of seconds on a loaded machine, so the leg is
-// stale-while-revalidate: it answers at once from the project's cached pass
-// and refreshes that cache in a detached pass for the next session (D1838:
-// background work never sits on the foreground path).
+// but a full pass measures tens of seconds on a loaded machine, so this leg
+// is stale-while-revalidate: it answers at once from the project's cached
+// pass and refreshes that cache in a detached pass for the next session
+// (D1838: background work never sits on the foreground path). That sharing
+// is only safe because the cached group (`claude-session-start`) carries no
+// producer whose answer is bound to one session's identity - those producers
+// (mail drain, whoami, model attestation, the lead/target reinject) live in
+// the sibling `*-session-start-live` group below, which never caches: a
+// cache hit here used to replay a DIFFERENT session's answer verbatim,
+// because the group mixed identity-bearing and shared content under one key.
 // ---------------------------------------------------------------------------
 
 /// The detached refresh. The values travel as environment, never
@@ -426,15 +596,96 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// `[group]`, default `claude-session-start-live`. Every producer of this
+/// group runs synchronously, every single invocation, never cached: each
+/// one answers only for the calling session (mail drain, whoami, model
+/// attestation, spawn-seed, outstanding, operator-capture-nudge, the
+/// lead/target post-compact reinject), so a cached answer would be a stale
+/// session's identity replayed as this one's.
+///
+/// A per-producer bound well under the group deadline, and a group
+/// deadline well under this leg's own timeout, matters beyond speed: on a
+/// straggler, `context-run`'s own aggregate wait would otherwise hold back
+/// every OTHER producer's already-finished answer too - including one with
+/// a real side effect already committed, like a mail drain that already
+/// advanced its own read cursor before this leg's timeout drops the whole
+/// answer. See `context_run.rs::run_core`'s `group_deadline`.
+const LIVE_PRODUCER_BOUND_SECS: &str = "2";
+const LIVE_GROUP_DEADLINE_SECS: &str = "3";
+
+fn context_run_live_leg(args: &[String]) -> i32 {
+    let group = args
+        .first()
+        .map_or("claude-session-start-live", String::as_str);
+    let raw = crate::hook::read_stdin();
+    let Some(bin) = super::fno_agent_bin() else {
+        return 0;
+    };
+    let root = super::plugin_root();
+    let codex_sid = codex_payload_session_id(group, &raw);
+    run_sync_bounded(
+        &bin,
+        group,
+        &root,
+        &raw,
+        codex_sid.as_deref(),
+        &[
+            "--producer-bound-secs",
+            LIVE_PRODUCER_BOUND_SECS,
+            "--group-deadline-secs",
+            LIVE_GROUP_DEADLINE_SECS,
+        ],
+    );
+    0
+}
+
+/// A codex hook's session id arrives only in the payload: codex 0.180.0 sets
+/// no CODEX_THREAD_ID and no CODEX_SESSION_ID on SessionStart or PostCompact,
+/// so every environment reader (drain-self, `fno whoami`,
+/// register-session-start.sh) answers nothing in a plain session - or a
+/// foreign id when a codex started inside another codex and inherited the
+/// parent's. The payload wins over the environment: it is the harness
+/// speaking about this very session. A blank or absent id keeps the
+/// environment as it is, and claude and pi groups are never touched.
+fn codex_payload_session_id(group: &str, raw: &str) -> Option<String> {
+    if !group.starts_with("codex-") {
+        return None;
+    }
+    let sid = Payload::parse(raw).session().trim().to_string();
+    (!sid.is_empty()).then_some(sid)
+}
+
 /// The no-cache pass: the runner's own answer, its producers kept out of
 /// the session's join.
 fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
+    run_sync_bounded(bin, group, root, raw, None, &[]);
+}
+
+/// `run_sync`, with extra CLI args appended (the live leg's tighter
+/// `--producer-bound-secs`/`--group-deadline-secs`; empty for every other
+/// caller, which keeps today's unbounded-wait, 45s-per-producer behavior).
+/// `codex_payload_sid` carries the payload's session id for codex groups: set
+/// as CODEX_THREAD_ID on the child, with CODEX_SESSION_ID removed, so the
+/// same-family resolvers see one codex id and it is this session's own.
+fn run_sync_bounded(
+    bin: &Path,
+    group: &str,
+    root: &Path,
+    raw: &str,
+    codex_payload_sid: Option<&str>,
+    extra_args: &[&str],
+) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
+        .args(extra_args)
         .env("FNO_HOOK_CONTEXT", "1")
         .env("FNO_RUN_GROUP", group);
+    if let Some(sid) = codex_payload_sid {
+        cmd.env("CODEX_THREAD_ID", sid);
+        cmd.env_remove("CODEX_SESSION_ID");
+    }
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };
@@ -483,7 +734,10 @@ fn context_cache_dir(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 }
 
 /// The per-project cache key: the first 16 hex of the sha256 of
-/// `pwd -P` and its newline, as the shell pass keyed it.
+/// `pwd -P` and its newline, as the shell pass keyed it. Safe to share
+/// across every session at this cwd only because the group it keys
+/// (`claude-session-start`) carries no identity-bearing producer - see
+/// `context_run_live_leg` for the ones that do.
 fn cwd_key(cwd: &Path) -> String {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut line = real.as_os_str().as_bytes().to_vec();
@@ -504,7 +758,7 @@ fn cwd_key(cwd: &Path) -> String {
 // re-measures the down state before any swap.
 // ---------------------------------------------------------------------------
 
-const DAEMON_HEALED: &str = "[fno] the fno-agent daemon is down: fired fno-agent restart --if-down in the background to start it; it serves within a few seconds. Run that command by hand if it stays down.";
+const DAEMON_HEALED: &str = "[fno] the fno daemon was down. A restart runs in the background and serves within a few seconds. Run `fno restart --if-down` by hand if it stays down.";
 
 fn daemon_liveness_leg(_args: &[String]) -> i32 {
     let Some(bin) = super::fno_agent_bin() else {
@@ -518,6 +772,7 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
     // Detached, never waited on: a slow boot finishes in the background.
     let mut cmd = Command::new(bin);
     cmd.args(["restart", "--if-down"]);
+    crate::old_spelling::hand_over(&mut cmd);
     super::detach(cmd);
     super::emit_context("SessionStart", DAEMON_HEALED);
     0
@@ -525,11 +780,13 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
 
 /// A missing socket reads down with no connect. A socket that refuses, or
 /// does not accept within 1 s, is one a dead daemon left behind. Anything
-/// that is not a socket says nothing.
+/// that is not a socket says nothing, and neither does one that a sandbox
+/// hides from this process.
 fn daemon_down(sock: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    let Ok(meta) = std::fs::metadata(sock) else {
-        return true;
+    let meta = match std::fs::metadata(sock) {
+        Ok(meta) => meta,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
     if !meta.file_type().is_socket() {
         return false;

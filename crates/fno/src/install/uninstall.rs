@@ -60,6 +60,11 @@ const CLAUDE_PLUGIN: &str = "fno";
 /// The pgrep pattern for the agents daemon: the nested lane the `fno`
 /// image runs since the one-binary fold.
 const DAEMON_PATTERN: &str = "(^|/)fno agent internal runtime daemon( |$)";
+/// How long `residue()` waits for a process it just signaled (or one caught
+/// mid-exit by an earlier check, such as `fno mux kill-server --all`) to
+/// actually leave the process table. Short, because every uninstall pays it.
+const RESIDUE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const RESIDUE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
 const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
@@ -88,6 +93,7 @@ enum Action {
     StripCodexToml(PathBuf),
     StripRc(PathBuf),
     StripCrontab,
+    StripAgyHooks(PathBuf),
     RemovePath(PathBuf),
     /// `claude plugin uninstall` leaves its copy of the plugin behind. `list`
     /// is claude's record of what is installed.
@@ -120,7 +126,10 @@ impl Item {
                     plist.display()
                 )
             }
-            Action::StripJson(p) | Action::StripCodexToml(p) | Action::StripRc(p) => {
+            Action::StripJson(p)
+            | Action::StripCodexToml(p)
+            | Action::StripRc(p)
+            | Action::StripAgyHooks(p) => {
                 format!("edit {}", p.display())
             }
             Action::StripCrontab => "edit crontab (drop the managed block)".into(),
@@ -368,7 +377,7 @@ pub(crate) fn launch_agent_label(file_name: &str, plist: &str) -> Option<String>
     ours.then(|| label.to_string())
 }
 
-fn launch_agents() -> Vec<(String, PathBuf)> {
+pub(crate) fn launch_agents() -> Vec<(String, PathBuf)> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }
@@ -910,6 +919,8 @@ fn discover() -> Vec<Item> {
         }
     }
 
+    plugin_tree_items(&home, &mut add);
+
     if on_path("uv").is_some() {
         // FORCE_COLOR in the user's env would wrap the path in ANSI escapes.
         let tools = run(&argv(&["uv", "--color", "never", "tool", "dir"])).unwrap_or_default();
@@ -985,6 +996,14 @@ fn discover() -> Vec<Item> {
                     Action::Run(argv(&["cargo", "uninstall", krate])),
                 );
             }
+        }
+        // A source build links `fno-agent` itself, so cargo does not know it.
+        let bin = env_dir("CARGO_HOME", ".cargo").join("bin");
+        if !crates.contains("\"fno-agent ") && crate::install::agent_link::is_link(&bin) {
+            add(
+                "fno-agent link".into(),
+                Action::RemovePath(bin.join(crate::install::agent_link::AGENT)),
+            );
         }
     }
     // After the daemon and the mux, which write to it.
@@ -1086,6 +1105,32 @@ fn stop_daemon(pids: &[u32]) -> Result<String, String> {
     Err(format!("still running after SIGTERM and 5s: pid {pids:?}"))
 }
 
+/// The release's plugin files, the pointer that names them, and the agy
+/// hooks that run out of them. `--purge` is not needed: this is code fno
+/// downloaded, not the user's data.
+fn plugin_tree_items(home: &Path, add: &mut impl FnMut(String, Action)) {
+    let root = state_root();
+    let release = fno_agent::plugin_tree::release_dir(&root);
+    if !release.is_dir() {
+        return;
+    }
+    let hooks = home.join(".gemini/config/hooks.json");
+    if read(&hooks).contains(&release.display().to_string()) {
+        add(
+            format!("Antigravity CLI hooks ({})", hooks.display()),
+            Action::StripAgyHooks(hooks),
+        );
+    }
+    let pointer = root.join("install/plugin-root");
+    if Path::new(read(&pointer).trim()).starts_with(&release) {
+        add("plugin root pointer".into(), Action::RemovePath(pointer));
+    }
+    add(
+        "downloaded plugin files".into(),
+        Action::RemovePath(release),
+    );
+}
+
 fn execute(action: &Action) -> Result<String, String> {
     match action {
         Action::Run(words) => run(words).map(|_| "removed".into()),
@@ -1154,6 +1199,12 @@ fn execute(action: &Action) -> Result<String, String> {
             }
             Ok("removed".into())
         }
+        Action::StripAgyHooks(path) => {
+            backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            fno_agent::agy_hooks::uninstall(path)
+                .map(|dropped| if dropped { "removed" } else { "already clean" }.into())
+                .map_err(|e| format!("{}: {e}", path.display()))
+        }
         Action::RemovePath(path) => {
             let gone = if path.is_dir() {
                 std::fs::remove_dir_all(path)
@@ -1181,6 +1232,24 @@ fn execute(action: &Action) -> Result<String, String> {
                 code => Err(format!("fno mux kill-server --all exited {code}")),
             }
         }
+    }
+}
+
+/// Poll `check` until it returns empty or `deadline` elapses since the first
+/// call, sleeping `interval` between tries. Returns the last result, so a
+/// process that never leaves within the bound is still reported.
+fn wait_for_empty<T>(
+    mut check: impl FnMut() -> Vec<T>,
+    deadline: std::time::Duration,
+    interval: std::time::Duration,
+) -> Vec<T> {
+    let start = std::time::Instant::now();
+    loop {
+        let found = check();
+        if found.is_empty() || start.elapsed() >= deadline {
+            return found;
+        }
+        std::thread::sleep(interval);
     }
 }
 
@@ -1220,10 +1289,17 @@ fn residue() -> Vec<String> {
         })
         .map(|(p, _)| p)
         .collect();
-    for (pid, name) in processes("(^|/)fno[^/ ]*( |$)") {
-        if foreign.contains(&pid) {
-            continue;
-        }
+    let still_running = wait_for_empty(
+        || {
+            processes("(^|/)fno[^/ ]*( |$)")
+                .into_iter()
+                .filter(|(pid, _)| !foreign.contains(pid))
+                .collect()
+        },
+        RESIDUE_WAIT,
+        RESIDUE_POLL,
+    );
+    for (pid, name) in still_running {
         left.push(format!("running: {name} (pid {pid})"));
     }
     let codex_config = env_dir("CODEX_HOME", ".codex").join("config.toml");
@@ -1678,6 +1754,35 @@ mod tests {
         );
         assert!(!serves_root("/Users/me/.fno-x/agents", root, None));
         assert!(serves_root("/Users/me/.fno", root, None));
+    }
+
+    #[test]
+    fn wait_for_empty_retries_until_a_closing_process_clears() {
+        let calls = std::cell::Cell::new(0);
+        let got = wait_for_empty(
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() < 3 {
+                    vec![1]
+                } else {
+                    vec![]
+                }
+            },
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(5),
+        );
+        assert!(got.is_empty());
+        assert!(calls.get() >= 3);
+    }
+
+    #[test]
+    fn wait_for_empty_still_reports_a_process_that_stays() {
+        let got = wait_for_empty(
+            || vec![42],
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(5),
+        );
+        assert_eq!(got, vec![42]);
     }
 
     #[test]

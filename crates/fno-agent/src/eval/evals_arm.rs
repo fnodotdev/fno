@@ -499,9 +499,9 @@ fn parse_summary(raw: Option<&str>) -> Summary {
 type Spawner<'a> = &'a dyn Fn(&[String]) -> Result<u32, String>;
 
 pub(crate) fn self_exe() -> String {
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "fno-agent".into())
+    crate::agent_binary::resolve()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// kill(pid, 0): existence probe, no signal delivered. rc==0 reads as alive;

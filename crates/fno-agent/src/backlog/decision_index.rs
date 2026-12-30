@@ -156,6 +156,47 @@ pub fn apply_scope_amendments(rows: &mut Vec<Value>) {
         row.get(de::EVENT_TYPE).and_then(Value::as_str)
             != Some(crate::backlog::decisions::SCOPE_AMEND_EVENT)
     });
+    inherit_superseded_reach(rows);
+}
+
+/// Released `renew` and `restore` wrote no reach on their copy, so it read as
+/// the unstamped fallback. A law with no stamp takes the reach of the nearest
+/// stamped row it supersedes. A signed row keeps its bytes, or its signature
+/// no longer verifies.
+fn inherit_superseded_reach(rows: &mut [Value]) {
+    let id_at = |row: &Value, key: &str| {
+        let id = row.get(key).and_then(Value::as_str).unwrap_or("");
+        id.to_lowercase()
+    };
+    let links: BTreeMap<String, (Option<String>, String)> = rows
+        .iter()
+        .map(|row| {
+            let stamp = reach_stamp(row).map(str::to_string);
+            (
+                id_at(row, de::DECISION_ID),
+                (stamp, id_at(row, de::SUPERSEDES)),
+            )
+        })
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+    for row in rows.iter_mut() {
+        let signed = row.pointer("/user_sig").is_some();
+        if signed || !is_law(row) || reach_stamp(row).is_some() {
+            continue;
+        }
+        let mut next = id_at(row, de::SUPERSEDES);
+        // Bounded by the row count, so a cycle ends.
+        for _ in 0..links.len() {
+            let Some((stamp, parent)) = links.get(&next) else {
+                break;
+            };
+            if let (Some(reach), Some(obj)) = (stamp, row.as_object_mut()) {
+                obj.insert("reach".to_string(), json!(reach));
+                break;
+            }
+            next = parent.clone();
+        }
+    }
 }
 
 /// The envelope flatten: JSONL text into flattened rows plus the damaged
@@ -864,6 +905,14 @@ pub fn is_pr_door_subject(subject: &str) -> bool {
     PR_DOOR_PREFIXES.iter().any(|p| s.starts_with(p))
 }
 
+/// Whether the subject names a role grant (`role-grant:<scope>`). Like a PR
+/// door subject, this is a machine contract naming who currently holds a
+/// scope, never a policy law, so the record door's no-conflict gate exempts
+/// it too: the first grant over a free scope has nothing to conflict with.
+pub fn is_role_grant_subject(subject: &str) -> bool {
+    subject.trim().starts_with("role-grant:")
+}
+
 /// The repository-scoped PR a subject names, door prefix and head pin cut
 /// first. A bare PR number never proves closure.
 pub fn pr_expiry_ref(subject: Option<&str>) -> Option<Value> {
@@ -1457,14 +1506,35 @@ mod tests {
                 ),
                 amend("d-cccc0003", "d-pseudo1", "project:new", "2026-11-24T00:00:00Z"),
                 amend("d-dddd0004", "d-aaaa0001", "global", "2026-11-25T00:00:00Z"),
+                // Two released copies in a row, neither with a reach.
+                envelope(
+                    "d-copy0001",
+                    "2026-11-27T00:00:00Z",
+                    "operator",
+                    "topic-a",
+                    ",\"supersedes\":\"d-aaaa0001\"",
+                ),
+                envelope(
+                    "d-copy0002",
+                    "2026-11-28T00:00:00Z",
+                    "operator",
+                    "topic-a",
+                    ",\"supersedes\":\"d-copy0001\"",
+                ),
                 "{\"type\":\"decision_scope_amended\",\"ts\":\"2026-11-26T00:00:00Z\",\"data\":{\"amendment_id\":\"d-eeee0005\",\"reach\":\"global\"}}".to_string(),
             ],
         );
         let (mut rows, damaged) = flatten_envelopes(&fs::read_to_string(&path).expect("reads"));
         assert_eq!(damaged, 1, "an amend with no target is the damaged shape");
         apply_scope_amendments(&mut rows);
-        assert_eq!(rows.len(), 1, "amendment rows never render");
-        let row = rows.first().expect("the one row stays");
+        assert_eq!(rows.len(), 3, "amendment rows never render");
+        let copies: Vec<&str> = rows.iter().skip(1).map(row_scope).collect();
+        assert_eq!(
+            copies,
+            ["global", "global"],
+            "a copy takes its source's reach"
+        );
+        let row = rows.first().expect("the source row stays");
         assert_eq!(
             row.get(de::DECISION_ID).and_then(Value::as_str),
             Some("d-aaaa0001")

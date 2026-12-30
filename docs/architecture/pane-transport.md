@@ -164,6 +164,12 @@ The column now carries three states. `fno_id=<uuid>` is a resolved session id. `
 
 What the column still does not answer is whether a pane is idle or safe to reuse. That is `fno mux pane wait --quiet-ms <n>` (quiet means no new output) or the `pristine_idle_shell` field in `--json`, which is positive shell-integrated evidence. Reading the identity column as a reuse decision is the exact mistake this node's operator report describes.
 
+## An exit is not a finished task
+
+`fno mux pane wait`'s `exited` outcome used to say only that. A worker that failed and one that succeeded both read as `exited` with exit code 12. So did an operator's `pane kill` of a still-running child, and so did a keeper whose socket just died. The outcome now carries `exit_status`: `success`, `failure` (with the real `exit_code`), or `unknown`. `unknown` covers a closed pane, a lost keeper, and a server that went away mid-wait. It is never reported as `success`. The process exit code is unchanged: still 12 for every `PaneExited` case. No script that reads it breaks. The detail rides beside it in `--json` and the plain line.
+
+A thread worker's pane answers none of this either way. Its child is the harness loop itself. The loop usually keeps running, idling for the next turn, long after the worker's own task is done. `pane wait` only ever sees that child's process exit, never the task inside it. What proves a thread worker's task is done is never a pane exiting. The real signal is `fno agent fleet feed` or the node's own graph state: a PR, a promise, or its own completion read.
+
 ## Out of scope
 
 **Making `live-miss` say busy versus absent.** Measured: two sends to one codex worker both returned `live-miss`. `fno mux pane read` showed that same worker `Working`. The receipt conflates a busy peer with an unreachable one, and those demand opposite responses. It changes what the liveness PROBE MEASURES, upstream of every transport, so it belongs in its own node. What lands here against that finding is `--force`. A reader who misreads `live-miss` as dead now reaches for a command that keeps the envelope, the id, the reply handle, and the outbox row.

@@ -1,23 +1,20 @@
 //! `fno inbox decisions renew <subject-or-id> --until <date>`: move a live law's
 //! end date by re-recording it under a fresh id that supersedes it. Like
 //! restore, the copy passed the validator and evidence gate once and runs
-//! neither.
+//! neither. It copies, gates and signs through restore's own functions.
 
 use serde_json::{json, Value};
 
 use crate::decision_index;
 use crate::law_match::{
     all_decision_rows, append_decision, autonomy_ask_gate, chat_may_retire, door_refuse,
-    is_decision_id, is_retraction_row, now_iso, project_events_journal, queue_ruling,
-    resolve_caller, row_id, row_subject, scope_filtered_rows, Caller,
+    is_decision_id, is_retraction_row, project_events_journal, queue_ruling, resolve_caller,
+    row_id, row_subject, scope_filtered_rows, Caller,
 };
+use crate::law_restore::{copy_envelope, copy_law, copy_refusal};
 
 const RENEW_USAGE: &str =
     "usage: fno inbox decisions renew <subject-or-id> --until YYYY-MM-DD [--quote <the user's words>]";
-
-/// The fields a renewal copies from the live row, verbatim.
-const COPIED: &str = "decision subject scope paths strength when graduation graduation_ref \
-                      rationale reads options";
 
 /// `--until YYYY-MM-DD`: the last day the law binds.
 pub fn parse_until(spec: &str) -> Result<String, String> {
@@ -90,22 +87,21 @@ pub fn run_renew(argv: &[String]) -> i32 {
         }
     };
     let rows = scope_filtered_rows(rows);
-    let mut data = match renewed_data(&token, &until, &rows, &caller) {
+    let data = match renewed_data(&token, &until, &rows, &caller) {
         Ok(d) => d,
         Err(message) => return door_refuse(&message),
     };
+    if let Some(refusal) = copy_refusal(&data) {
+        return door_refuse(&refusal);
+    }
     let minted = match crate::numbers::mint::mint_key() {
         Ok(key) => key,
         Err(error) => return door_refuse(&error.to_string()),
     };
-    if let (Some(map), Some(id)) = (data.as_object_mut(), &minted) {
-        map.insert("decision_id".into(), json!(id));
-    }
-    let envelope =
-        json!({"ts": now_iso(), "type": "operator_decision", "source": "target", "data": data});
+    let envelope = copy_envelope(data, minted.as_deref());
     let Some(new_id) = minted else {
         let after = crate::numbers::mint::After::Nothing;
-        return queue_ruling(envelope, project_events_journal(), false, after);
+        return queue_ruling(envelope, project_events_journal(), true, after);
     };
     if let Err(code) = append_decision(&envelope, &new_id) {
         return code;
@@ -116,7 +112,7 @@ pub fn run_renew(argv: &[String]) -> i32 {
 }
 
 /// The new row's data, pure over the rows so every refusal is testable.
-fn renewed_data(
+pub(crate) fn renewed_data(
     token: &str,
     until: &str,
     rows: &[Value],
@@ -173,12 +169,17 @@ fn renewed_data(
         "authority_source": caller.authority,
         "decided_by": caller.decided_by,
         "supersedes": row_id(old),
-        "until": until,
     });
-    for key in COPIED.split_whitespace() {
-        if let Some(value) = old.get(key).filter(|v| !v.is_null()) {
-            data[key] = value.clone();
+    copy_law(old, &mut data);
+    if let Some(map) = data.as_object_mut() {
+        // `--until` replaces a date end; the other end conditions stay.
+        for key in ["guard", "expiry_ref"] {
+            let kind = map.get(key).and_then(|v| v.pointer("/kind"));
+            if kind.and_then(Value::as_str) == Some("date") {
+                map.remove(key);
+            }
         }
+        map.insert("until".into(), json!(until));
     }
     if let Some(a) = &caller.attested_by {
         data["attested_by"] = json!(a);

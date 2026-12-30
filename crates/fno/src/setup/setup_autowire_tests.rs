@@ -14,6 +14,22 @@ fn os(args: &[&str]) -> Vec<OsString> {
 
 #[test]
 fn auto_wire_pure_contracts_hold() {
+    // agy gets the staged entries, never the release tree itself.
+    let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    let record = |argv: &[&str]| {
+        calls
+            .borrow_mut()
+            .push(argv.iter().map(|a| a.to_string()).collect());
+        Ok(String::new())
+    };
+    let tree = std::path::Path::new("/no/such/release");
+    agy_import(Some(tree), "Stop hook installed".into(), &record);
+    let seen = calls.borrow();
+    assert!(seen
+        .first()
+        .is_some_and(|c| c.contains(&"/no/such/release/skills".to_string())));
+    let import = seen.get(1).map(|c| c.join(" ")).unwrap_or_default();
+    assert!(import.starts_with("agy plugin install ") && import.ends_with("footnote"));
     // classify claims exactly one argv and forwards its neighbors.
     assert_eq!(classify(&os(&["config", "setup", "auto-wire"])), Some(()));
     assert_eq!(classify(&os(&["config", "setup"])), None);
@@ -106,6 +122,45 @@ fn auto_wire_pure_contracts_hold() {
         claude_wire(&home, "0.0.19", &run),
         Outcome::Installed("skills-dir; no `claude plugin update`".into())
     );
+    // A transient marketplace-add failure recovers on its one retry: the
+    // preferred path still installs clean, with no failure to report.
+    let retries = std::cell::RefCell::new(0usize);
+    let recovers = |argv: &[&str]| {
+        if argv.contains(&"marketplace") {
+            *retries.borrow_mut() += 1;
+            if *retries.borrow() == 1 {
+                Err("marketplace: boom".into())
+            } else {
+                Ok(String::new())
+            }
+        } else {
+            Ok(String::new())
+        }
+    };
+    assert_eq!(
+        claude_wire(&home, "0.0.19", &recovers),
+        Outcome::Installed(String::new())
+    );
+    assert_eq!(*retries.borrow(), 2);
+    // A step that still fails after its retry falls back to skills-dir, and
+    // the note names the failed step, its error, and the finishing command -
+    // never a silent "Installed" that hides the degraded path.
+    let stuck_install = |argv: &[&str]| {
+        if argv.contains(&"clone") {
+            Ok(String::new())
+        } else if argv.contains(&"install") {
+            Err("`claude plugin install fno@fno` exited 1: network unreachable".into())
+        } else {
+            Ok(String::new())
+        }
+    };
+    assert!(matches!(
+        claude_wire(&home, "0.0.19", &stuck_install),
+        Outcome::Installed(note)
+            if note.contains("network unreachable")
+                && note.contains("finish it yourself")
+                && note.contains("claude plugin install fno@fno")
+    ));
     // A listed fno@fno at another version is stale: the leg refreshes the
     // catalog, updates, and re-reads. A matching version changes nothing,
     // and an update that leaves the old version fails naming the fix.
@@ -246,6 +301,13 @@ fn auto_wire_pure_contracts_hold() {
         parse_codex_receipt("not json"),
         Outcome::Failed("unreadable receipt from the codex arm".into())
     );
+    // Setup names the hooks it approved, and claims nothing it did not do.
+    let line = codex_hooks_line(&Outcome::Installed("fno@fno 0.4.0".into())).unwrap();
+    assert!(line.contains("approved its own hooks in Codex"), "{line}");
+    assert!(line.contains("`trusted_hash` lines"), "{line}");
+    let refused = "codex hook trust FAILED: Codex refuses 2 of 42 fno hooks";
+    assert_eq!(codex_hooks_line(&Outcome::Already(refused.into())), None);
+    assert_eq!(codex_hooks_line(&Outcome::Failed("no codex".into())), None);
 
     // The opencode receipt decides by status, note rendered either way.
     assert_eq!(

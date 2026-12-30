@@ -98,10 +98,8 @@ pub(crate) fn plugin_root() -> PathBuf {
 
 /// `git rev-parse --show-toplevel` of `dir`, or `dir` itself.
 pub(crate) fn repo_root(dir: &Path) -> PathBuf {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--show-toplevel"]);
+    let mut cmd = fno_proto::git::git_at(dir);
+    cmd.args(["rev-parse", "--show-toplevel"]);
     crate::bounded_cmd::output_with_timeout(cmd, 3)
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -205,12 +203,12 @@ pub(crate) fn fno_bin() -> Option<PathBuf> {
 
 /// The fno-agent a leg starts for a read with no library core:
 /// `FNO_AGENT_BIN` first, the binary hook-front.sh also tries first, then
-/// this binary.
+/// the one [`crate::agent_binary::resolve`] names.
 pub(crate) fn fno_agent_bin() -> Option<PathBuf> {
     std::env::var_os("FNO_AGENT_BIN")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| Some(crate::agent_binary::resolve()))
 }
 
 pub(crate) fn is_executable(path: &Path) -> bool {

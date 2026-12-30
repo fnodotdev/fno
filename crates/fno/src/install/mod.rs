@@ -1,5 +1,7 @@
 //! Update, uninstall and the signed binaries an install places.
 
+#[cfg(feature = "app")]
+pub mod agent_link;
 #[cfg(all(feature = "app", unix))]
 pub(crate) mod bounded_install;
 #[cfg(all(test, feature = "app", unix))]

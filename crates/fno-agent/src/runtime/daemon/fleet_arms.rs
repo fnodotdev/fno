@@ -91,6 +91,7 @@ pub(super) struct FleetArms {
     lease_heartbeat: crate::lease_heartbeat::Arm,
     backlog_share: crate::backlog_share::Arm,
     mail: crate::mail_arm::Arm,
+    mail_handover: crate::mail_cli::send::handover::Arm,
     numbers: crate::numbers::Arm,
     // The daemon's own memory, read every tick; a step row names the arm
     // that first fired in the tick before it.
@@ -107,6 +108,12 @@ pub(super) struct FleetArms {
     // verdict pattern), so the tick reads a mutex instead of config files.
     last_gc_sweep: Instant,
     retire_interval_next: Arc<crate::gc::RetireIntervalCell>,
+    // The roster-clear stage's own cadence: decoupled from
+    // `last_gc_sweep`'s gc-dominated self-throttle, so a finished session
+    // leaves the claude agent list within minutes instead of waiting out
+    // whatever interval the costly gc stage's own cost has driven it to.
+    last_roster_sweep: Instant,
+    roster_sweep_in_flight: Arc<std::sync::atomic::AtomicBool>,
     // The state-file sweep: its own hourly stamp and one-in-flight gate.
     last_state_sweep: Instant,
     state_sweep_in_flight: Arc<std::sync::atomic::AtomicBool>,
@@ -244,10 +251,17 @@ impl FleetArms {
             lease_heartbeat: crate::lease_heartbeat::Arm::default(),
             backlog_share: crate::backlog_share::Arm::default(),
             mail: crate::mail_arm::Arm::default(),
+            mail_handover: crate::mail_cli::send::handover::Arm::default(),
             numbers: crate::numbers::Arm::default(),
             board_render: crate::board_render_arm::Arm::default(),
             last_gc_sweep: Instant::now(),
             retire_interval_next: crate::gc::seed_retire_interval_cell(&opts.agents_config_cwd),
+            // Due on the first tick, so a finished session never waits out a
+            // full interval after a daemon restart.
+            last_roster_sweep: now
+                .checked_sub(crate::gc::ROSTER_SWEEP_INTERVAL)
+                .unwrap_or(now),
+            roster_sweep_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             // Due on the first tick, so a daemon that restarts often still sweeps.
             last_state_sweep: now
                 .checked_sub(crate::gc::STATE_SWEEP_INTERVAL)
@@ -328,8 +342,26 @@ impl FleetArms {
                         crate::gc::mux_tab_sweep(None, &prune_cwd, false, false)
                     }
                 },
-                crate::gc::production_roster_sweep,
                 crate::gc::production_team_sweep,
+            );
+        }
+        // Roster-clear stage: its own short cadence, decoupled
+        // from `retirement_sweep`'s gc-dominated self-throttle so a finished
+        // session leaves the claude agent list within minutes even while
+        // the gc stage's own interval is slowed toward its ceiling.
+        // roster_reap already defers to whatever the fno registry currently
+        // says, so it tolerates running out of step with the gc stage above.
+        if warm.admit("roster_sweep")
+            && crate::runtime::arm_pass::admit_on("roster_sweep", &ctx.home)
+        {
+            crate::gc::maybe_roster_sweep(
+                &mut self.last_roster_sweep,
+                &self.roster_sweep_in_flight,
+                ctx.home.clone(),
+                ctx.opts.agents_config_cwd.clone(),
+                ctx.home.events_jsonl(),
+                crate::boot_revival::hold_reason,
+                crate::gc::production_roster_sweep,
             );
         }
         if warm.admit("state_sweep") && crate::runtime::arm_pass::admit_on("state_sweep", &ctx.home)
@@ -514,16 +546,25 @@ impl FleetArms {
         {
             crate::symptom_recheck::maybe_tick(&self.symptom_recheck, ctx.home.clone());
         }
+        // The arms that learn from a person's conversations. None of them
+        // opens a file while `user.learn_from_conversations` is off.
+        let learn = crate::own_conversations::allowed();
         // Corrections become events: off-loop, byte-budgeted, one in flight.
-        if warm.admit("correction_fold")
-            && crate::runtime::arm_pass::admit_on("correction_fold", &ctx.home)
-        {
-            crate::correction_fold::maybe_tick(&self.correction_fold, ctx.home.clone());
+        if warm.admit("correction_fold") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("correction_fold", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::correction_fold::maybe_tick(&self.correction_fold, home, allowed);
+                }
+            }
         }
-        if warm.admit("evals_drafts")
-            && crate::runtime::arm_pass::admit_on("evals_drafts", &ctx.home)
-        {
-            crate::evals_drafts::maybe_tick(&self.golden_drafts, ctx.home.clone());
+        if warm.admit("evals_drafts") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("evals_drafts", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::evals_drafts::maybe_tick(&self.golden_drafts, home, allowed);
+                }
+            }
         }
         // Refusal pairs become filed nodes: daily, one in flight, off the
         // core loop, the evals arms' own cadence.
@@ -532,15 +573,21 @@ impl FleetArms {
         {
             crate::refusal_fold::maybe_tick(&self.refusal_fold, ctx.home.clone());
         }
-        if warm.admit("evals_traces")
-            && crate::runtime::arm_pass::admit_on("evals_traces", &ctx.home)
-        {
-            crate::evals_traces::maybe_tick(&self.eval_traces, ctx.home.clone());
+        if warm.admit("evals_traces") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("evals_traces", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::evals_traces::maybe_tick(&self.eval_traces, home, allowed);
+                }
+            }
         }
-        if warm.admit("evals_labels")
-            && crate::runtime::arm_pass::admit_on("evals_labels", &ctx.home)
-        {
-            crate::evals_labels::maybe_tick(&self.eval_labels, ctx.home.clone());
+        if warm.admit("evals_labels") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("evals_labels", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::evals_labels::maybe_tick(&self.eval_labels, home, allowed);
+                }
+            }
         }
         // The board render: graph.md plus every configured board target,
         // once per moved version, off every caller's write path.
@@ -745,6 +792,8 @@ impl FleetArms {
         // With a shared primary set, pull cross-host mail rows, drain the
         // send-side outbox, and expire rows past their TTL.
         crate::mail_arm::maybe_tick(&self.mail);
+        // Wake the starter of a worker whose mail only the daemon can land.
+        crate::mail_cli::send::handover::maybe_tick(&self.mail_handover);
         // Mint and cache the short numbers for decisions and questions.
         if warm.admit("numbers") && crate::runtime::arm_pass::admit_on("numbers", &ctx.home) {
             crate::numbers::maybe_tick(&self.numbers, &ctx.opts.agents_config_cwd);

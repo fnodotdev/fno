@@ -100,16 +100,24 @@ fn help_text() -> String {
             "  {:<8} {:<32} {}\n",
             g.name,
             g.purpose,
-            g.actions
-                .iter()
-                .map(|(_, command)| *command)
-                // `fno inbox` owns these two.
-                .filter(|command| !matches!(*command, "decide" | "decisions"))
-                .collect::<Vec<_>>()
-                .join("|")
+            listed(g).join("|")
         ));
     }
+    out.push_str(
+        "\nA row starts with its topic. Type a command by its own word: fno backlog done <id>.\n",
+    );
     out
+}
+
+/// The one-word commands a group's menu shows. `fno inbox` owns the two
+/// decision commands.
+fn listed(group: &commands::Group) -> Vec<&'static str> {
+    group
+        .actions
+        .iter()
+        .map(|(_, command)| *command)
+        .filter(|command| !matches!(*command, "decide" | "decisions"))
+        .collect()
 }
 
 /// Whether any engine marker appears in `tail`.
@@ -159,11 +167,11 @@ pub fn run(args: &[String]) -> i32 {
                 group.name == name.as_str() && commands::from_legacy(group.name).is_none()
             }) {
                 println!(
-                    "Usage: fno backlog {} <command> [args]\n\n{}\n\nCommands:",
-                    group.name, group.purpose
+                    "Usage: fno backlog <command> [args]\n\n{}\n\nCommands:",
+                    group.purpose
                 );
-                for (action, _) in group.actions {
-                    println!("  {action}  fno backlog {} {action}", group.name);
+                for command in listed(group) {
+                    println!("  {command}  fno backlog {command}");
                 }
                 return 0;
             }

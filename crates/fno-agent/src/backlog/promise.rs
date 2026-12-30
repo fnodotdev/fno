@@ -252,20 +252,57 @@ where
             plan_file = Path::new(cwd).join(plan_file);
         }
     }
-    let text = match std::fs::read_to_string(&plan_file) {
-        Ok(t) => t,
-        // Fail closed: an unreadable plan cannot prove its promises, and the
-        // old skip read as a clean pass on the daemon close path.
-        Err(e) => {
-            return PromiseVerdict {
-                outcome: PromiseOutcome::Unmet,
-                reason: Some(format!(
-                    "{node_id}: promise gate cannot read plan {plan_clean} ({e}); \
-                     the plan's promises are unverified. Restore the plan or close \
-                     with --force --reason."
-                )),
-                warning: None,
-            };
+    // The literal path first (through a plan directory's `00-INDEX.md`
+    // entry point too), else the same name in this machine's own plans
+    // folder - the one lookup `merge_architect`'s architect gate shares
+    // (a node bound on another machine names a path only that machine
+    // has, but every plan lands under one `plans/` folder). `resolved`
+    // is the file actually read, for Condition B's probe runner below -
+    // never the literal `plan_clean`, which a fallback match proves
+    // unreadable right here.
+    let (text, resolved) = match crate::plans_path::read_plan_entry(&plan_file) {
+        Some((t, used)) => (t, used),
+        None => {
+            // `cwd` is the node's RECORDED cwd, the writing machine's own
+            // path on a node bound elsewhere - exactly the string this
+            // fallback exists to work around, so anchoring the plans-folder
+            // lookup at it directly would ask a foreign path for a local
+            // answer. `gate_cwd_for` maps that recorded cwd (plus the
+            // node's `project`) to a directory that actually exists here.
+            let anchor = gate_cwd_for(node)
+                .map(PathBuf::from)
+                .or_else(|| cwd.map(PathBuf::from).filter(|p| p.is_dir()))
+                .unwrap_or_else(|| PathBuf::from("."));
+            match crate::plans_path::resolve_plan_fallback(plan_path, &plan_file, &anchor) {
+                Some((t, used)) => {
+                    eprintln!(
+                        "fno backlog done: {node_id}'s bound plan unreadable at {}; using \
+                         {} found by name in the project's plans folder",
+                        plan_file.display(),
+                        used.display()
+                    );
+                    (t, used)
+                }
+                // Fail closed: an unreadable plan cannot prove its promises,
+                // and the old skip read as a clean pass on the daemon close
+                // path.
+                None => {
+                    return PromiseVerdict {
+                        outcome: PromiseOutcome::Unmet,
+                        reason: Some(format!(
+                            "{node_id}: promise gate cannot read plan {plan_clean}, and \
+                             the project's plans folder has no {} by that name; the \
+                             plan's promises are unverified. Restore the plan or close \
+                             with --force --reason.",
+                            Path::new(plan_clean)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        )),
+                        warning: None,
+                    };
+                }
+            }
         }
     };
 
@@ -348,7 +385,7 @@ where
     if close_probes {
         let mut args: Vec<String> = vec![
             "--plan".into(),
-            plan_clean.to_string(),
+            resolved.to_string_lossy().into_owned(),
             "--key".into(),
             "close_probes".into(),
         ];
@@ -786,11 +823,20 @@ pub(crate) fn merged_delivery_settled(
     let Some(plan_path) = plan_path.filter(|p| !p.is_empty()) else {
         return true;
     };
-    let Some(path) = resolve_plan_path(plan_path, cwd) else {
+    let Some(literal) = resolve_plan_path(plan_path, cwd) else {
         return false;
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return false;
+    // The same shared lookup the close gate and the architect gate use: a
+    // node merged on another machine still names that machine's path here.
+    let text = match crate::plans_path::read_plan_entry(&literal) {
+        Some((t, _)) => t,
+        None => {
+            let anchor = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
+            match crate::plans_path::resolve_plan_fallback(plan_path, &literal, anchor) {
+                Some((t, _)) => t,
+                None => return false,
+            }
+        }
     };
     let Ok(frontmatter) = crate::plan_doc::codec::parse_frontmatter(&text) else {
         return false;

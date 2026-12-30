@@ -80,20 +80,15 @@ pub(crate) fn self_exe() -> PathBuf {
 /// value back on stdout. `None` names a door that failed or answered
 /// non-JSON - the caller fails closed on it.
 fn door_json(op: &str, args: &[&str], payload: &serde_json::Value) -> Option<serde_json::Value> {
-    use std::io::Write;
-    let mut child = Command::new(self_exe())
-        .arg(op)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    {
-        let stdin = child.stdin.as_mut()?;
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let out = child.wait_with_output().ok()?;
+    // Some doors read GitHub, so the door gets the network budget.
+    let mut cmd = Command::new(self_exe());
+    cmd.arg(op).args(args);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(
+        cmd,
+        crate::bounded_cmd::NET_SECS,
+        &payload.to_string(),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -113,8 +108,17 @@ fn door_json(op: &str, args: &[&str], payload: &serde_json::Value) -> Option<ser
 /// fail-open the Python command kept.
 fn load_review_config() -> toml::Value {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let review = crate::agents_config::config_value_deep(&cwd, &["review"])
-        .unwrap_or(toml::Value::Table(Default::default()));
+    let mut review = match crate::agents_config::config_value_deep(&cwd, &["review"]) {
+        Some(toml::Value::Table(table)) => table,
+        _ => toml::Table::new(),
+    };
+    // The peer identity comes from the machine config alone.
+    review.remove("peer_identity");
+    let key = crate::trusted_config::TrustedKey::ReviewPeerIdentity;
+    if let Some(identity) = crate::agents_config::authority(&cwd, key, None) {
+        review.insert("peer_identity".to_string(), identity);
+    }
+    let review = toml::Value::Table(review);
     let mut root = toml::map::Map::new();
     root.insert("review".to_string(), review);
     toml::Value::Table(root)
@@ -1013,9 +1017,8 @@ fn bytes_hex(bytes: &[u8]) -> String {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

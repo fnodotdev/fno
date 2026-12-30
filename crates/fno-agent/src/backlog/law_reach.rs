@@ -117,41 +117,69 @@ fn same_subject<'a>(near: Vec<&'a Value>, subject: &str) -> Vec<&'a Value> {
         .collect()
 }
 
-/// A user's own board answer is the ruling, so it never refuses. Near a live
-/// ruling it supersedes the first one `--keep` does not name, and returns
-/// that id with the warning line the door prints.
+/// A user's own board answer is the ruling, so it never refuses. It
+/// supersedes the first live ruling on its own subject that `--keep` does
+/// not name, and returns that id and the warning line the door prints. A
+/// near ruling on another subject answers another question: it stands, and
+/// the warning names it.
 pub(crate) fn door_user_supersede(
     subject: &str,
     decision: &str,
     scope: &str,
     keep: &[String],
-) -> Option<(String, String)> {
-    let index = decision_index::default_store_live().ok()?;
+) -> (Option<String>, Option<String>) {
+    let Ok(index) = decision_index::default_store_live() else {
+        return (None, None);
+    };
     let near = near_rulings(&index, subject, decision, scope);
-    user_supersede_of(&near, keep)
+    user_supersede_of(&near, subject, keep)
 }
 
-pub(crate) fn user_supersede_of(near: &[&Value], keep: &[String]) -> Option<(String, String)> {
-    let mut open = near.iter().filter(|r| {
-        !keep
-            .iter()
+pub(crate) fn user_supersede_of(
+    near: &[&Value],
+    subject: &str,
+    keep: &[String],
+) -> (Option<String>, Option<String>) {
+    let kept = |r: &&&Value| {
+        keep.iter()
             .any(|k| k.eq_ignore_ascii_case(s(r, "decision_id")))
-    });
-    let first = open.next()?;
-    let id = s(first, "decision_id").to_string();
-    let text = crate::law_match::one_line(s(first, "decision"), 120);
-    let mut warning = format!(
-        "warning: this answer supersedes {id} ({}): {text}",
-        s(first, "subject")
-    );
+    };
+    let (own, other): (Vec<&Value>, Vec<&Value>) = near
+        .iter()
+        .copied()
+        .partition(|r| s(r, "subject").eq_ignore_ascii_case(subject.trim()));
+    let mut open = own.iter().filter(|r| !kept(r));
+    let first = open.next();
+    let mut lines = Vec::new();
+    if let Some(first) = first {
+        let text = crate::law_match::one_line(s(first, "decision"), 120);
+        lines.push(format!(
+            "warning: this answer supersedes {} ({}): {text}",
+            s(first, "decision_id"),
+            s(first, "subject")
+        ));
+    }
     let rest: Vec<&str> = open.map(|r| s(r, "decision_id")).collect();
     if !rest.is_empty() {
-        warning.push_str(&format!(
-            "\n  near rulings that still stand: {}",
+        lines.push(format!(
+            "  near rulings that still stand: {}",
             rest.join(", ")
         ));
     }
-    Some((id, warning))
+    let elsewhere: Vec<&str> = other
+        .iter()
+        .filter(|r| !kept(r))
+        .map(|r| s(r, "decision_id"))
+        .collect();
+    if !elsewhere.is_empty() {
+        let lead = if lines.is_empty() { "warning: " } else { "  " };
+        lines.push(format!(
+            "{lead}near rulings on other subjects still stand: {}",
+            elsewhere.join(", ")
+        ));
+    }
+    let id = first.map(|r| s(r, "decision_id").to_string());
+    (id, (!lines.is_empty()).then(|| lines.join("\n")))
 }
 
 /// The refusal for near rulings the recorder did not name.

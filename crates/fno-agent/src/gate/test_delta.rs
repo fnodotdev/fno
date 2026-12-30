@@ -2,7 +2,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct LanguageDelta {
@@ -304,9 +303,8 @@ fn scope_refusal_line(net: &ScopeNet, base: &str) -> String {
 }
 
 pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, String> {
-    let output = Command::new(git_bin)
-        .args(["diff", "--unified=0", range, "--", "*.py", "*.rs", "*.sh"])
-        .current_dir(dir)
+    let args = ["diff", "--unified=0", range, "--", "*.py", "*.rs", "*.sh"];
+    let output = fno_proto::git::tool_in(git_bin, &args, dir)
         .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("could not run git diff: {err}"))?;
     if output.status.success() {
@@ -402,6 +400,35 @@ pub fn shrink_only_gate(
 /// passes the same path to `--scopes`.
 const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
 
+/// The opt-in both shrink gates share: the repo root's
+/// `docs/test-audit/scopes.tsv`. The root comes from `git rev-parse
+/// --show-toplevel`, so a create or push run from a subfolder or a
+/// worktree still finds a repo that opted in; a wrong folder can never
+/// switch the rule off. A repo with no table never opted in: `Ok(None)`
+/// and the gate is absent there. A table that exists and does not read is
+/// `Err`: a cap that cannot be read is never read as no cap.
+pub fn scopes_opt_in(git_bin: &str, cwd: &Path) -> Result<Option<(PathBuf, String)>, ShrinkGate> {
+    let output = fno_proto::git::tool_in(git_bin, &["rev-parse", "--show-toplevel"], cwd)
+        .output_bounded(LOCAL_SECS)
+        .map_err(|err| ShrinkGate::Diff(format!("could not run git rev-parse: {err}")))?;
+    if !output.status.success() {
+        return Err(ShrinkGate::Diff(format!(
+            "git rev-parse --show-toplevel failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let table = root.join(SCOPES_TABLE);
+    match std::fs::read_to_string(&table) {
+        Ok(text) => Ok(Some((table, text))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ShrinkGate::Diff(format!(
+            "cannot read {}: {err}",
+            table.display()
+        ))),
+    }
+}
+
 /// The scoped test-delta gate the push and create doors share with CI: nets
 /// per scope over the committed `{base}...{head}` diff, refused when a scope
 /// exceeds its cap (`docs/test-audit/scopes.tsv`). A repo with no table
@@ -410,16 +437,8 @@ const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
 /// the same branch one full round later. The refusal carries the scope
 /// table and the files that added into the over-cap scope.
 pub fn scoped_gate(git_bin: &str, dir: &Path, base: &str, head: &str) -> Result<(), ShrinkGate> {
-    let table = dir.join(SCOPES_TABLE);
-    let text = match std::fs::read_to_string(&table) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(ShrinkGate::Diff(format!(
-                "cannot read {}: {err}",
-                table.display()
-            )))
-        }
+    let Some((table, text)) = scopes_opt_in(git_bin, dir)? else {
+        return Ok(());
     };
     let scopes = parse_scopes(&text).map_err(|err| {
         ShrinkGate::Table(format!(
@@ -630,9 +649,8 @@ pub fn census(diff: &str) -> DiffCensus {
 /// Python test files git tracks, for the same-stem owner match. An empty
 /// list is legal: a repo without Python tests maps no Python owners.
 pub fn python_test_files(root: &Path) -> Vec<String> {
-    let output = Command::new("git")
+    let output = fno_proto::git::git_in(root)
         .args(["ls-files", "*.py"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS);
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)

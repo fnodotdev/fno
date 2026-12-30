@@ -235,6 +235,12 @@ RUBY
     else miss "binary:$b" "absent (the explicit symlink must surface the tarball's binaries)"; fi
   done
 
+  if [ "$(readlink "$(brew --prefix fno 2>/dev/null)/libexec/fno-agent")" = fno ]; then
+    pass "one-program" "the keg holds one program and the link fno-agent"
+  else
+    miss "one-program" "fno-agent in the keg is a second program"
+  fi
+
   # --- check 6: the advertised command runs (no 127) + brew test passes ---
   # `fno mux ls` proves the Rust front door natively; the tarball carries no
   # Python CLI, so no Python row is checked.

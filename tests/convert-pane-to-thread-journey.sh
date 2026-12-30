@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 # The pane-to-thread hand-off, proven on a real keeper.
 #

@@ -232,6 +232,61 @@ fn canonical_repo_root_resolves_main_from_linked_worktree() {
 }
 
 #[test]
+fn main_checkout_config_path_resolves_to_the_main_checkout_from_a_linked_worktree() {
+    if !git_available() {
+        return;
+    }
+    let base = tmp("gate-scope");
+    let main = base.join("main");
+    std::fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["config", "user.email", "t@t"]);
+    git(&main, &["config", "user.name", "t"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let linked = base.join("wt");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "feat",
+        ],
+    );
+    let want = std::fs::canonicalize(&main)
+        .unwrap()
+        .join(".fno/config.toml");
+    assert_eq!(main_checkout_config_path(&linked), want);
+    assert_eq!(main_checkout_config_path(&main), want);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn main_checkout_config_path_falls_back_to_cwd_with_no_main_checkout() {
+    // A folder with no resolvable main checkout (no `.git` at all) keeps
+    // today's one-file behavior: its own path is the one that counts.
+    let base = tmp("gate-scope-none");
+    std::fs::create_dir_all(&base).unwrap();
+    assert_eq!(
+        main_checkout_config_path(&base),
+        base.join(".fno/config.toml")
+    );
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn warn_main_checkout_only_seen_fires_once_per_key() {
+    let key = format!("test.unique.key.{}.{}", std::process::id(), line!());
+    assert!(warn_main_checkout_only_seen(&key), "first call names it");
+    assert!(
+        !warn_main_checkout_only_seen(&key),
+        "second call is deduped"
+    );
+}
+
+#[test]
 fn canonical_repo_root_none_for_bare_repo() {
     // A bare repo reports a git dir whose basename is not `.git`; resolution
     // must return None (caller-cwd fallback), never a wrong parent. Same

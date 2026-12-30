@@ -5,7 +5,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::Path;
-use std::process::Command;
 
 /// A salvage ref younger than this may belong to a salvage still in flight.
 const GRACE_SECS: i64 = 3600;
@@ -18,8 +17,7 @@ pub(super) struct Pruned {
 
 /// Runs git in `repo`; `Ok` carries the exit code and stdout.
 fn git(repo: &Path, args: &[&str]) -> Result<(i32, String), String> {
-    let out = Command::new("git")
-        .current_dir(repo)
+    let out = fno_proto::git::git_in(repo)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| e.to_string())?;

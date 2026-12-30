@@ -28,6 +28,8 @@ fi
 # events.sh resolves EVENTS_FILE, the project journal, when it is sourced.
 # shellcheck source=../scripts/lib/events.sh
 source "$PLUGIN_ROOT/scripts/lib/events.sh" 2>/dev/null || true
+# shellcheck source=../scripts/lib/own-git.sh
+source "$PLUGIN_ROOT/scripts/lib/own-git.sh" 2>/dev/null || true
 
 append_subagent_event() {
     local line="${1:?event line required}"

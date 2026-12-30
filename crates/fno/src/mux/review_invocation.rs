@@ -44,7 +44,7 @@ pub(crate) fn review_events_path() -> PathBuf {
 
 fn review_invocation_branch_and_head() -> (Option<String>, Option<String>) {
     let git = |args: &[&str]| {
-        let mut command = crate::process_admission::std_command("git");
+        let mut command = fno_proto::git::git_in(".");
         command.args(["rev-parse", "--verify"]).args(args);
         let probe = crate::process_admission::std_output(&mut command);
         if let Err(error) = &probe {
@@ -60,7 +60,7 @@ fn review_invocation_branch_and_head() -> (Option<String>, Option<String>) {
             .filter(|value| !value.is_empty())
     };
     let head = git(&["HEAD"]);
-    let mut command = crate::process_admission::std_command("git");
+    let mut command = fno_proto::git::git_in(".");
     command.args(["rev-parse", "--abbrev-ref", "HEAD"]);
     let branch = crate::process_admission::std_output(&mut command)
         .ok()

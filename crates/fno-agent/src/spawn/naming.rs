@@ -640,7 +640,7 @@ pub fn render_worker_name(template: &str, facts: &WorkerFacts) -> Option<String>
 
 /// The node a `/target <node>` seed names, else None. Only a target seed
 /// binds: another command's worker keeps its own name form.
-fn target_seed_node(seed: &str) -> Option<String> {
+pub(crate) fn target_seed_node(seed: &str) -> Option<String> {
     let first = seed.split_whitespace().next()?;
     match crate::provider::parse_command_token(first) {
         Some(("target", _)) => crate::node_seed::scan_seed_node(seed),

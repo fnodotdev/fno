@@ -3,7 +3,8 @@ use std::fs;
 
 /// The session env and the machine pointer can both name Codex's cached
 /// bundle. A claude worker that loads it writes into it, and Codex then
-/// refuses every hook.
+/// refuses every hook. The registered copy is the last candidate: it wins
+/// when nothing earlier survives, and the cache refusal holds for it too.
 #[test]
 fn a_root_inside_the_codex_plugin_cache_is_never_a_claude_plugin_root() {
     let tmp = tempfile::tempdir().unwrap();
@@ -15,13 +16,30 @@ fn a_root_inside_the_codex_plugin_cache_is_never_a_claude_plugin_root() {
     };
     let bundle = plugin("plugins/cache/fno/fno/0.3.0");
     let stage = plugin("plugin-stage/fno");
-    let pick = |env: &Option<PathBuf>, pointer: &Option<PathBuf>, stage: &Option<PathBuf>| {
-        claude_root_from([env.clone(), pointer.clone(), stage.clone()], tmp.path())
+    let registered = plugin("plugins/installed/fno");
+    let pick = |env: &Option<PathBuf>,
+                pointer: &Option<PathBuf>,
+                stage: &Option<PathBuf>,
+                registry: &Option<PathBuf>| {
+        claude_root_from(
+            [
+                env.clone(),
+                pointer.clone(),
+                stage.clone(),
+                registry.clone(),
+            ],
+            tmp.path(),
+        )
     };
-    assert_eq!(pick(&bundle, &stage, &None), stage);
-    assert_eq!(pick(&None, &bundle, &stage), stage);
-    assert_eq!(pick(&bundle, &bundle, &None), None);
-    assert_eq!(pick(&Some(tmp.path().join("gone")), &None, &stage), stage);
+    assert_eq!(pick(&bundle, &stage, &None, &registered), stage);
+    assert_eq!(pick(&None, &bundle, &stage, &registered), stage);
+    assert_eq!(pick(&bundle, &bundle, &None, &registered), registered);
+    assert_eq!(
+        pick(&Some(tmp.path().join("gone")), &None, &stage, &None),
+        stage
+    );
+    assert_eq!(pick(&None, &None, &None, &registered), registered);
+    assert_eq!(pick(&bundle, &bundle, &None, &bundle), None);
 }
 
 #[cfg(unix)]
@@ -296,6 +314,26 @@ fn parse_rows() {
     assert!(parse_short_id("backgrounded \u{b7} zzzzzzzz \u{b7} a").is_err());
     assert!(parse_short_id("nope \u{b7} 7c5dcf5d \u{b7} a").is_err());
     assert!(parse_short_id("backgrounded \u{b7} 7c5dcf5d done").is_err());
+}
+
+// --- deny_ask_user_question ---
+
+#[test]
+fn deny_ask_user_question_denies_it_alone_with_no_caller_value() {
+    assert_eq!(deny_ask_user_question(&[]), "AskUserQuestion");
+    assert_eq!(
+        deny_ask_user_question(&["--add-dir".to_string(), "/tmp".to_string()]),
+        "AskUserQuestion"
+    );
+}
+
+#[test]
+fn deny_ask_user_question_joins_beside_a_caller_named_tool() {
+    let args = vec!["--deny-tools".to_string(), "Bash".to_string()];
+    assert_eq!(deny_ask_user_question(&args), "Bash,AskUserQuestion");
+
+    let equals = vec!["--deny-tools=Bash,Edit".to_string()];
+    assert_eq!(deny_ask_user_question(&equals), "Bash,Edit,AskUserQuestion");
 }
 
 // --- build_argv / use_stdin_for ---

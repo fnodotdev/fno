@@ -11,7 +11,7 @@
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-use crate::accounts::state::{parse_health, parse_usage};
+use crate::accounts::state::{parse_health, parse_usage, Health, Snapshot};
 use crate::fallback_chain::headroom;
 
 /// The harnesses the Python default named, plus every inventory row's harness.
@@ -118,24 +118,47 @@ fn identity_evidence(harness: &str, accounts: &[String], root: &Path) -> Map<Str
 /// --json` map. Returns None on an unreadable config or past `timeout`:
 /// fail-open, the readings stay as they were. A probe still running at the
 /// deadline finishes on its thread; its cache write is atomic.
-#[cfg(not(test))]
 pub(crate) fn refresh_usage_readings(
     cwd: &Path,
     timeout: std::time::Duration,
 ) -> Option<Map<String, Value>> {
+    probe_readings(cwd, timeout, None)
+}
+
+/// [`refresh_usage_readings`] over the named record ids only: the walk's lanes
+/// read a few accounts, and probing the rest would spend the bound on them.
+pub(crate) fn refresh_usage_readings_for(
+    cwd: &Path,
+    timeout: std::time::Duration,
+    ids: &[String],
+) -> Option<Map<String, Value>> {
+    probe_readings(cwd, timeout, Some(ids.to_vec()))
+}
+
+#[cfg(not(test))]
+fn probe_readings(
+    cwd: &Path,
+    timeout: std::time::Duration,
+    ids: Option<Vec<String>>,
+) -> Option<Map<String, Value>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let cwd = cwd.to_path_buf();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::accounts::usage::refreshed(&cwd));
+        let answer = match ids {
+            Some(ids) => crate::accounts::usage::refreshed_for(&cwd, &ids),
+            None => crate::accounts::usage::refreshed(&cwd),
+        };
+        tx.send(answer).ok();
     });
     rx.recv_timeout(timeout).ok().flatten()
 }
 
 /// A test never probes the live machine: the installed stub answers.
 #[cfg(test)]
-pub(crate) fn refresh_usage_readings(
+fn probe_readings(
     _cwd: &Path,
     _timeout: std::time::Duration,
+    _ids: Option<Vec<String>>,
 ) -> Option<Map<String, Value>> {
     REFRESH_STUB
         .lock()
@@ -182,6 +205,61 @@ fn rank(state: &str) -> i32 {
     }
 }
 
+/// One account's reading: the refresh's in-memory observation wins over the
+/// disk read, and a refresh that itself reported unknown names its reason.
+fn account_reading(
+    account: &str,
+    refreshed: Option<&Map<String, Value>>,
+    health: Option<&Health>,
+    usage: Option<&Snapshot>,
+    now: f64,
+) -> (String, String, Option<f64>, Option<f64>) {
+    match refreshed.and_then(|m| m.get(account)) {
+        Some(row) if row.get("windows").is_some() => {
+            let snap = crate::accounts::state::parse_snapshot(row);
+            let hv = headroom(None, snap.as_ref(), now);
+            (
+                hv.verdict.as_str().to_string(),
+                hv.source.to_string(),
+                hv.observed_at,
+                hv.resets_at,
+            )
+        }
+        Some(row) => {
+            let reason = row
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            (
+                "unknown".to_string(),
+                format!("refresh:{reason}"),
+                None,
+                None,
+            )
+        }
+        None => {
+            let hv = headroom(health, usage, now);
+            (
+                hv.verdict.as_str().to_string(),
+                hv.source.to_string(),
+                hv.observed_at,
+                hv.resets_at,
+            )
+        }
+    }
+}
+
+/// The lane vendors without an account record that `has_reading` finds a probe
+/// reading for.
+fn lane_vendor_extras(accounts: &[String], has_reading: impl Fn(&str) -> bool) -> Vec<String> {
+    crate::accounts::usage::LANE_VENDORS
+        .iter()
+        .filter(|v| !accounts.iter().any(|a| a == **v))
+        .filter(|v| has_reading(**v))
+        .map(|v| v.to_string())
+        .collect()
+}
+
 /// The capacity map the walk reads: `{harness: {state, window, accounts,
 /// sources, observed_at, evidence, resets}}`, byte-compatible with what the
 /// Python resolver produced and `route_slot::row_capacity` already reads.
@@ -211,55 +289,32 @@ pub(crate) fn capacity(
     for harness in &harnesses {
         let accounts = harness_accounts(harness, inventory, &records);
         let evidence = identity_evidence(harness, &accounts, &roots);
+        // A lane vendor (zai) is matched on a route, on any harness, and may have
+        // no account record, yet its probe reading lives in the state file or
+        // the refresh. It rides its own entry and never joins the aggregate.
+        let extras = lane_vendor_extras(&accounts, |v| {
+            usage.contains_key(v) || refreshed.is_some_and(|m| m.contains_key(v))
+        });
         let mut detail: Map<String, Value> = Map::new();
         let mut sources: Map<String, Value> = Map::new();
         let mut observed_at: Map<String, Value> = Map::new();
         let mut resets: Map<String, Value> = Map::new();
         let mut best: Option<String> = None;
         let mut window = "absent".to_string();
-        for account in &accounts {
-            let (state, source, observed, reset): (String, String, Option<f64>, Option<f64>) =
-                match refreshed.and_then(|m| m.get(account)) {
-                    // The in-memory observation wins over the disk read.
-                    Some(row) if row.get("windows").is_some() => {
-                        let snap = crate::accounts::state::parse_snapshot(row);
-                        let hv = headroom(None, snap.as_ref(), now);
-                        (
-                            hv.verdict.as_str().to_string(),
-                            hv.source.to_string(),
-                            hv.observed_at,
-                            hv.resets_at,
-                        )
-                    }
-                    // The refresh itself reported unknown for this account:
-                    // its reason is the provenance.
-                    Some(row) => {
-                        let reason = row
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        (
-                            "unknown".to_string(),
-                            format!("refresh:{reason}"),
-                            None,
-                            None,
-                        )
-                    }
-                    None => {
-                        let hv = headroom(health.get(account), usage.get(account), now);
-                        (
-                            hv.verdict.as_str().to_string(),
-                            hv.source.to_string(),
-                            hv.observed_at,
-                            hv.resets_at,
-                        )
-                    }
-                };
+        for account in accounts.iter().chain(&extras) {
+            let (state, source, observed, reset) = account_reading(
+                account,
+                refreshed,
+                health.get(account),
+                usage.get(account),
+                now,
+            );
             detail.insert(account.clone(), json!(state));
             sources.insert(account.clone(), json!(source));
             observed_at.insert(account.clone(), json!(observed));
             resets.insert(account.clone(), json!(reset));
-            if best.as_deref().map_or(true, |b| rank(&state) > rank(b)) {
+            if !extras.contains(account) && best.as_deref().map_or(true, |b| rank(&state) > rank(b))
+            {
                 best = Some(state.clone());
                 window = source.clone();
             }

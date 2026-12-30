@@ -907,6 +907,18 @@ pub fn passthrough_value<'t>(
     found.filter(|v| !v.is_empty())
 }
 
+/// `--disallowedTools` for a claude thread, bg or headless worker: nobody is
+/// there to answer an `AskUserQuestion` prompt, so every such spawn denies
+/// the tool, beside any tool the caller already named with `--deny-tools`.
+/// An attended pane never calls this - it is routed before the client-side
+/// spawn this feeds, so it keeps the tool.
+pub fn deny_ask_user_question(harness_args: &[String]) -> String {
+    match passthrough_value(harness_args, "--deny-tools", None) {
+        Some(existing) => format!("{existing},AskUserQuestion"),
+        None => "AskUserQuestion".to_string(),
+    }
+}
+
 /// The mode a claude row records for its resume to replay: the spawn's resolved
 /// mode (`--yolo` already folded to bypassPermissions), else the fenced flag.
 pub(crate) fn recorded_permission_mode(
@@ -1046,10 +1058,13 @@ pub fn build_argv(
 }
 
 /// The claude session's own plugin root when it names a real plugin, else the
-/// machine pointer, else the install stage. `CODEX_PLUGIN_ROOT` is never read:
-/// its stage drops trees a claude hook reads. Codex exports
-/// `CLAUDE_PLUGIN_ROOT` to its hooks and its session start can prime the
-/// pointer, so either can name Codex's cached bundle, which is refused.
+/// machine pointer, else the install stage, else Claude Code's own registered
+/// fno copy. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a claude
+/// hook reads. Codex exports `CLAUDE_PLUGIN_ROOT` to its hooks and its session
+/// start can prime the pointer, so either can name Codex's cached bundle,
+/// which is refused. The registry leg is the one a Codex-first install needs:
+/// no pointer and no stage exist, but Claude Code's own install ledger names
+/// the real tree. The cache refusal applies to every candidate.
 pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
     use crate::runtime::whoami;
     claude_root_from(
@@ -1059,13 +1074,28 @@ pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
                 .map(PathBuf::from),
             whoami::plugin_root_from_pointer(),
             whoami::plugin_root_from_stage(),
+            super::plugin_root::claude_installed_root(),
         ],
         &crate::codex_converge::codex_home(),
     )
 }
 
+/// The spawn lanes' `claude_plugin_root`: the same candidates, but a miss
+/// names it on stderr instead of silently launching a claude worker with no
+/// fno plugin. Every caller runs in the fno client process, so the line
+/// reaches the reader who launched the worker.
+pub(crate) fn claude_plugin_root_noted() -> Option<PathBuf> {
+    let root = claude_plugin_root();
+    if root.is_none() {
+        eprintln!(
+            "fno: no claude plugin root found; the worker starts without the fno plugin (no skills, hooks or guards)"
+        );
+    }
+    root
+}
+
 /// The first candidate that is a real plugin outside Codex's plugin cache.
-fn claude_root_from(candidates: [Option<PathBuf>; 3], codex_home: &Path) -> Option<PathBuf> {
+fn claude_root_from(candidates: [Option<PathBuf>; 4], codex_home: &Path) -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|root| {
         root.join(".claude-plugin").join("plugin.json").is_file()
             && !crate::codex_converge::in_plugin_cache(root, codex_home)
@@ -1944,7 +1974,7 @@ pub fn bg_create(
         effort,
         flags,
     );
-    let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    let mut blank = blank_slate_tokens(&argv, claude_plugin_root_noted().as_deref());
     widen_sources_for_bg_bypass(&mut blank, &argv);
     blank.extend(mcp_config_tokens(&argv, cwd));
     blank.extend(merge_authority_tokens(&argv));
@@ -3442,7 +3472,7 @@ pub fn dispatch_claude_headless(
     flags.push_onto(&mut argv);
     let sandboxed = crate::sandbox_launch::armed();
     if !sandboxed {
-        let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        let mut blank = blank_slate_tokens(&argv, claude_plugin_root_noted().as_deref());
         blank.extend(mcp_config_tokens(&argv, cwd));
         argv.splice(2..2, blank);
     }
@@ -3452,6 +3482,12 @@ pub fn dispatch_claude_headless(
         argv.push("--".to_string());
         argv.push(effective.to_string());
     }
+    // A pre-minted session id rides `--session-id`, so the row below is born
+    // holding the sid and no adopt door mints a second row. A resume or
+    // continue run binds none: claude refuses a fresh id beside one.
+    // Idempotent with the sandbox arm, which runs this same helper on the
+    // sandboxed command.
+    let (argv, sid) = crate::sandbox_launch::bind_session("claude", argv);
     // QoS: a headless one-shot is an fno-spawned child — exec-wrap it
     // at background priority (worker_qos=utility) so it never starves the
     // foreground. Identity when worker_qos=off.
@@ -3524,6 +3560,7 @@ pub fn dispatch_claude_headless(
         &cwd.to_string_lossy(),
         child.id(),
         watch_row,
+        sid.as_deref(),
     );
     // If this lane dies before the wait returns, the daemon speaks for it.
     let child_pid = child.id();

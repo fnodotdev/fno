@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::paths::AgentsHome;
 use crate::runtime::arm_pass::served;
 use crate::stuck_work::Finding;
-use crate::tick_ledger::{ArmStatus, DaemonFacts, ProducerEvidence};
+use crate::tick_ledger::{ArmStatus, DaemonFacts, ProducerEvidence, SCHED_DAEMON, SCHED_LAUNCHD};
 
 /// The arm's own beat, matching its `KNOWN_ARMS` row.
 pub const ARM_WATCH_INTERVAL_S: u64 = 300;
@@ -21,6 +21,8 @@ const SIGNAL_KEY: &str = "arm_failing";
 /// The arm as the daemon holds it: cadence stamp plus one-in-flight gate. The dedupe memory lives in the signal store, so it survives a daemon restart. The config cwd rides at construction, so the daemon declares and calls this arm in one line each.
 pub struct Arm {
     config_cwd: PathBuf,
+    /// The daemon builds its arms at start, so this is the daemon's start.
+    born: Instant,
     last_tick: Mutex<Option<Instant>>,
     in_flight: Arc<AtomicBool>,
 }
@@ -29,6 +31,7 @@ impl Arm {
     pub fn new(config_cwd: PathBuf) -> Self {
         Self {
             config_cwd,
+            born: Instant::now(),
             last_tick: Mutex::new(None),
             in_flight: Arc::new(AtomicBool::new(false)),
         }
@@ -216,6 +219,15 @@ fn notice_body(overdue: &[&ArmStatus], findings: &[crate::stuck_work::Finding]) 
     body
 }
 
+/// A never-seen arm gets the paging threshold, counted from daemon start,
+/// before it counts: on a new install no arm has a receipt yet. An arm with
+/// any receipt is judged at once.
+pub fn hold_never_seen(rows: &mut Vec<ArmStatus>, uptime_s: u64, threshold_s: u64) {
+    if uptime_s < threshold_s {
+        rows.retain(|row| row.producer_evidence != ProducerEvidence::Unobserved);
+    }
+}
+
 /// The overdue set: the arms failing, stale-past-cause, or receipt-less past
 /// the threshold. The tick and the lead check-in read the same predicate, so
 /// a page and a check-in line can never disagree about who is overdue.
@@ -237,16 +249,22 @@ pub fn overdue_arms(rows: &[ArmStatus], threshold_s: u64) -> Vec<&ArmStatus> {
                         | Some("stale_build")
                 )
                 && row.age_s.is_some_and(|s| s >= threshold_s);
-            // An unobserved periodic arm has no receipt to age, so no
-            // threshold applies: its journals hold no tick row at all, which
-            // is the dead-emitter shape the readout can only name, not age.
-            // Event-driven arms (interval 0) are exempt - quiet is their
-            // normal, and paging stop_hook for a machine with no recent
-            // session stops would cry wolf.
+            // An unobserved periodic arm has no receipt to age: its journals
+            // hold no tick row at all, which is the dead-emitter shape the
+            // readout can only name, not age. The tick holds these rows for
+            // one threshold from daemon start ([`hold_never_seen`]). Only an
+            // arm that a clock runs owes a receipt: a session or hook arm
+            // waits for its event, and an arm switched off by config never
+            // runs.
             // An interval past the arms window is exempt too: the receipt
             // aged out of the store while the arm was still not due.
             let unobserved_overdue = row.interval_s > 0
-                && row.producer_evidence == ProducerEvidence::Unobserved
+                && matches!(
+                    row.scheduler.as_deref(),
+                    Some(SCHED_DAEMON) | Some(SCHED_LAUNCHD)
+                )
+                && !crate::tick_ledger::row_is_unarmed(row)
+                && row.cause.as_deref() != Some("runner_off")
                 && crate::tick_ledger::unobserved_is_evidence(row);
             failing_overdue || stale_overdue || unobserved_overdue
         })
@@ -292,6 +310,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     let config_cwd = arm.config_cwd.clone();
+    let born = arm.born;
     tokio::task::spawn_blocking(move || {
         let _gate = crate::runtime::arm_pass::Gate::new(flag, "arm_watch", interval);
         let now_unix = std::time::SystemTime::now()
@@ -319,6 +338,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             &trace,
         );
         let threshold = crate::agents_config::notify_arm_failing_after_s(&config_cwd);
+        hold_never_seen(&mut rows, born.elapsed().as_secs(), threshold);
         let store = crate::operator_notice::notify_signals_path();
         let install_off_main = crate::arm_repair::RepairFacts::live(&[]).install_off_main;
         // The org read runs ONCE and feeds both readers: the team alarm's

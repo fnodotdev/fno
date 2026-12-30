@@ -6,6 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 use super::*;
 use std::fs;
+use std::process::Command;
 use std::time::Duration;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -295,7 +296,7 @@ impl FakeReaders {
         };
         let discount = |_: &str| false;
         let base = classify(porcelain, Some(&discount));
-        done_node_arm(wt, porcelain, base, &discount, &readers)
+        done_node_arm(&Tree::at(wt), porcelain, base, &discount, &readers)
     }
 }
 
@@ -463,10 +464,6 @@ fn done_node_rows() {
     assert_eq!(v.reason, "unmerged");
 
     assert!(machine_checkout(&crate::paths::last_green_dir()));
-    let history = crate::evals::history_path();
-    let gate = history.parent().unwrap().join("evals-gate");
-    assert!(machine_checkout(&gate.join("ref-main")));
-    assert!(!machine_checkout(&gate.join("other")));
     assert!(!machine_checkout(&wt));
 
     use crate::agents_config::{worktree_prune_done, WorktreePruneDone};

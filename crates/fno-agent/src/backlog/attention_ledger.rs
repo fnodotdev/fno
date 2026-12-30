@@ -11,7 +11,7 @@
 use chrono::{DateTime, Datelike, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// The week the ledger reports: `2026-W46` plus its Monday 00:00 UTC start.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,10 +467,8 @@ pub(crate) fn revert_rows(
 ) -> Vec<(String, DateTime<Utc>)> {
     let since = window.start.to_rfc3339();
     for git_ref in ["origin/main", "main", "HEAD"] {
-        let out = Command::new("git")
+        let out = fno_proto::git::git_at(cwd)
             .args([
-                "-C",
-                &cwd.to_string_lossy(),
                 "log",
                 git_ref,
                 "--since",

@@ -1345,9 +1345,13 @@ fn scope_split_answer_in(
         // The reason rides stderr, not the note, so a caller's labels stay
         // byte-stable.
         Err(reason) => {
-            eprintln!(
-                "fno inbox decisions: project unresolvable ({reason}); no project decision hidden"
-            );
+            // No row means nothing to hide: a clean install, where every
+            // filed question would print this line, stays quiet.
+            if !req.rows.is_empty() {
+                eprintln!(
+                    "fno inbox decisions: project unresolvable ({reason}); no project decision hidden"
+                );
+            }
             None
         }
     };
@@ -1904,9 +1908,8 @@ pub(crate) fn evidence_repo_root() -> std::path::PathBuf {
         return std::path::PathBuf::from(root);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    if let Ok(output) = std::process::Command::new("git")
+    if let Ok(output) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if output.status.success() {
@@ -2103,6 +2106,28 @@ fn policy_cwd() -> std::path::PathBuf {
     std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
+/// A role-grant subject's chat_attested row is a session's own claim that
+/// the user spoke, and nothing else proves it. `autonomy_ask_gate` only asks
+/// for the quote where `autonomy.mode` tells the door to ask before a law
+/// write; every other mode skips it. Until the no-conflict refusal exempted
+/// role-grant subjects above, that refusal was the only other thing
+/// stopping a first role grant with no words of the user at all. This gate
+/// reads no autonomy mode, so it holds in every mode, yolo included.
+fn role_grant_quote_gate(subject: &str, authority: &str, quote: Option<&str>) -> Option<String> {
+    if authority != "chat_attested" || !decision_index::is_role_grant_subject(subject) {
+        return None;
+    }
+    if quote.is_some_and(|q| !q.trim().is_empty()) {
+        return None;
+    }
+    Some(
+        "a role grant needs the user's own words: pass --quote \"<the user's words>\". A \
+         role-grant subject records no chat-attested row without one, whatever autonomy.mode \
+         reads."
+            .to_string(),
+    )
+}
+
 /// Process ancestry cannot tell a user's `/fno:decide` from an agent's own Bash
 /// call, so where `autonomy.mode` asks, the user's words are the recorded ask.
 /// They never change the row's authority: it stays `chat_attested`.
@@ -2176,6 +2201,9 @@ fn record_door_preflight(args: &[String], stdin_text: &str) -> Result<(RecordDoo
 /// sweep. `authority` is the RESOLVED caller lane (chat_attested | operator).
 pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Caller) -> i32 {
     let authority = caller.authority.as_str();
+    if let Some(message) = role_grant_quote_gate(&door.subject, authority, door.quote.as_deref()) {
+        return door_refuse(&message);
+    }
     // This door states no end, and an install hold needs one.
     if let Some(message) = install_hold::record_refusal(&door.subject, Some(authority), None) {
         return door_refuse(&message);
@@ -2327,7 +2355,12 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
                     // conflict-only. A PR door subject (merge-grant,
                     // merge-freeze lift, pr-hold) is a per-head machine
                     // contract, never a policy law, so it keeps the old path.
-                    0 if !decision_index::is_pr_door_subject(&door.subject) => {
+                    // A role-grant subject is the same kind of contract: the
+                    // first grant over a free scope has nothing to conflict
+                    // with either.
+                    0 if !decision_index::is_pr_door_subject(&door.subject)
+                        && !decision_index::is_role_grant_subject(&door.subject) =>
+                    {
                         return door_refuse(&no_conflict_refusal(
                             door.subject.trim(),
                             &scope,
@@ -2358,7 +2391,8 @@ pub(crate) fn record_door_write(door: RecordDoor, decision: String, caller: &Cal
             // blocks on a broken read.
             Err(_)
                 if decision_store_absent()
-                    && !decision_index::is_pr_door_subject(&door.subject) =>
+                    && !decision_index::is_pr_door_subject(&door.subject)
+                    && !decision_index::is_role_grant_subject(&door.subject) =>
             {
                 return door_refuse(&no_conflict_refusal(door.subject.trim(), &scope, true));
             }
@@ -2728,12 +2762,29 @@ pub(crate) fn all_decision_rows() -> Result<(Vec<Value>, usize), String> {
 /// rather than apply it, so the owner reaches a law bound to another machine,
 /// or to a mistyped id that binds nowhere, from any machine. An unresolvable
 /// project fails open, as every reader does.
+///
+/// A retraction states no reach of its own, so it shows exactly where its
+/// target does. Read any other way, a retracted law reads as live.
 pub(crate) fn scope_filtered_rows(rows: Vec<Value>) -> Vec<Value> {
     let project = resolve_project(None, &settings_sources()).ok();
+    let shown = |r: &Value| {
+        decision_index::binds_here(decision_index::row_scope(r)).is_some()
+            || decision_index::row_visible(r, project.as_deref())
+    };
+    let visible: std::collections::HashSet<String> = rows
+        .iter()
+        .filter(|r| !is_retraction_row(r) && shown(r))
+        .map(|r| row_id(r).to_lowercase())
+        .collect();
     rows.into_iter()
         .filter(|r| {
-            decision_index::binds_here(decision_index::row_scope(r)).is_some()
-                || decision_index::row_visible(r, project.as_deref())
+            if is_retraction_row(r) {
+                r.get(decision_index::de::TARGET)
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| visible.contains(&t.to_lowercase()))
+            } else {
+                shown(r)
+            }
         })
         .collect()
 }
@@ -4018,11 +4069,16 @@ pub(crate) mod scope_tests {
     static DOOR_ENV_LOCK: std::sync::LazyLock<&'static std::sync::Mutex<()>> =
         std::sync::LazyLock::new(crate::claims::test_env_lock);
 
-    // Field 2 is the env lock guard, held for its Drop and never read.
+    // Fields 2 and 3 are held only for their Drop and never read. Struct
+    // fields drop in declaration order, so the FNO_AGENT_HOME guard (field
+    // 2) must restore before the lock guard (field 3) releases - else the
+    // next DoorEnv can acquire the lock and set its own FNO_AGENT_HOME
+    // before this one's restore runs, and the restore then clobbers it.
     #[allow(dead_code)]
     pub(crate) struct DoorEnv(
         pub(crate) tempfile::TempDir,
         tempfile::TempDir,
+        crate::claims::EnvVarGuard,
         std::sync::MutexGuard<'static, ()>,
     );
 
@@ -4037,6 +4093,16 @@ pub(crate) mod scope_tests {
             std::env::set_var("FNO_REPO_ROOT", root.path());
             std::env::set_var("FNO_SPACES_DIR", home.path().join("spaces"));
             std::env::remove_var("FNO_EVENTS_PATH");
+            // Scoped under this DoorEnv's own tempdir: the CI job sets one
+            // FNO_AGENT_HOME for the whole job, and without this every
+            // DoorEnv test process resolves the same questions.jsonl.
+            let agent_home = crate::claims::EnvVarGuard::set(
+                crate::paths::HOME_ENV,
+                home.path()
+                    .join("agents")
+                    .to_str()
+                    .expect("utf-8 tempdir path"),
+            );
             let map = root.path().join("settings.yaml");
             // The map names THIS process's cwd: the door resolves the scope
             // from std::env::current_dir against the work map.
@@ -4051,7 +4117,7 @@ pub(crate) mod scope_tests {
             )
             .expect("writes");
             std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &map);
-            Self(home, root, guard)
+            Self(home, root, agent_home, guard)
         }
 
         // The appends land in the SQLite store beside the journal, so the
@@ -4194,6 +4260,172 @@ pub(crate) mod scope_tests {
         let (rows, _) = all_decision_rows().expect("the store reads");
         let addressable = scope_filtered_rows(rows);
         assert!(addressable.iter().any(|r| r["subject"] == "typo-one"));
+    }
+
+    /// A door with every field set. A new `RecordDoor` field has no literal
+    /// here until it gets a value. A filtered law takes no file delivery,
+    /// and `date_end` picks the guard a renewal replaces.
+    fn every_field_door(filtered: bool, date_end: bool) -> RecordDoor {
+        let text = |w: &str| w.to_string();
+        let mut at = crate::law_at::LawAt {
+            commands: vec![text("git push")],
+            door: None,
+        };
+        at.set_door("merge").expect("a door word");
+        let guard = if date_end {
+            json!({"kind": "date", "at": "end-a"})
+        } else {
+            json!({"kind": "event", "node_id": "zz-node"})
+        };
+        let filters = |k: &str| {
+            if filtered {
+                vec![(text(k), text("codex"))]
+            } else {
+                Vec::new()
+            }
+        };
+        RecordDoor {
+            subject: text("zz-files"),
+            decision: Some(text("Keep zz files short.")),
+            decision_file: None,
+            rationale: Some(text("r")),
+            options: vec![text("short")],
+            supersedes: None,
+            graduation: Some(text("enforced")),
+            graduation_ref: Some(text("test:zz")),
+            reads: vec![text("echo ok")],
+            widen: None,
+            raw_paths: vec![text("yy/*")],
+            quote: Some(text("record it")),
+            at_skill: Some(text("tdd")),
+            at,
+            delivery: (!filtered).then(|| text("rules")),
+            audience: Some(text("customers")),
+            why: Some(text("g")),
+            job: vec![text("developer/ship")],
+            filters: filters("harness"),
+            not_filters: filters("model"),
+            strength: Some(text("warn")),
+            from: None,
+            whiles: vec![text("true")],
+            between: None,
+            guard: Some(guard),
+            until: Some(text("end-a")),
+            keep: Vec::new(),
+            sweep: Vec::new(),
+        }
+    }
+
+    /// The source law comes from the record door with every field it takes,
+    /// so a field the door gains and the copy drops fails here.
+    #[test]
+    fn a_renewed_or_restored_law_keeps_every_field_and_a_retraction_reads() {
+        // Never carried: they belong to the recording, not to the law.
+        const OWN: &[&str] = &[
+            "authority_source",
+            "decided_by",
+            "attested_by",
+            "relayed_by",
+            "quote",
+            "supersedes",
+            "decision_id",
+            "person",
+            "machine_id",
+            "user_cert",
+            "user_sig",
+        ];
+        let text = |w: &str| w.to_string();
+        let operator = Caller::as_authority("operator");
+        for (filtered, date_end) in [(true, false), (false, true)] {
+            let env = DoorEnv::new();
+            crate::paths::pin_test_claims_root(env.0.path());
+            std::fs::write(
+                env.0.path().join("decisions.jsonl"),
+                concat!(
+                    "{\"ts\":\"2026-08-29T19:00:00Z\",\"type\":\"operator_decision\",\"source\":\"test\",",
+                    "\"data\":{\"decision_id\":\"d-5eed5eed\",\"subject\":\"zz-files\",",
+                    "\"decision\":\"Old\",\"reach\":\"project:demo\",\"authority_source\":\"operator\"}}\n"
+                ),
+            )
+            .expect("writes");
+            let door = every_field_door(filtered, date_end);
+            assert_eq!(
+                record_door_write(door, text("Keep zz files short."), &operator),
+                0
+            );
+            let source = env
+                .index_text()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|envelope| envelope.pointer("/data").cloned())
+                .find(|data| data.pointer("/decision_id") != Some(&json!("d-5eed5eed")))
+                .expect("the door's row");
+            let source_id = source
+                .pointer("/decision_id")
+                .and_then(Value::as_str)
+                .expect("id")
+                .to_string();
+            let fields = source.as_object().expect("an object");
+            let (rows, _) = all_decision_rows().expect("the store reads");
+            let renewed = crate::law_renew::renewed_data(&source_id, "end-b", &rows, &operator)
+                .expect("renews");
+            for (key, value) in fields {
+                let want = match key.as_str() {
+                    k if OWN.contains(&k) => continue,
+                    "until" => Some(json!("end-b")),
+                    "guard" if date_end => None,
+                    _ => Some(value.clone()),
+                };
+                assert_eq!(renewed.get(key), want.as_ref(), "renew: {key}");
+            }
+            assert_eq!(renewed.pointer("/reach"), Some(&json!("project:demo")));
+            assert_eq!(renewed.pointer("/quote"), None);
+            // An ordinary project law needs no certificate; a wide one does.
+            assert_eq!(crate::law_restore::copy_refusal(&renewed), None);
+            let mut wide = renewed.clone();
+            if let Some(map) = wide.as_object_mut() {
+                map.insert(text("reach"), json!("global"));
+            }
+            assert!(crate::law_restore::copy_refusal(&wide).is_some());
+
+            let outcome = write_retraction_event(&RetractWrite {
+                target_decision_id: source_id.clone(),
+                subject: text("zz-files"),
+                reason: text("no"),
+                retracted_by: text("operator"),
+                authority_source: text("operator"),
+                attested_by: None,
+                relayed_by: None,
+                quote: None,
+            });
+            assert!(matches!(outcome, RetractOutcome::Done));
+            // The filtered row hides from a session its filters refuse, so
+            // the scoped read is checked on the unfiltered one.
+            let (rows, _) = all_decision_rows().expect("the store reads");
+            let rows = if filtered {
+                rows
+            } else {
+                scope_filtered_rows(rows)
+            };
+            let history = history_answer("zz-files", &rows);
+            let lifecycle = history
+                .pointer("/chain")
+                .and_then(Value::as_array)
+                .and_then(|chain| {
+                    chain
+                        .iter()
+                        .find(|r| row_id(r) == source_id)
+                        .and_then(|r| r.pointer("/lifecycle"))
+                });
+            assert_eq!(lifecycle, Some(&json!("retracted")));
+            let restored =
+                crate::law_restore::restored_data(&source_id, &rows, &operator).expect("restores");
+            for (key, value) in fields {
+                if !OWN.contains(&key.as_str()) {
+                    assert_eq!(restored.get(key), Some(value), "restore: {key}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -4360,6 +4592,67 @@ pub(crate) mod scope_tests {
             &Caller::as_authority("chat_attested"),
         );
         assert_eq!(code, 0, "a per-head door subject records: {code}");
+
+        // A role-grant subject is the same kind of machine contract: a first
+        // chat grant over a free scope records with no live law under it.
+        let mut grant_door = door("role-grant:fno-books", "lead-a792");
+        grant_door.quote = Some("promote lead-a792 over fno-books".to_string());
+        let code = record_door_write(
+            grant_door,
+            "lead-a792".to_string(),
+            &Caller::as_authority("chat_attested"),
+        );
+        assert_eq!(code, 0, "a free-scope role grant records: {code}");
+        assert!(env
+            .index_text()
+            .contains("\"subject\":\"role-grant:fno-books\""));
+    }
+
+    /// `autonomy_ask_gate` only asks for `--quote` where `autonomy.mode`
+    /// tells the door to ask (`law_needs_quote`), and `record_door_write`
+    /// itself never calls that gate - every test above drives the write
+    /// directly, with an injected `Caller`, bypassing it exactly like the
+    /// real yolo/ask-allowed modes do. Before `role_grant_quote_gate`
+    /// existed, a role-grant subject's own no-conflict refusal was the only
+    /// thing that still stopped a quote-less chat_attested write in those
+    /// modes; exempting role-grant from that refusal removed it. This test
+    /// drives the write the same quote-less way and checks the dedicated
+    /// gate catches it on its own, with no autonomy-mode setup needed,
+    /// because the gate reads no mode at all.
+    #[test]
+    fn a_role_grant_needs_a_quote_in_every_mode() {
+        let env = DoorEnv::new();
+        crate::paths::pin_test_claims_root(env.0.path());
+        let chat = Caller::as_authority("chat_attested");
+
+        let no_quote = door("role-grant:fno-books", "lead-a792");
+        let code = record_door_write(no_quote, "lead-a792".to_string(), &chat);
+        assert_eq!(code, 3, "no --quote refuses: {code}");
+        assert!(env.index_text().is_empty(), "nothing recorded");
+
+        let mut blank_quote = door("role-grant:fno-books", "lead-a792");
+        blank_quote.quote = Some("   ".to_string());
+        let code = record_door_write(blank_quote, "lead-a792".to_string(), &chat);
+        assert_eq!(code, 3, "a blank --quote refuses: {code}");
+        assert!(env.index_text().is_empty(), "still nothing recorded");
+
+        let mut with_quote = door("role-grant:fno-books", "lead-a792");
+        with_quote.quote = Some("promote lead-a792 over fno-books".to_string());
+        let code = record_door_write(with_quote, "lead-a792".to_string(), &chat);
+        assert_eq!(code, 0, "a real --quote records: {code}");
+        assert!(env
+            .index_text()
+            .contains("\"subject\":\"role-grant:fno-books\""));
+
+        // An operator row proves the user spoke by attended authority alone,
+        // not by a transcribed quote, so the gate stays out of its way.
+        let no_quote_operator = door("role-grant:fno-fnh", "lead-b1");
+        let code = record_door_write(
+            no_quote_operator,
+            "lead-b1".to_string(),
+            &Caller::as_authority("operator"),
+        );
+        assert_eq!(code, 0, "an operator row needs no --quote: {code}");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 The daemon bounds each pass. A pass that always starts at the top never judges
 the end of a list longer than its bound, so each pass starts after the last
-tree the one before it judged. Leftover probe checkouts go first.
+tree the one before it judged. What a dead job of fno left goes first.
 """
 import os
 import subprocess
@@ -113,7 +113,7 @@ def test_a_stuck_judge_costs_one_bound_then_each_tree_is_asked_alone(tmp_path: P
     assert [s.rsplit("/", 1)[-1] for s in singles] == ["a", "b", "c"]
 
 
-def test_only_a_dead_and_old_probe_checkout_is_a_leftover(tmp_path: Path) -> None:
+def test_only_a_dead_and_old_job_checkout_is_a_leftover(tmp_path: Path) -> None:
     tmp = tmp_path.resolve()
     repo = _repo(tmp, ["a"])
     done = subprocess.Popen(["true"])
@@ -121,27 +121,41 @@ def test_only_a_dead_and_old_probe_checkout_is_a_leftover(tmp_path: Path) -> Non
     old, now = (time.time_ns() - 2 * 3600 * 10**9, time.time_ns())
     elsewhere = tmp / "elsewhere"
     elsewhere.mkdir()
+    jobs = tmp / "fno-short"
+    jobs.mkdir()
     dead = tmp / f"fno-probe-root-{done.pid}-{old}"
+    also_dead = [jobs / f"fno-probe-root-{done.pid}-{old + 1}", jobs / "fno-bank-pr-old"]
     kept = [
         tmp / f"fno-probe-root-{os.getpid()}-{old}",
         tmp / f"fno-probe-root-{done.pid}-{now}",
         tmp / f"fno-probe-root-{done.pid}-{old}-x",
         elsewhere / f"fno-probe-root-{done.pid}-{old}",
+        elsewhere / "fno-bank-pr-old-too",
     ]
-    for tree in [dead, *kept]:
+    ours = [jobs / f"fno-probe-root-{os.getpid()}-{old + 1}", jobs / "fno-bank-pr-new", jobs / "ref-main"]
+    for tree in [dead, *also_dead, *kept, *ours]:
         _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    two_days_ago = time.time() - 2 * 86400
+    for tree in [also_dead[1], kept[-1], ours[-1]]:
+        os.utime(tree / ".git", (two_days_ago, two_days_ago))
     # What a killed `git worktree add` leaves: a locked entry and no folder.
     _git(repo, "worktree", "lock", "--reason", "initializing", str(dead))
     subprocess.run(["/bin/rm", "-r", str(dead)], check=True)
 
     dry = _cleanup(repo, tmp)
-    assert [x for x in dry if "probe leftover" in x and str(dead) in x]
+    leftovers = [x.split()[-1] for x in dry if "job leftover" in x]
+    assert sorted(leftovers) == sorted(map(str, [dead, *also_dead]))
+    asked = (tmp / "gate.asked").read_text().splitlines()
+    for tree in ours:
+        assert [x for x in dry if x.startswith("kept (permanent)") and str(tree) in x]
+        assert str(tree) not in asked
     assert str(dead) in _git(repo, "worktree", "list")
 
     _cleanup(repo, tmp, "--apply")
     listed = _git(repo, "worktree", "list", "--porcelain").splitlines()
-    assert f"worktree {dead}" not in listed
-    for tree in kept:
+    for tree in [dead, *also_dead]:
+        assert f"worktree {tree}" not in listed
+    for tree in [*kept, *ours]:
         assert f"worktree {tree}" in listed
 
 

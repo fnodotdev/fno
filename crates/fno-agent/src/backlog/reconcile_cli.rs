@@ -47,13 +47,13 @@ use crate::graph_store::{
 };
 use crate::prove_it_verdicts::{verdict_rows_of, SharedVerdicts};
 
-const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
+const USAGE: &str = "usage: fno backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]";
 
 /// The door owns the help now: the Python parser that rendered the option
 /// surface is deleted with its command. The epilog's reopen pointer survives
 /// verbatim.
 const HELP: &str = "\
-Usage: fno backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]\n\nfno-agent backlog reconcile
+Usage: fno backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]\n\nfno backlog reconcile
 Close open backlog nodes whose PR has merged outside the ship gate.
 
 The completion ritual (stamp plan -> mark node done -> capture follow-ups)
@@ -918,7 +918,7 @@ fn scan_scope(
 /// The checkout the sweep runs in (git toplevel of the cwd), for the
 /// cwd-inside-repo gate.
 fn checkout_root() -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()?;

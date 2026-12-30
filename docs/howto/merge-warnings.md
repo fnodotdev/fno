@@ -21,9 +21,9 @@ A user's decline of a named PR head remains a hold at that head. Status reports 
 
 ## Read the architect judgment
 
-When merge or arm needs a judgment for the current head, the final architect pass runs by default. `architect_misses_plan` names an unmet acceptance criterion. `architect_off_vision` names a project conflict. Each negative judgment quotes its source. Fix the change or use a user-authorized grant for that exact head.
+When merge or arm needs a judgment for the current head, the final architect pass runs by default. `architect_misses_plan` names an unmet acceptance criterion. `architect_off_vision` names a project conflict. `architect_plan_missing` names a bound plan absent from its recorded path and from the project's plans folder. Each holds the merge. Fix the change, restore the plan, or use a user-authorized grant for that exact head.
 
-Status only reads the stored judgment. `architect_not_run` and `architect_unavailable` are warnings. To disable the pass, set `merge.architect.enabled` to `false` in your configuration.
+Status only reads the stored judgment. `architect_not_run` and `architect_unavailable` are warnings. `architect_plan_missing` holds like the other two judgment codes. To disable the pass, set `merge.architect.enabled` to `false` in your configuration.
 
 ## Merge time and another running flow
 

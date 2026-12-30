@@ -93,9 +93,7 @@ pub(crate) fn spawn_bounded_auth(
     auth: AppAuth,
     env: &[(&str, &str)],
 ) -> Result<(std::process::Child, bool), std::io::ErrorKind> {
-    let mut cmd = crate::pr_status::quota::helper_command(bin);
-    cmd.args(args);
-    cmd.current_dir(cwd);
+    let mut cmd = crate::pr_status::quota::helper_command(bin, args, cwd);
     cmd.envs(env.iter().copied());
     let injected = match auth {
         AppAuth::Default => crate::github_app::inject(&mut cmd, bin),
@@ -155,6 +153,38 @@ pub(crate) fn kill_process_group(child: &mut std::process::Child) {
     killpg(Pid::from_child(child).as_raw());
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Whether `child` has exited, read without reaping it. `waitid` with
+/// `WNOWAIT` leaves the exited leader a zombie, so its pid and group id stay
+/// reserved until the caller's own wait, and a group kill in that window
+/// cannot reach a process that reused the id. EINTR reads as "not yet" and
+/// the next poll asks again: the capture core kills the group on an `Err`,
+/// and a stray signal must not kill a running merge. ECHILD stays an error.
+pub(crate) fn exited_unreaped(child: &std::process::Child) -> std::io::Result<bool> {
+    // SAFETY: siginfo_t is plain old data, and all zeroes is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let pid: libc::id_t = Pid::from_child(child).as_u32();
+    // SAFETY: `info` is a live siginfo_t that waitid writes through the
+    // pointer; WNOWAIT leaves the child waitable.
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return match err.kind() {
+            std::io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(err),
+        };
+    }
+    // SAFETY: waitid returned 0, so `info` holds the child's exit record or,
+    // under WNOHANG with nothing to report, the zeroes it started with.
+    Ok(unsafe { info.si_pid() } != 0)
 }
 
 #[cfg(test)]

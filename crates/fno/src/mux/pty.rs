@@ -13,6 +13,7 @@ use crate::pid::Pid;
 #[allow(unused_imports)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::shell_init::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
+use fno_agent::spawn::subprocess_ask::kernel_nofile_cap;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -386,6 +387,11 @@ pub struct LocalPty {
     input_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
     exit_note: Mutex<Option<String>>,
+    // The raw code behind `exit_note`'s formatted string, cached at the same
+    // moment (`is_child_alive`): `Some(0)` success, `Some(n)` failure, `None`
+    // while still alive OR force-killed before it exited on its own (the
+    // latter is reported unknown, never success, by `PtyShell::exit_code`).
+    exit_code: Mutex<Option<i32>>,
     reader_done: Arc<AtomicBool>,
     // Shell-integration rc temp dir, held purely for cleanup (RAII): dropped
     // when the pane closes / the server exits. `None` for non-shell / off panes.
@@ -604,6 +610,8 @@ impl LocalPty {
                         .to_string()
                         .replace("Exited with code ", "exit code ")
                 });
+                let mut code = self.exit_code.lock().unwrap_or_else(|e| e.into_inner());
+                code.get_or_insert_with(|| status.exit_code() as i32);
                 false
             }
             Ok(None) => true,
@@ -622,6 +630,13 @@ impl LocalPty {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The raw code behind [`Self::exit_note`]. `None` while the child is
+    /// still alive, or if it was force-killed before `is_child_alive` ever
+    /// observed it exit on its own.
+    pub fn exit_code(&self) -> Option<i32> {
+        *self.exit_code.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// True only after the child is dead and the PTY reader has enqueued every
@@ -654,6 +669,16 @@ impl PtyShell {
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
                 .map(|code| format!("exit code {code}")),
+        }
+    }
+
+    /// The raw code behind [`Self::exit_note`]. `None` while the child is
+    /// still alive, or for a keeper whose socket died without ever relaying
+    /// an `Exited` frame (the lost-keeper case: unknown, never success).
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            PtyShell::Local(local) => local.exit_code(),
+            PtyShell::Keeper(keeper) => *keeper.exit_code.lock().unwrap_or_else(|e| e.into_inner()),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -874,7 +899,14 @@ impl PtyShell {
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), PtyError> {
         match self {
             PtyShell::Local(local) => local.write_input(bytes),
-            PtyShell::Keeper(keeper) => keeper.send_frame(keeper_frame_input(bytes)),
+            PtyShell::Keeper(keeper) => {
+                // The turn hook reads this stamp's age to tell apart two agent
+                // TUIs that share a folder. A failed write only loses that.
+                if bytes.contains(&b'\r') {
+                    std::fs::write(keeper.sock_path.with_extension("submit"), b"\r").ok();
+                }
+                keeper.send_frame(keeper_frame_input(bytes))
+            }
         }
     }
 
@@ -1064,6 +1096,10 @@ pub fn keeper_sockets(session: &str) -> Vec<(u64, PathBuf)> {
             continue;
         };
         let Some(stem) = name.strip_suffix(".sock") else {
+            // A keeper unlinks its socket at exit and leaves the submit stamp.
+            if name.ends_with(".submit") && !entry.path().with_extension("sock").exists() {
+                std::fs::remove_file(entry.path()).ok();
+            }
             continue;
         };
         if let Some(key) = pane_key_of(stem, session) {
@@ -1291,10 +1327,15 @@ fn launch_keeper(
 }
 
 /// One wall-clock bound over the whole handshake (connect, Identify, ring
-/// drain), shared by the spawn road and the adopt road. A wedged or chatty
-/// keeper parks the startup thread for at most this long, then the caller
-/// moves on to the next socket.
+/// drain), shared by the spawn road and the adopt road. A wedged keeper
+/// parks the startup thread for at most this long, then the caller moves on
+/// to the next socket. A chatty one is cut off by `KEEPER_DRAIN_CAP` first.
 const KEEPER_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+/// The ring drain's own cap, counted from the Identify reply. A child that
+/// prints without a quiet gap would otherwise hold each adoption for the
+/// whole deadline; whatever arrives later reaches the pane through the
+/// reader thread, which the leftover frame bytes seed.
+const KEEPER_DRAIN_CAP: std::time::Duration = std::time::Duration::from_millis(500);
 /// After the Identify reply, drain ring Output until this much silence -
 /// the replay is finite and arrives in one burst.
 fn keeper_handshake_quiet() -> std::time::Duration {
@@ -1464,8 +1505,10 @@ fn keeper_handshake(
         buf.extend_from_slice(&read_buf[..n]);
     };
     // Phase 2: the ring replay follows the reply in one burst; drain until
-    // `quiet` of silence, but never past the deadline even when the child
-    // prints without pause.
+    // `quiet` of silence. A child that prints without pause ends the drain
+    // at the cap instead of failing the adoption.
+    let drain_deadline = hand_deadline.min(std::time::Instant::now() + KEEPER_DRAIN_CAP);
+    let drain_left = || drain_deadline.checked_duration_since(std::time::Instant::now());
     'drain: loop {
         'frames: loop {
             match keeper_decode(&buf) {
@@ -1483,20 +1526,12 @@ fn keeper_handshake(
                 }
             }
         }
-        let Some(left) = time_left() else {
-            return Err(expired());
+        let Some(left) = drain_left() else {
+            break;
         };
         set_keeper_timeout(&stream, Some(left.min(quiet)))?;
         let n = match stream.read(&mut read_buf) {
-            Ok(0) => break,
-            // The quiet window closing ends the drain; only a spent deadline
-            // is fatal.
-            Err(_) => {
-                if time_left().is_none() {
-                    return Err(expired());
-                }
-                break;
-            }
+            Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
         buf.extend_from_slice(&read_buf[..n]);
@@ -1850,33 +1885,6 @@ fn target_fd_limit(
     (target > soft).then_some(target)
 }
 
-/// macOS reports an infinite hard limit even though the kernel enforces a
-/// finite per-process maximum. Read that installable ceiling directly.
-#[cfg(target_vendor = "apple")]
-fn fd_cap() -> Option<libc::rlim_t> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_MAXFILESPERPROC];
-    let mut cap: libc::c_int = 0;
-    let mut cap_len = std::mem::size_of_val(&cap);
-    // SAFETY: `mib` names one integer sysctl and the output buffer is a live
-    // `c_int` whose exact size is supplied through `cap_len`.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
-            &mut cap as *mut _ as *mut libc::c_void,
-            &mut cap_len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0 && cap > 0).then_some(cap as libc::rlim_t)
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn fd_cap() -> Option<libc::rlim_t> {
-    None
-}
-
 fn fd_limits() -> Result<(libc::rlim_t, libc::rlim_t), std::io::Error> {
     let mut limits = std::mem::MaybeUninit::<libc::rlimit>::uninit();
     // SAFETY: `getrlimit` initializes the supplied `rlimit` on success.
@@ -1908,7 +1916,7 @@ fn count_open_fds(limit: libc::rlim_t) -> usize {
 /// value in place of the kernel's answer.
 pub fn raise_fd_limit() -> Result<Option<(libc::rlim_t, libc::rlim_t)>, std::io::Error> {
     let (before, hard) = fd_limits()?;
-    let Some(target) = target_fd_limit(before, hard, fd_cap()) else {
+    let Some(target) = target_fd_limit(before, hard, kernel_nofile_cap()) else {
         return Ok(None);
     };
     let limits = libc::rlimit {
@@ -2195,13 +2203,33 @@ impl Drop for ShellRc {
     }
 }
 
-/// Probe one keeper socket with a short timeout and return its Identify
-/// reply (keeper pid, child pid, argv, cwd). `None` = nothing lives behind
-/// the socket, or it never answered inside the bound. Shared by
-/// `pane keeper list` and the kill policy's kept/unkept measurement.
-pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
+/// What one keeper socket answered. `Gone`: nothing listens behind it, so no
+/// session runs there. `Silent`: something connected or the connect failed for
+/// another reason, and no Identify reply came inside the bound, so the keeper
+/// may still run its session. Only `Gone` rules a keeper out.
+pub enum KeeperProbe {
+    Gone,
+    Silent,
+    Reply(serde_json::Value),
+}
+
+pub fn keeper_probe(sock: &std::path::Path) -> KeeperProbe {
+    match std::os::unix::net::UnixStream::connect(sock) {
+        Ok(stream) => keeper_identify_over(stream).map_or(KeeperProbe::Silent, KeeperProbe::Reply),
+        Err(e) if stale_connect(&e) || e.kind() == std::io::ErrorKind::NotFound => {
+            KeeperProbe::Gone
+        }
+        Err(_) => KeeperProbe::Silent,
+    }
+}
+
+/// One Identify probe over an ALREADY-CONNECTED keeper stream, with the same
+/// short timeouts. Shared with `pane keeper list` and the host-wide pane
+/// list, which probe sockets they connected themselves.
+pub(crate) fn keeper_identify_over(
+    mut stream: std::os::unix::net::UnixStream,
+) -> Option<serde_json::Value> {
     use std::io::{Read as _, Write as _};
-    let mut stream = std::os::unix::net::UnixStream::connect(sock).ok()?;
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(750)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(750)));
     stream.write_all(&keeper_frame_identify()).ok()?;
@@ -2371,6 +2399,7 @@ fn wire(
         input_tx,
         child: Mutex::new(child),
         exit_note: Mutex::new(None),
+        exit_code: Mutex::new(None),
         reader_done,
         _shell_rc: shell_rc,
     })
@@ -2505,6 +2534,70 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(pane.exit_note().as_deref(), Some("exit code 12"));
+        assert_eq!(pane.exit_code(), Some(12));
+        server.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn adopt_readopts_a_pane_that_prints_without_pause() {
+        let path = std::env::temp_dir().join(format!("keeper-busy-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 5];
+            stream.read_exact(&mut request).unwrap();
+            let reply = keeper_encode(
+                KEEPER_TAG_IDENTIFY_REPLY,
+                br#"{"v":1,"child_pid":123,"subscriber":true}"#,
+            );
+            stream.write_all(&reply).unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let mut late_sent = false;
+            while std::time::Instant::now() < end {
+                let chunk: &[u8] = if !late_sent && go_rx.try_recv().is_ok() {
+                    late_sent = true;
+                    b"LATE"
+                } else {
+                    b"."
+                };
+                if stream
+                    .write_all(&keeper_encode(KEEPER_TAG_OUTPUT, chunk))
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(4096);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let started = std::time::Instant::now();
+        let adopted = adopt_keeper_socket(&path, 9, out_tx, exit_tx).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1500),
+            "drain held the adoption for {:?}",
+            started.elapsed()
+        );
+        let KeeperAdopt::Adopted(a) = adopted else {
+            panic!("a busy pane must be adopted");
+        };
+        assert!(!a.ring.is_empty());
+        go_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut late = false;
+        while !late && std::time::Instant::now() < deadline {
+            while let Ok((_, chunk)) = out_rx.try_recv() {
+                if matches!(chunk, PaneChunk::Output(b) if b == b"LATE") {
+                    late = true;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(late, "a byte sent after the drain must reach out_tx");
+        drop(a);
         server.join().unwrap();
         let _ = std::fs::remove_file(path);
     }
@@ -2521,6 +2614,79 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(pane.exit_note().as_deref(), Some("exit code 2"));
+        assert_eq!(pane.exit_code(), Some(2));
+    }
+
+    #[test]
+    fn lost_keeper_socket_reads_exited_with_no_exit_code() {
+        // The socket dies with no `KEEPER_TAG_EXITED` frame - a lost keeper,
+        // never a finished child. `exit_code()` must stay `None` so the wait
+        // path reports `Unknown`, never a default `Success`.
+        let (peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let keeper = KeeperPty::for_test(stream, None);
+        drop(peer);
+        let pane = PtyShell::Keeper(keeper);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while pane.is_child_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !pane.is_child_alive(),
+            "the dropped socket must read as exited"
+        );
+        assert_eq!(pane.exit_note(), None);
+        assert_eq!(pane.exit_code(), None);
+    }
+
+    #[test]
+    fn local_pty_exit_code_distinguishes_success_from_failure() {
+        // The LocalPty fallback path (no keeper): the raw code behind
+        // `exit_note`, cached at the same `is_child_alive` call.
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let ok = PtyShell::spawn_cmd(
+            &[
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "exit 0".to_string(),
+            ],
+            24,
+            80,
+            None,
+            "main",
+            0,
+            tx,
+            exit_tx,
+        )
+        .expect("a real shell must spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while ok.is_child_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(ok.exit_code(), Some(0));
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let failed = PtyShell::spawn_cmd(
+            &[
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "exit 7".to_string(),
+            ],
+            24,
+            80,
+            None,
+            "main",
+            1,
+            tx,
+            exit_tx,
+        )
+        .expect("a real shell must spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while failed.is_child_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(failed.exit_code(), Some(7));
     }
 
     #[test]

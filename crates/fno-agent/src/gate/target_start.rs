@@ -84,10 +84,36 @@ struct Args {
     steps: bool,
 }
 
-fn append_advisory_init_flag(init_args: &mut Vec<String>, advisory: bool) {
-    if advisory {
-        init_args.push("--advisory".into());
+/// The argv both start sites hand to init. Only a typed `--size` goes through.
+/// The node's own size does not: init turns size S into `no_external`, and the
+/// stop gate then skips outside reviews.
+fn init_args(node: &str, args: &Args, plan_path: Option<&str>, model: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = vec!["--input".into(), node.to_string()];
+    let valued = [
+        ("--plan-path", plan_path.map(str::to_string)),
+        ("--size", args.size.clone()),
+        ("--model", model.map(str::to_string)),
+        ("--harness", args.harness.clone()),
+        ("--deliverables", args.deliverables.map(|n| n.to_string())),
+    ];
+    for (flag, value) in valued {
+        if let Some(value) = value {
+            out.extend([flag.to_string(), value]);
+        }
     }
+    let switches = [
+        ("--beastmode", args.beastmode),
+        ("--no-merge", args.no_merge),
+        ("--advisory", args.advisory),
+        ("--steps", args.steps),
+    ];
+    out.extend(
+        switches
+            .into_iter()
+            .filter(|(_, on)| *on)
+            .map(|(flag, _)| flag.to_string()),
+    );
+    out
 }
 
 fn parse_args(rest: &[String]) -> Result<Args, Fail> {
@@ -208,7 +234,11 @@ pub fn run(rest: &[String]) -> i32 {
     let deadline = Instant::now() + std::time::Duration::from_secs(START_DEADLINE_S);
     match run_body(&args, deadline) {
         Ok(code) => code,
-        Err(f) => finish_fail(&f),
+        Err(f) => {
+            let code = finish_fail(&f);
+            eprintln!("{}", crate::target_orient::refused_lines(&f.message));
+            code
+        }
     }
 }
 
@@ -249,11 +279,9 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         }
         if receipt.verdict == "refused" || (receipt.verdict == "forked" && is_linked_worktree(&cwd))
         {
-            if let Some(next) = &receipt.next {
-                eprintln!("next: {next}");
-            }
+            let next = receipt.next.as_ref().map(|next| format!("next: {next}"));
             return Err(Fail {
-                message: String::new(),
+                message: next.unwrap_or_default(),
                 code: receipt.exit_code(),
             });
         }
@@ -293,6 +321,9 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             ));
         }
         println!("already isolated at {}; nothing created.", cwd.display());
+        // fno's own files must never dirty this tree either: the common-dir
+        // write covers every worktree of this repository.
+        super::exclude::ensure(&cwd);
         // Receipt-only here: nothing branches off the base on this path, so an
         // unresolvable remote degrades to the in-place spelling instead of
         // refusing a bind the tree does not need the ref for.
@@ -333,6 +364,11 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         )));
     };
     let repo_root = PathBuf::from(repo_root_s);
+    // fno's own files must never dirty this tree: register the ignore
+    // patterns in the common dir so every worktree, created or existing,
+    // hides them from git status. A push without a start still calls the
+    // same helper itself.
+    super::exclude::ensure(&repo_root);
     // One graph read feeds the slug resolution, the find, and the hold
     // notice. An unreadable graph on a node-shaped argument still refuses:
     // the node row carries the containment redirect, so a start that cannot
@@ -386,6 +422,18 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         request_codex_native_handoff(&repo_root, &node, &base, deadline);
     }
 
+    // Init refuses without its helper, and a refusal after the claim would
+    // leave the node held. Ask first.
+    if !crate::target_init::resolve_init_script().is_file() {
+        return Err(fail_code(
+            &format!(
+                "fno do target start: needs the footnote plugin (skills + hooks): {} \
+                 Nothing was claimed.",
+                crate::target_init::NO_PLUGIN_FILES
+            ),
+            2,
+        ));
+    }
     // Claim the node BEFORE the slow allocation steps (ensure, setup hook,
     // init): the 2026-10-17 incident killed init at the 540s bound and left a
     // half-made worktree with no claim and no manifest, so a re-dispatch read
@@ -594,9 +642,7 @@ fn stage_timeout_exit(step: &str, extra: &str) -> ! {
 
 /// `git -C <cwd> <args>` stdout, trimmed, or None (the `_git_out` twin).
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -745,8 +791,8 @@ fn refresh_remote(cwd: &Path, remote: &str) -> (bool, String) {
             return (false, TIMED_OUT.to_string());
         }
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(cwd).args(["fetch", "--quiet", remote]);
+    let mut cmd = fno_proto::git::git_at(cwd);
+    cmd.args(["fetch", "--quiet", remote]);
     let out = crate::bounded_cmd::output_with_timeout_result(cmd, REMOTE_FETCH_BUDGET_S);
     match out {
         Err(e) => (false, e.to_string()),
@@ -854,7 +900,7 @@ fn run_setup_worktree_hook(repo_root: &Path, worktree_path: &Path) -> (i32, Stri
 /// The manifest for a worktree: the worktree slice of the space when that
 /// exists, else the checkout-local `.fno/target-state.md`, else None. A
 /// symlinked manifest reads as absent (the init helper owns that file).
-fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
     let space = crate::paths::worktree_space_dir(wt_path).join("target-state.md");
     if space.is_file() && !space.is_symlink() {
         return Some(space);
@@ -1486,6 +1532,33 @@ fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
     }
 }
 
+/// The same successor write for a claude successor the caller proved from
+/// its transcript lineage, not from a node claim it holds. `Ok(false)` when
+/// the manifest names another session.
+pub(crate) fn rebind_manifest_to(
+    manifest: &Path,
+    predecessor: &str,
+    successor: &str,
+    pid: Option<u32>,
+) -> std::io::Result<bool> {
+    let Some(_lock) = crate::claim_cli::manifest_refresh::lock_manifest(manifest) else {
+        return Err(std::io::Error::other("the manifest stayed locked"));
+    };
+    let content = std::fs::read_to_string(manifest)?;
+    let Some(out) = rebind_manifest_content_for_successor(
+        &content,
+        predecessor,
+        successor,
+        "claude_session_id",
+        pid,
+        &crate::daemon::now_rfc3339_like(),
+    ) else {
+        return Ok(false);
+    };
+    crate::claim_cli::manifest_refresh::atomic_write(manifest, &out)?;
+    Ok(true)
+}
+
 /// `(verdict, state word, record)` for `node:<id>` from THIS session's view:
 /// verdict in {ours, foreign_live, dead_predecessor, free}. Liveness is
 /// pid-based, so a busy owner whose TTL lapsed still reads live. Read-only;
@@ -1529,7 +1602,8 @@ fn print_foreign_holder_park(node_id: &str, rec: &crate::claims::ClaimRecord, wt
          \x20 {holder} (pid={pid}, host={host}).\n\
          \x20 Refusing to displace a live claim (a shared git index would corrupt both sessions).\n\
          \x20 If this is your session, cd {wt} to resume from there;\n\
-         \x20 otherwise wait for it to release the claim, or pick another node.",
+         \x20 otherwise wait for it to release the claim, or pick another node.\n\
+         \x20 If that session is dead: fno agent claim release node:{node_id} --force --reason \"...\"",
         holder = rec.holder,
         pid = rec.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
         host = rec.host,
@@ -1634,6 +1708,10 @@ fn bind_worktree(
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "?".to_string());
         println!(
+            "{}",
+            crate::target_orient::report(wt_path, crate::target_orient::Entry::Own)
+        );
+        println!(
             "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}  {}",
             wt_path.display(),
             truthful_base(wt_path, base_label, false),
@@ -1682,6 +1760,10 @@ fn bind_worktree(
     } else {
         format!("successor took over from {prior}")
     };
+    println!(
+        "{}",
+        crate::target_orient::report(wt_path, crate::target_orient::Entry::Takeover)
+    );
     println!(
         "worktree={}  base={}  node=reacquired ({outcome_note})",
         wt_path.display(),
@@ -1743,6 +1825,14 @@ fn reacquire_node_claim(node_id: &str, wt_path: &Path) -> Result<(), Fail> {
     } else {
         opts.pid_unavailable = true;
     }
+    if let Some((record, why)) = codex_holder_still_runs(&key, &holder) {
+        print_foreign_holder_park(node_id, &record, wt_path);
+        eprintln!("  {why}");
+        return Err(Fail {
+            message: String::new(),
+            code: 1,
+        });
+    }
     match crate::claims::acquire(&key, &holder, opts) {
         crate::claims::AcquireOutcome::Acquired(_) => Ok(()),
         crate::claims::AcquireOutcome::HeldByOther { holder, pid, host } => {
@@ -1767,6 +1857,33 @@ fn reacquire_node_claim(node_id: &str, wt_path: &Path) -> Result<(), Fail> {
              it (fno agent claim release {key} --force -R <why>) and retry."
         ))),
     }
+}
+
+/// The record and reason when another codex session holds `key` and may still
+/// run. A codex server can keep a thread after its window died, so the claim
+/// verdict alone does not free it. An unreadable row is the acquire's to report.
+fn codex_holder_still_runs(
+    key: &str,
+    holder: &str,
+) -> Option<(crate::claims::ClaimRecord, String)> {
+    let record = crate::claim_store::read(key, None).ok().flatten()?;
+    let codex = record
+        .harness
+        .as_deref()
+        .is_some_and(|h| h.eq_ignore_ascii_case("codex"));
+    if !codex
+        || record.holder == holder
+        || !crate::claims::is_same_machine(&record.host, record.machine_id.as_deref())
+    {
+        return None;
+    }
+    let session = record.session_id.as_deref().filter(|s| !s.is_empty())?;
+    // A launch window names its worker and carries its dispatcher's session.
+    if record.holder != format!("target-session:{session}") {
+        return None;
+    }
+    let why = crate::session_holder::live_refusal("codex", session)?;
+    Some((record, why))
 }
 
 /// The `(key, holder)` start holds while the allocation steps run.
@@ -1828,7 +1945,7 @@ fn release_early_claim(claim: &Option<EarlyClaim>) {
 
 /// The minimal record shape the park printer reads, for a holder named by an
 /// acquire refusal rather than read off disk.
-fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
+pub(super) fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
     crate::claims::ClaimRecord {
         schema_version: 1,
         key: key.to_string(),
@@ -1861,25 +1978,16 @@ fn takeover_refusal(node: &str, wt_path: &Path, manifest: &Path) -> Option<Strin
             verdict.detail
         ));
     }
-    let content = std::fs::read_to_string(manifest).unwrap_or_default();
-    let field = |key: &str| crate::hook::stop::first_raw_field(&content, &[key]);
-    let Some(session) = field("harness_session_id") else {
+    let Some((session, record)) = super::predecessor::manifest_owner(manifest, node) else {
         return Some(
             "it has unfinished work and its manifest names no session. A human must \
              clear it, then retry."
                 .to_string(),
         );
     };
-    let holder = format!("target-session:{session}");
-    if session_holder().as_deref() == Some(holder.as_str()) {
+    if session_holder().as_deref() == Some(record.holder.as_str()) {
         return None;
     }
-    let record = crate::claims::ClaimRecord {
-        holder,
-        session_id: Some(session.clone()),
-        harness: field("harness"),
-        ..placeholder_record(&format!("node:{node}"))
-    };
     super::predecessor::hold(&record, &session, wt_path).map(|why| {
         format!(
             "it holds unfinished work of session {session}, and {why}. Nothing was \
@@ -2546,32 +2654,7 @@ fn start_codex_native(
         args.harness.as_deref(),
         args.harness.is_some(),
     );
-    let mut init_args: Vec<String> = vec!["--input".into(), node.to_string()];
-    if let Some(p) = plan_path {
-        init_args.extend(["--plan-path".into(), p.to_string()]);
-    }
-    if let Some(size) = &args.size {
-        init_args.extend(["--size".into(), size.clone()]);
-    }
-    if let Some(m) = &resolved_model {
-        init_args.extend(["--model".into(), m.clone()]);
-    }
-    if let Some(h) = &args.harness {
-        init_args.extend(["--harness".into(), h.clone()]);
-    }
-    if args.beastmode {
-        init_args.push("--beastmode".into());
-    }
-    if args.no_merge {
-        init_args.push("--no-merge".into());
-    }
-    append_advisory_init_flag(&mut init_args, args.advisory);
-    if let Some(n) = args.deliverables {
-        init_args.extend(["--deliverables".into(), n.to_string()]);
-    }
-    if args.steps {
-        init_args.push("--steps".into());
-    }
+    let init_args = init_args(node, args, plan_path, resolved_model.as_deref());
     let code = run_bounded_init(&init_args, cwd, deadline, node)?;
     if code != 0 {
         return Err(fail_code(
@@ -2670,9 +2753,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              expected detached HEAD or {branch}."
         )));
     }
-    let dirty = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let dirty = fno_proto::git::git_at(cwd)
         .args(["status", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     match dirty {
@@ -2692,10 +2773,10 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
              to claim an arbitrary branch."
         )));
     }
-    let switched = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["switch", "-c", &branch, &base])
+    let switched = fno_proto::git::git_at(cwd)
+        // --quiet: the list of local changes would read the new tree under
+        // settings that were made for the old one.
+        .args(["switch", "--quiet", "-c", &branch, &base])
         .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}
@@ -2916,34 +2997,7 @@ fn init_from_worktree(
         args.harness.as_deref(),
         args.harness.is_some(),
     );
-    let mut init_args: Vec<String> = vec!["--input".into(), node.to_string()];
-    if args.no_merge {
-        init_args.push("--no-merge".into());
-    }
-    append_advisory_init_flag(&mut init_args, args.advisory);
-    if let Some(p) = plan_path {
-        init_args.extend(["--plan-path".into(), p.to_string()]);
-    }
-    if let Some(size) = &args.size {
-        init_args.extend(["--size".into(), size.clone()]);
-    }
-    if let Some(m) = &model {
-        init_args.extend(["--model".into(), m.clone()]);
-    }
-    if let Some(h) = &args.harness {
-        init_args.extend(["--harness".into(), h.clone()]);
-    }
-    if args.beastmode {
-        init_args.push("--beastmode".into());
-    }
-    if let Some(n) = args.deliverables {
-        init_args.extend(["--deliverables".into(), n.to_string()]);
-    }
-    // The real --steps flag: forwarded so init stamps the stop gate's steps
-    // mode. No environment variable ahead of it.
-    if args.steps {
-        init_args.push("--steps".into());
-    }
+    let init_args = init_args(node, args, plan_path, model.as_deref());
     let code = run_bounded_init(&init_args, wt_path, deadline, node)?;
     if code != 0 {
         if created_this_run && !in_place {

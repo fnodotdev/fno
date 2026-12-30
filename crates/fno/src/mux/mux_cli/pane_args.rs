@@ -85,6 +85,80 @@ session whose server did not answer; each row's `state` reads `live`, \
 (session, pane, state, holder, ...), not the single-session PaneInfo shape, \
 so a `--json` consumer keys on the union fields alone.";
 
+/// `pane wait`'s own exit-detail line, plus the one case it cannot answer:
+/// a thread worker's pane rarely exits when ITS task finishes (the harness
+/// idles for the next turn), so an exit is never proof of a finished task
+/// there - only of the pane's own child.
+pub const PANE_WAIT_EXIT_HELP: &str = "pane wait's `exited` outcome names what it actually saw. \
+`exit_status` is `success`, `failure` (with `exit_code`), or `unknown`. `unknown` covers a closed \
+pane, a lost keeper, or a server that went away mid-wait. It is never reported as success. The \
+process exit code stays 12 in all three. Scripts keep working. The detail rides beside it in \
+--json and the plain line. A thread worker has another completion surface. Its pane's child, the \
+harness loop, usually keeps running after the worker's own task is done. So `pane wait`'s exit \
+never proves that task finished. Read `fno agent fleet feed` or the node's own state for that.";
+
+/// The word (+ code, for a failure) behind a `PaneExited` outcome. A missing
+/// `exit_detail` (older server, or genuinely never learned) reads the same
+/// as an explicit `Unknown` - never as success. `wait_exit_code` is
+/// unchanged by this: every case here still exits 12.
+pub fn pane_exit_fields(detail: Option<PaneExitDetail>) -> (&'static str, Option<i32>) {
+    match detail {
+        Some(PaneExitDetail::Success) => ("success", None),
+        Some(PaneExitDetail::Failure(code)) => ("failure", Some(code)),
+        Some(PaneExitDetail::Unknown) | None => ("unknown", None),
+    }
+}
+
+/// `ServerMsg::WaitDone`'s whole reply, `--json` or plain: the word, the
+/// `PaneExited` exit detail beside it, and the `--command-done` degradation
+/// note. Printing, not returning, because every other reply arm in
+/// `render_reply` also prints directly - a returned `String` here would be
+/// the one outlier.
+pub fn render_wait_done(
+    json: bool,
+    outcome: WaitOutcome,
+    exit_detail: Option<PaneExitDetail>,
+    command_done_requested: bool,
+) {
+    let word = match outcome {
+        WaitOutcome::Quiet => "quiet",
+        WaitOutcome::Matched => "matched",
+        WaitOutcome::Timeout => "timeout",
+        WaitOutcome::PaneExited => "exited",
+        WaitOutcome::CommandDone { .. } => "command-done",
+    };
+    // --command-done that settled some other way = the pane emitted no
+    // OSC 133 D (markerless); surface the degradation, never silently.
+    let degraded = command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
+    let pane_exited = matches!(outcome, WaitOutcome::PaneExited);
+    let (exit_status, exit_code) = pane_exit_fields(exit_detail);
+    if json {
+        let mut obj = serde_json::Map::new();
+        obj.insert("outcome".to_string(), serde_json::json!(word));
+        if let WaitOutcome::CommandDone { exit } = outcome {
+            obj.insert("exit".to_string(), serde_json::json!(exit));
+        }
+        if pane_exited {
+            obj.insert("exit_status".to_string(), serde_json::json!(exit_status));
+            obj.insert("exit_code".to_string(), serde_json::json!(exit_code));
+        }
+        if degraded {
+            obj.insert(
+                "degraded".to_string(),
+                serde_json::json!("no OSC 133 markers; settled by quiet/timeout"),
+            );
+        }
+        println!("{}", serde_json::Value::Object(obj));
+    } else if pane_exited {
+        match exit_code {
+            Some(code) => println!("{word} ({exit_status} {code})"),
+            None => println!("{word} ({exit_status})"),
+        }
+    } else {
+        println!("{word}");
+    }
+}
+
 /// The pane loops' token strings: a non-UTF-8 token is the old refusal,
 /// never a silent drop.
 fn sargs_of(args: &[OsString]) -> Result<Vec<String>, String> {
@@ -1001,5 +1075,27 @@ mod tests {
                 ..
             } if argv == &["codex"]
         ));
+    }
+
+    #[test]
+    fn pane_exit_fields_tells_success_failure_and_unknown_apart() {
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Success)),
+            ("success", None)
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Failure(17))),
+            ("failure", Some(17))
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Unknown)),
+            ("unknown", None)
+        );
+        // A missing detail (older server, or genuinely never learned) reads
+        // the same as an explicit `Unknown` - never as success.
+        assert_eq!(pane_exit_fields(None), ("unknown", None));
+        // `wait_exit_code` stays 12 for `PaneExited` regardless of detail:
+        // no script reading the process exit code breaks.
+        assert_eq!(wait_exit_code(WaitOutcome::PaneExited), EXIT_WAIT_EXITED);
     }
 }

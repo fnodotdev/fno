@@ -16,11 +16,13 @@ pub(crate) enum Lane {
 
 pub(crate) fn lane(name: &str) -> Lane {
     match name {
-        "mail_arm" | "worker_wake" | "lead_wake" | "codex_watch" | "ci_cadence"
-        | "watch_expiry" | "help_router" | "notice_route" | "first_check" | "spawn_watch"
-        | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop" | "backlog_share"
-        | "lease_heartbeat" | "battery_save" | "trust_sweep" | "terminal_stop" | "scrape"
-        | "tool_activity" | "liveness_sweep" | "build_marks" => Lane::Wake,
+        "mail_arm" | "mail_handover" | "worker_wake" | "lead_wake" | "codex_watch"
+        | "ci_cadence" | "watch_expiry" | "help_router" | "notice_route" | "first_check"
+        | "spawn_watch" | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop"
+        | "backlog_share" | "lease_heartbeat" | "battery_save" | "trust_sweep"
+        | "terminal_stop" | "scrape" | "tool_activity" | "liveness_sweep" | "build_marks" => {
+            Lane::Wake
+        }
         "board_render_arm" | "usage_report" | "usage_events" | "eval_events" | "otlp_export"
         | "evals_labels" | "evals_traces" | "lead_eval" => Lane::Background,
         // Unknown arms retain exact reads until their effects have been reviewed.
@@ -273,9 +275,13 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         // These carry questions and answers to and from the user.
         "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
         | "question_sweep" => MINUTE,
-        // The idle alarm fires at two hours, and finished sessions hold their
-        // memory until they retire.
-        "pr_idle" | "retirement_sweep" => 120 * MINUTE,
+        // The idle alarm fires at two hours.
+        "pr_idle" => 120 * MINUTE,
+        // A finished session's row waits here. The gc stage's own launch
+        // count is cut (prefetch_open_pr_reads batches by repo identity,
+        // not by the raw cwd every worktree already differs on), so a
+        // pass every 600s fits the 0.40-core target.
+        "retirement_sweep" | "roster_sweep" => 10 * MINUTE,
         // The low-disk check and the hourly build cap run in this pass.
         "worktree_sweep" => 120 * MINUTE,
         "park_sweep" => 30 * MINUTE,
@@ -436,6 +442,31 @@ pub(crate) fn thread_cpu_ns() -> Option<u64> {
     {
         None
     }
+}
+
+/// The calling thread's cpu plus the cpu its pass has inherited from
+/// workers so far. `Pass::inherit` workers add their thread time to the
+/// pass counter when their thread ends, so a stage that joins workers
+/// sees their time in this total. A caller without a cpu clock starts
+/// from `None`, and [`cpu_ms_since`] reads a missing clock as 0.
+pub(crate) fn stage_cpu_ns() -> Option<u64> {
+    let own = thread_cpu_ns()?;
+    let inherited = CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .map(|context| context.0.cpu.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    Some(own.saturating_add(inherited.unwrap_or(0)))
+}
+
+/// Milliseconds of cpu since `start`, for a stage or part clock. A missing
+/// clock on either side reads 0: the row then carries the wall ms alone.
+pub(crate) fn cpu_ms_since(start: Option<u64>) -> u64 {
+    start
+        .zip(stage_cpu_ns())
+        .map(|(start, end)| end.saturating_sub(start) / 1_000_000)
+        .unwrap_or(0)
 }
 
 pub(crate) struct Pass {
@@ -614,7 +645,8 @@ mod tests {
             ("question_stamp", 1, 60),
             ("question_judge", 3_600, 3_600),
             ("pr_idle", 900, 7_200),
-            ("retirement_sweep", 300, 7_200),
+            ("retirement_sweep", 300, 600),
+            ("roster_sweep", 300, 600),
             ("worktree_sweep", 600, 7_200),
             ("park_sweep", 600, 1_800),
             ("machine_watch", 300, 900),

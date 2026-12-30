@@ -116,9 +116,8 @@ pub fn repo_root(start: &Path) -> Option<PathBuf> {
 /// `.git`, so its parent is the canonical checkout (whose `cli/.venv` a
 /// worktree shares deps with). In the main checkout it is just `.git`.
 fn canonical_root(root: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(root)
         .args(["rev-parse", "--git-common-dir"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

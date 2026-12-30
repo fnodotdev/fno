@@ -268,7 +268,7 @@ const AGENT_FREEZE_LINE: &str = "[cargo freeze] build.agent_freeze is set: an ag
 /// Whether the config freeze key is set for this checkout. The candidates
 /// read the worktree, then the canonical checkout, then global, so one line
 /// in `~/.fno/config.toml` freezes every worktree's agent cargo at once.
-fn agent_freeze_set(worktree: &Path) -> bool {
+pub(crate) fn agent_freeze_set(worktree: &Path) -> bool {
     crate::agents_config::config_lookup(worktree, &["build", "agent_freeze"])
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
@@ -939,7 +939,7 @@ pub fn owner_from_env() -> Option<(u32, u64)> {
 
 /// The current process identity in the environment shape inherited by every
 /// test-spawned daemon or client.
-pub fn self_owner_env() -> [(&'static str, String); 3] {
+pub fn self_owner_env() -> [(&'static str, String); 4] {
     let pid = std::process::id();
     let birth = crate::daemon::process_start_time(pid)
         .expect("the current test process must have a readable birth time");
@@ -952,6 +952,9 @@ pub fn self_owner_env() -> [(&'static str, String); 3] {
         // designed suppression: the mux spawn and the toast skip, the
         // channel verdict stays honest.
         ("FNO_TEST_HERMETIC", "1".to_string()),
+        // A test drives the binary in the place of the front door, so the
+        // child prints no old-spelling line.
+        (crate::old_spelling::FRONT_DOOR_ENV, "1".to_string()),
     ]
 }
 

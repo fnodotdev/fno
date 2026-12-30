@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{json, Value};
 
-use super::node_ref::find_node;
+use super::node_ref::{find_node, resolve_for_write};
 use super::settings;
 use crate::graph_store;
 
@@ -602,10 +602,16 @@ pub fn run_unarchive(tail: &[String]) -> i32 {
     let Some(task_id) = task_id else {
         return usage_error("unarchive", "Missing argument 'TASK_ID'.");
     };
-    if !super::node_ref::has_node_id_prefix(task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
+    // The exact tiers answer before the row read, and the canonical id
+    // flows on. An archive-file row refuses here naming the file: its rows
+    // are read-only and unarchive cannot restore them.
+    let task_id = match resolve_for_write(&settings::graph_path(), task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     let graph = settings::graph_path();
     let rows = match read_all(&graph) {
         Ok(rows) => rows,
@@ -615,22 +621,18 @@ pub fn run_unarchive(tail: &[String]) -> i32 {
         }
     };
     let (archived, live): (Vec<Value>, Vec<Value>) = rows.into_iter().partition(is_archived);
-    if find_node(&live, task_id).is_some() {
+    if find_node(&live, &task_id).is_some() {
         eprintln!("warning: {task_id} is already in the working graph");
         return 0;
     }
-    // Fuzzy-resolve like the working-graph lookup; a reminted archive entry
-    // keeps its old id as previous_id.
-    let row = find_node(&archived, task_id).or_else(|| {
-        archived
-            .iter()
-            .find(|e| e.get("previous_id").and_then(Value::as_str) == Some(task_id))
-    });
-    let Some(row) = row else {
+    // The gate resolved the canonical id, so the exact tiers find it in the
+    // archived partition. A reminted archive entry keeps its old id as an
+    // alias, which the resolver already answered.
+    let Some(row) = find_node(&archived, &task_id) else {
         eprintln!("Error: {task_id} is in neither the working graph nor the archive");
         return 1;
     };
-    let resolved = row_id(row).unwrap_or(task_id).to_string();
+    let resolved = row_id(row).unwrap_or(&task_id).to_string();
     let store = super::api::Store::new(&graph);
     match super::api::node_unarchive(&store, &resolved) {
         Ok(payload) if payload.success => {

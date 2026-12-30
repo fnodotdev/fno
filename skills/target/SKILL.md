@@ -28,15 +28,15 @@ When `$CODEX_THREAD_ID` is nonblank, before any routing or work, Print exactly o
 ## The spine (happy path - read this first)
 
 ```
-resolve node  →  fno do target start <node>   worktree off origin/main + claim + init prints the orienter
-              →  Step 0 (only if STALE)     orienter says boundary-reconcile: STALE -> read blocker diffs, append landed-facts sections
+resolve node  →  fno do target start <node>   worktree off origin/main + claim + init; its receipt ends with owed: and next:
+              →  Step 0 (only if STALE)     receipt says boundary-reconcile: STALE -> read blocker diffs, append landed-facts sections
               →  premises                   load fno:verify-footnotes; write a verdict per premise under ## Premises in the plan (pr create refuses without it)
               →  investigate                settle each open `- [ ]` unknown in the plan, append `chosen:` under ## Routes
               →  prior-work search          fno backlog find "<topic>" (the graph spans projects) + the sibling plans under the project's plans dir; prints matches; a read, never a gate
               →  implement                  edit the plan; atomic commits as you go
-              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (no local build or test pre-push; CI builds and tests - decision D3323)
+              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (the receipt's tests: line says where tests run)
               →  docs step                   fno do docs surface --diff-base origin/main; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
-              →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens); a named config.review.reviewers entry replaces this step - run its invocation, then emit
+              →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens), or --fresh when review.posture is independent_review (references/phase-bodies.md); a named config.review.reviewers entry replaces this step - run its invocation, then emit
               →  fix + re-review             only when the round raised findings; one clean round is enough
               →  /fno:ship pr create                  runs inline in this session; the body carries the reviewed-at line
               →  <promise>MISSION COMPLETE...  PR green + reviewed = done; merge if config.auto_merge.enabled
@@ -46,11 +46,11 @@ The fno skills ship together. At each moment in `references/toolbag.md` (a red t
 
 A person's own skill joins the loop as a registered reviewer: `references/own-skills.md`.
 
-When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints an orientation report (node, worktree, tests, `done-when`). Read it and go. Each phase and branch below names its reference.
+When a backlog node or plan is already bound, that is the whole job. `fno do target start` prints a receipt on every start. `owed:` lists what is still open, and `next:` names one action. Do that action. `fno do target status` prints it again.
 
 **Which path you are on is a READ, not a guess** - dispatch off the node's real state (`fno backlog get <id>`), never self-classification:
 
-- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. The **size profile** (S/M/L) still sets the post-build phases. M adds docs + external. L adds adversarial, browser, clean (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session across wave boundaries. A flat single-file plan also skips `ph_write`.
+- **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. A typed **size profile** still sets the post-build phases (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session. A flat single-file plan skips `ph_write`.
 - **design-rung node** (a plan is bound, frontmatter still `status: design`): take the `/blueprint`-first branch in init-state.md, then the spine.
 - **bare idea** (no plan): take the init-state.md branch for your model (D1065), then the spine.
 
@@ -83,7 +83,7 @@ Environment-specific traps that defy reasonable assumptions. Read these before y
 
 - **`fno doctor test`, not bare `pytest`.** `fno doctor test [paths...]` pins the worktree `PYTHONPATH`, bypasses the rtk tee wrapper, and returns the real exit code. Bare `pytest` in a worktree imports the wrong `fno` and can report a false green; `cmd | tail` masks the real `$?`.
 - **Read the RESOLVED `auto_merge_approved` from the manifest, never `fno config get auto_merge`.** Init folds config with this run's modifiers. `/target bg` injects `--no-merge` by default. The raw config tells you to merge against an explicit per-run prohibition.
-- **`git checkout -- <file>` destroys uncommitted work** and is NOT stash-recoverable. In a stale-base worktree, `git add -A` can revert an unmerged merge - stage named files, never `-A`.
+- **`git checkout -- <file>` destroys uncommitted work** and is NOT stash-recoverable.
 
 ## When another node costs you time
 
@@ -91,7 +91,7 @@ A target run that loses time to a node it does not own is exactly what the deman
 
 ## Completion: what you do
 
-When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. That is pure noise. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
+When the PR is up and CI is green, emit `<promise>MISSION COMPLETE: ...</promise>`. **Promise early** (one exception: an approved auto-merge merges FIRST, see ship-and-promise.md). The external reads hold it. An unsatisfied read just blocks-and-retries naming what is missing. A premature promise never short-circuits the gate. **With nothing to do while an async check runs, arm ONE watcher and idle on a `<watching>` tag** (protocol: [How to end every turn](#how-to-end-every-turn)). Never re-read the poller and re-post the same status on a nudge. **Read the manifest's resolved `auto_merge_approved` before you promise** - merge authority is config-driven, NOT bg-vs-attended, and nothing in the merge path checks attendance:
 ### How to end every turn
 
 The stop hook reads your final message and makes ONE decision from it. There are exactly three clean ways to end a turn, and one to never use. The "Stop hook error: continue working" line you see is simply the hook **blocking** a turn that ended without one of the first three - it is not a failure, it is the block signal, and it never appears when you end cleanly.
@@ -104,7 +104,7 @@ The stop hook reads your final message and makes ONE decision from it. There are
 
    loop-check renews the node claim lease over the window and idles the session to ZERO re-invocations until the watcher fires. That idle reads no PR state, so the tag must name what you actually wait on. The watcher MUST be harness-tracked (background Bash / Monitor). A detached process (`nohup`, `disown`, a trailing `&` on the task itself) exits without waking anyone. The session then idles forever. When the watcher exits settled, proceed. When the bound fired with the check still pending, re-arm and re-emit. A watcher dies with its host. After a resume, arm a new one.
 
-   **A wait on a person gets the person tag and no watcher.** That covers a question, a lead's order and a merge freeze. End the turn with `<watching reason="person" on="<question id>|lead|freeze">`. The answer wakes you.
+   **A person wait gets a tag, not a watcher.** Questions, lead orders, freezes and typed user lines count. End the turn with `<watching reason="person" on="<question id>|lead|freeze|user">`. The answer wakes you.
 
    **Never name `timeout` in a watcher.** It is GNU coreutils. A stock macOS ships neither it nor `gtimeout`. The command then dies with `command not found` before `gh` runs. The watcher does nothing, nothing wakes you, and the session idles forever on a wait that never started. This section exists to prevent that failure. Bound the wait with shell builtins or a command flag (`--timeout 15m`), as above. Both are always there, so no fallback branch can go wrong.
 3. **Still working** -> just take the next action (a tool call). The stop hook only fires when you STOP, so mid-work turns never reach it.
@@ -115,7 +115,7 @@ The stop hook reads your final message and makes ONE decision from it. There are
 
 ## Phase loads
 
-Entering a phase, Read its reference now. A rule that a hook or refusal does not enforce lives only there.
+If the receipt prints `path: small`, read `references/small-path.md` in place of this table. Otherwise, entering a phase, Read its reference now. A rule that a hook or refusal does not enforce lives only there.
 
 | Phase | Enter when | Read now |
 |---|---|---|
@@ -129,10 +129,11 @@ Entering a phase, Read its reference now. A rule that a hook or refusal does not
 
 ## Rare branches
 
-Each fires on an argument or a state, never on a normal ready-node run.
+Each fires on an argument or a state.
 
 | Branch | Trigger | Read |
 |---|---|---|
+| small node | the receipt prints `path: small` | `references/small-path.md` |
 | cancel, usage, flags, loop wrapper | `cancel`, `override`, a size word, `resume` | `references/usage-detail.md`, `references/size-profiles.md`, `references/flag-migration.md` |
 | bg, batched | argument leads with `bg` or `batched` | `references/bg-and-batched-modes.md` |
 | reconcile | `--reconcile <manifest>` | `references/reconcile-mode.md` |

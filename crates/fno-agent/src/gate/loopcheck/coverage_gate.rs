@@ -659,9 +659,8 @@ pub(crate) fn sized_self_review_hint(cwd: &Path) -> Option<String> {
 
 /// The git toplevel of `cwd`, for the reads that want the checkout root.
 fn git_toplevel(cwd: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

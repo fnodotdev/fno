@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> i32 {
 /// stdout, so a bare `assisted` would raise and fall back to "report".
 pub fn run_level(args: &[String]) -> i32 {
     let Some(name) = args.first() else {
-        eprintln!("usage: fno-agent loops level <name>");
+        eprintln!("usage: fno agent loop control level <name>");
         return 2;
     };
     let settings = load_merged(None);

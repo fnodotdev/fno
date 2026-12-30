@@ -57,14 +57,21 @@ pub struct HostPick {
 /// account store, and one that does not register the id refuses the spawn
 /// there (mac2 refused zai on 2026-11-07). The fleet map carries no
 /// account inventory, so an account-bearing spawn stays local, like a
-/// node-bound one.
+/// node-bound one. An eval worker stays local too: its own env carries
+/// `crate::evals::runner::EVAL_WORKER_MARKER`, set by the eval runner that
+/// spawned this `fno` process. The readiness probe (`ready_or_here`) would
+/// still catch a missing remote cwd, but every eval attempt paying an ssh
+/// round trip for a question whose answer is always "no" is pointless, and
+/// the machine an eval runs on is a deliberate choice this fleet map never
+/// held in the first place.
 pub fn stays_local(params: &Value) -> bool {
-    ["account", "dispatch_account"].iter().any(|key| {
-        params
-            .get(*key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    })
+    std::env::var_os(crate::evals::runner::EVAL_WORKER_MARKER).is_some_and(|v| v == "1")
+        || ["account", "dispatch_account"].iter().any(|key| {
+            params
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
 }
 
 /// Whether the spawn already rode a relay leg and must not re-place: the

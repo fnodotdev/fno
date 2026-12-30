@@ -17,7 +17,7 @@ use super::{Closed, EMPTY_AFTER};
 use crate::find;
 use crate::palette::Palette;
 use crate::ui::{self, Role};
-use crate::window::{Action, MainView, Root};
+use crate::window::{Action, MailState, MainView, Root};
 use fno::app_api::client::agent_lattice_state;
 use fno::app_api::client::card_line::card_facts;
 use fno::app_api::lattice::{lattice_glyph, status_long};
@@ -1021,6 +1021,21 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
         })
 }
 
+/// The composer's last send: through the mail door, or the paste fallback
+/// it replayed when mail was refused, unknown, or had no poll thread.
+fn mail_state_line(root: &Root, p: Palette) -> Option<Div> {
+    let key = root.chat.key.as_ref()?;
+    let (text, color) = match &root.chat_mail.get(key)?.state {
+        MailState::Sending => ("sending".to_string(), p.muted),
+        MailState::Sent(v) => (v.clone(), p.ok),
+        // Armed through the paste fallback: not a refusal, so it reads
+        // neutral rather than as an error.
+        MailState::Pasted(v) => (v.clone(), p.muted),
+        MailState::Refused(v) => (v.clone(), p.error),
+    };
+    Some(div().child(ui::text(text, Role::Meta, &p).text_color(rgb(color))))
+}
+
 fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
     let mut chips = div()
@@ -1150,7 +1165,7 @@ fn local_composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Optio
         .py_2()
         .rounded(px(8.0))
         .bg(rgb(p.raised));
-    bar = attachment_chips(root, bar, cx);
+    bar = attachment_chips(root, bar, cx).children(mail_state_line(root, p));
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(
             v,

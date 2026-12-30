@@ -113,8 +113,10 @@ pub(crate) fn sandbox_ingest(home: &AgentsHome, emitter: &EventEmitter, now: i64
     let mut rows_emitted = 0usize;
     let mut files_scanned = 0usize;
     let mut denials = 0usize;
-    let files = codex_sessions(None, SCAN_WINDOW_DAYS);
-    for file in files.into_iter().take(MAX_FILES_PER_PASS) {
+    let files = codex_sessions(None, SCAN_WINDOW_DAYS)
+        .into_iter()
+        .filter(|file| crate::own_conversations::may_read(home.root(), &file.session_id));
+    for file in files.take(MAX_FILES_PER_PASS) {
         let key = file.path.display().to_string();
         let mut offset = offsets.get(&key).copied().unwrap_or(0);
         if offset > file.size {

@@ -313,6 +313,7 @@ pub(crate) fn transcript_roots() -> Vec<PathBuf> {
     if omp != pi {
         roots.push(omp);
     }
+    roots.push(fno_agent::footnote_harness::transcript::sessions_root());
     roots
 }
 
@@ -357,6 +358,10 @@ pub fn newest_transcript(harness: &str) -> Option<String> {
         // `<ts>_<uuid>`: the trailing UUID_LEN chars carry the id.
         "pi" => newest_in(&[pi_sessions_dir()], pi_family_id),
         "omp" => newest_in(&[omp_sessions_dir()], pi_family_id),
+        "footnote" | "fnh" => newest_in(
+            &[fno_agent::footnote_harness::transcript::sessions_root()],
+            |stem| transcript_uuid_shaped(stem).then(|| stem.to_string()),
+        ),
         _ => None,
     }
 }
@@ -410,6 +415,9 @@ pub fn harness_of_session(id: &str) -> Option<&'static str> {
     }
     if path.starts_with(pi_sessions_dir()) {
         return Some("pi");
+    }
+    if path.starts_with(fno_agent::footnote_harness::transcript::sessions_root()) {
+        return Some("footnote");
     }
     let stem = path.file_stem()?.to_str()?;
     Some(if stem.starts_with("rollout-") {
@@ -1116,7 +1124,7 @@ mod tests {
                 Some(young)
             );
         }
-        assert_eq!(newest_transcript("agy"), None);
+        assert_eq!(newest_transcript("unknown-harness"), None);
         set_test_projects_dir(None);
         let _ = std::fs::remove_dir_all(&dir);
     }

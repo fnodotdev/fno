@@ -206,7 +206,7 @@ try:
         subprocess.run(
             [os.environ.get("FNO_AGENT_FRONT") or "fno", "backlog", "script-door", "rows", "--include-archived",
              "--graph", os.environ["GRAPH_TARGET"]],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, check=True, env={**os.environ, "FNO_FRONT_DOOR": "1"},
         ).stdout
     )
 except Exception as exc:

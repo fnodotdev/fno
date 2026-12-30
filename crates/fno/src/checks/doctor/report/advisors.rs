@@ -57,7 +57,10 @@ fn load_doctor_config() -> DoctorConfig {
         if let Some(v) = config_bool(doc.as_ref(), "auto_merge") {
             cfg.auto_merge = Some(v);
         }
-        if let Some(v) = config_string(doc.as_ref(), "auto_merge", "grant") {
+        if let Some(v) = config_string(doc.as_ref(), "auto_merge", "grant")
+            // A project file can withhold the grant and never give it.
+            .filter(|v| v != "dispatch" || crate::trusted_config::is_machine_file(&path))
+        {
             cfg.grant = Some(v);
         }
     }
@@ -286,9 +289,8 @@ pub(crate) fn silent_switch_report(plugin_cache: &Value, armed: &BTreeMap<String
 /// nothing reads any more.
 fn dead_mirror_key() -> Option<Value> {
     let key = "fno.salvageRemoteMirror";
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd_repo_root())
         .args(["config", "--get", key])
-        .current_dir(cwd_repo_root())
         .output_bounded(LOCAL_SECS)
         .ok()?;
     out.status.success().then(|| {
@@ -326,9 +328,8 @@ pub(crate) fn standing_dispatch_grant() -> bool {
 /// (cwd -> toplevel); outside a repo this degrades to cwd (doctor.py:1660).
 fn cwd_repo_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match std::process::Command::new("git")
+    match fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.code() == Some(0) => {

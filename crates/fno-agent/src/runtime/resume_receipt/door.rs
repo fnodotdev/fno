@@ -150,9 +150,8 @@ fn resolve_repo_root() -> PathBuf {
 /// commands are fixed local reads, so a plain spawn keeps them
 /// injection-free; the 10s bound polls try_wait and kills at the deadline.
 fn git_out(worktree: &Path, args: &[&str]) -> Option<String> {
-    let mut child = std::process::Command::new("git")
+    let mut child = fno_proto::git::git_in(worktree)
         .args(args)
-        .current_dir(worktree)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()

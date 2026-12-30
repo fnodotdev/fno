@@ -52,14 +52,6 @@ fn is_legacy_handle(token: &str) -> bool {
         && rest.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// A `<project>/<arm>` sender name (`fno/quiet-recovery`): a system arm, never
-/// a session alias or a legacy `<harness>-<hex>` token.
-fn is_system_sender(token: &str) -> bool {
-    token
-        .split_once('/')
-        .is_some_and(|(project, arm)| !project.is_empty() && !arm.is_empty())
-}
-
 /// typer's usage block for this command; every parameter refusal rides it.
 fn usage_error(detail: &str) -> i32 {
     eprintln!("Usage: fno mail reply [OPTIONS] [BODY_ARG]");
@@ -536,9 +528,11 @@ fn directed_lane_reply(
         } else if to_kind == "session" {
             require_resolution = true;
         }
-    } else if is_system_sender(&target) {
+    } else if crate::system_sender::is_system_sender(&target) {
         // A scheduler arm (`fno/quiet-recovery`) has no session behind it, so
         // discovery can only mis-match it. The durable floor keeps the reply.
+        // `is_system_sender`'s permissive `fno/` shape, not the small
+        // `SYSTEM_ARMS` table: most real arms are never added to it.
         let asker = if target == crate::help_router::SENDER {
             str_field("body").and_then(|body| help_asker(&body))
         } else {

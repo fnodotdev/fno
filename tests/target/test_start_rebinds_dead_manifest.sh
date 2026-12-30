@@ -214,6 +214,41 @@ export CLAUDE_LIST=fail
 refuses "a session list that cannot be read holds the tree" "could not be read"
 unset CLAUDE_LIST
 
+# --- the receipt's path ------------------------------------------------------
+reset ""
+out="$(spare)"
+if grep -qE '^path: +full, because another session worked in this tree$' <<<"$out"; then
+    pass "a takeover takes the full path"
+else
+    fail "takeover path: $out"
+fi
+
+# A size S node takes the short path, and its size stays out of the manifest.
+# Init turns size S into no_external, and the stop gate then skips outside
+# reviews. The init helper calls both binaries by name, and CI has neither on
+# PATH, so this case names the build under test.
+source "$REPO_ROOT/hooks/lib/agents-bin.sh"
+AGENT="${FNO_AGENT_BIN:-$(fno_agent_bin "$REPO_ROOT")}"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$FNO" > "$TMP/bin/fno"
+printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$AGENT" > "$TMP/bin/fno-agent"
+chmod +x "$TMP/bin/fno" "$TMP/bin/fno-agent"
+filed="$("$FNO" backlog idea "a small edit to one named file" --audience internal \
+    --why "a short task" --done-means "work.txt holds the new line" --size S \
+    --description "Add one line to work.txt." --difficulty low --separate \
+    --no-epic "a fixture stands alone" 2>&1)"
+NODE="$(grep -oE '[a-z]+-[0-9a-f]{4,8}' <<<"$filed" | head -1)"
+git worktree add -q "$TMP/small" -b "feature/$NODE-work" origin/main
+cd "$TMP/small" || exit 1
+size="$("$FNO" backlog get "$NODE" --field size 2>/dev/null)"
+out="$(CLAUDE_PLUGIN_ROOT="$REPO_ROOT" durable)"
+MANIFEST="$("$FNO" agent internal target state path target-state 2>/dev/null)"
+if [[ "$size" == S ]] && grep -qE '^path: +small: read references/small-path.md' <<<"$out" \
+    && grep -qE '^target_size: *$' "$MANIFEST" && grep -q '^no_external: false$' "$MANIFEST"; then
+    pass "a size S node starts small, and its size never reaches init"
+else
+    fail "small start: size=$size manifest=$(grep -E '^(target_size|no_external):' "$MANIFEST" 2>&1) out=$out"
+fi
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
