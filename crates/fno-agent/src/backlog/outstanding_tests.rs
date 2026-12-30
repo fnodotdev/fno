@@ -85,6 +85,7 @@ fn the_json_contract_keeps_every_key_in_order_and_names_each_root() {
         blockers_with_no_lead: 0,
         merge_asks_with_no_lead: Vec::new(),
         rulings_waiting: Vec::new(),
+        bus_waiting: Vec::new(),
     };
     let expected = concat!(
         r#"{"roots":{"carveouts":{"scope":"project","root":"/r"},"questions":{"scope":"machine","store":"/q"},"#,

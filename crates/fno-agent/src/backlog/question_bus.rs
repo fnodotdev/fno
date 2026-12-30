@@ -27,11 +27,18 @@
 //! under `chat_attested` authority, which mints no merge grant and retracts no
 //! law, or closes it withdrawn with no answer.
 //!
+//! A row applies only when its sending machine's proof opens against the
+//! confirmed pins ([`crate::question_proof`]). A row that does not open
+//! changes nothing and waits, and each machine rewrites its own rows from its
+//! own journal until they carry a current proof.
+//!
 //! The shots ride a third carrier, `fleet_question_image`: the ask machine's
 //! beat ships each `--image` file's bytes to the primary, and a peer's beat
 //! writes them under copy-id-prefixed names in its own screens dir, so a
 //! copy's `images` always name files that exist on the reading machine.
 
+use crate::machine_key::{MachineKey, Trusted};
+use crate::question_proof::{self, Held, Waiting};
 use crate::store_remote::{Remote, SqlValue};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -72,14 +79,36 @@ refused TEXT, \
 reported_at INTEGER, \
 PRIMARY KEY (machine_id, question_id))";
 
-const ANSWER_ADDED_COLUMNS: [(&str, &str); 2] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 6] = [
     (
+        "fleet_question_answer",
         "refused",
         "ALTER TABLE fleet_question_answer ADD COLUMN refused TEXT",
     ),
     (
+        "fleet_question_answer",
         "reported_at",
         "ALTER TABLE fleet_question_answer ADD COLUMN reported_at INTEGER",
+    ),
+    (
+        "fleet_question_answer",
+        "proof",
+        "ALTER TABLE fleet_question_answer ADD COLUMN proof TEXT",
+    ),
+    (
+        "fleet_question_answer",
+        "stamp_proof",
+        "ALTER TABLE fleet_question_answer ADD COLUMN stamp_proof TEXT",
+    ),
+    (
+        "fleet_question",
+        "proof",
+        "ALTER TABLE fleet_question ADD COLUMN proof TEXT",
+    ),
+    (
+        "fleet_question_image",
+        "proof",
+        "ALTER TABLE fleet_question_image ADD COLUMN proof TEXT",
     ),
 ];
 
@@ -95,20 +124,26 @@ const NOW: &str = "(SELECT strftime('%s','now'))";
 
 pub fn ensure_schema(remote: &Remote) -> Result<(), String> {
     remote.script(&format!("{DDL}; {ANSWER_DDL}; {IMAGE_DDL}"))?;
-    let reply = remote.execute(
-        "SELECT name FROM pragma_table_info('fleet_question_answer')",
-        &[],
-    )?;
-    let present: HashSet<&str> = reply
-        .rows
-        .iter()
-        .filter_map(|r| r.first()?.text())
-        .collect();
-    for (column, alter) in ANSWER_ADDED_COLUMNS {
-        if !present.contains(column) {
-            match remote.execute(alter, &[]) {
-                Err(e) if !e.contains("duplicate column name") => return Err(e),
-                _ => {}
+    for table in [
+        "fleet_question_answer",
+        "fleet_question",
+        "fleet_question_image",
+    ] {
+        let reply = remote.execute(
+            &format!("SELECT name FROM pragma_table_info('{table}')"),
+            &[],
+        )?;
+        let present: HashSet<&str> = reply
+            .rows
+            .iter()
+            .filter_map(|r| r.first()?.text())
+            .collect();
+        for (_, column, alter) in ADDED_COLUMNS.iter().filter(|added| added.0 == table) {
+            if !present.contains(column) {
+                match remote.execute(alter, &[]) {
+                    Err(e) if !e.contains("duplicate column name") => return Err(e),
+                    _ => {}
+                }
             }
         }
     }
@@ -391,7 +426,7 @@ impl Host {
         let index = crate::provider_cap::questions_path(&home);
         Host {
             machine: crate::claims::machine_id(),
-            host: fno_mail::address::normalize_host(&crate::claims::hostname()),
+            host: crate::name_ledger::local_bus_host(),
             root: index
                 .parent()
                 .map(Path::to_path_buf)
@@ -414,6 +449,22 @@ impl Host {
 
     fn index(&self) -> PathBuf {
         self.root.join("questions.jsonl")
+    }
+
+    /// The machine key in this host's agents home, made on the first use.
+    fn key(&self) -> Result<MachineKey, crate::backlog::api::ApiError> {
+        let failed = crate::backlog::api::ApiError;
+        self.home.ensure_root().map_err(|e| failed(e.to_string()))?;
+        MachineKey::load_or_create(&crate::machine_key::key_path(self.home.root())).map_err(failed)
+    }
+
+    fn pins(&self) -> PathBuf {
+        crate::machine_key::pins_path(self.home.root())
+    }
+
+    /// The proof of `fields` as a `kind` row from this machine.
+    fn seal(&self, key: &MachineKey, kind: &str, fields: &[Value]) -> String {
+        question_proof::seal(key, &self.host, kind, fields)
     }
 }
 
@@ -560,6 +611,9 @@ pub(crate) struct Beat {
     /// Shots a copied question landed on this machine's disk.
     pub images_materialized: usize,
     pub peer_hosts: Vec<String>,
+    /// Rows that did not apply, and the notices already sent about them.
+    pub waiting: Vec<Waiting>,
+    pub noticed: Vec<String>,
 }
 
 /// One beat: publish this machine's questions and closes, pull the peers',
@@ -573,18 +627,24 @@ pub(crate) fn beat(remote: &Remote, me: &Host) -> Result<Beat, String> {
     let mut local = fold(&me.index());
     let published = publish(remote, me, &local)?;
     let (images_published, images_missing) = publish_images(remote, me, &local)?;
-    let (copied, closed, images_materialized, peer_hosts) = pull(remote, me, &local)?;
+    let view = crate::machine_key::trusted(&me.pins()).map_err(|error| error.0)?;
+    announce_confirmed(me, &view);
+    let mut held: Vec<Held> = Vec::new();
+    let (copied, closed, images_materialized, peer_hosts) =
+        pull(remote, me, &local, &view, &mut held)?;
     // Only a step that wrote the journal invalidates the fold.
     if copied + closed > 0 {
         local = fold(&me.index());
     }
     let answers_published = publish_answers(remote, me, &local)?;
-    let (answers_applied, refused_now) = apply_answers(remote, me, &local)?;
+    let (answers_applied, refused_now) = apply_answers(remote, me, &local, &view, &mut held)?;
     if answers_applied > 0 {
         local = fold(&me.index());
     }
     let answers_refused = refused_now + refuse_failed_doors(remote, me, &local)?;
-    let refusals_reported = report_refusals(remote, me)?;
+    let refusals_reported = report_refusals(remote, me, &local, &view, &mut held)?;
+    let waiting = question_proof::waiting(&held);
+    let noticed = notice_waiting(me, &waiting);
     remote.execute(
         &format!("DELETE FROM fleet_question WHERE closed_at < {NOW} - ?"),
         &[SqlValue::Integer(RETAIN_SECS)],
@@ -613,63 +673,137 @@ AND f.question_id = fleet_question_image.question_id)",
         images_missing,
         images_materialized,
         peer_hosts,
+        waiting,
+        noticed,
     })
 }
 
-/// One read of the primary's open rows for this machine decides the writes,
-/// so a quiet beat sends one statement; the writes ride one transaction.
+/// Tell the user once which pinned machines the first read confirmed.
+fn announce_confirmed(me: &Host, view: &Trusted) {
+    let hosts = view.unannounced();
+    if hosts.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = hosts.iter().map(|h| question_proof::shown(h)).collect();
+    let body = format!(
+        "Question rows are now accepted from these pinned machines: {}. To remove one, run \
+         \"fno-agent mail-remote key forget <host>\".",
+        names.join(", ")
+    );
+    if (me.notify)("Machines confirmed for questions", &body) {
+        if let Err(e) = crate::machine_key::announced(&me.pins()) {
+            eprintln!("question-bus: {}", e.0);
+        }
+    }
+}
+
+/// One notice per reason that waits, remembered in the status file so a
+/// restart does not repeat it. Returns the reasons the user has heard.
+fn notice_waiting(me: &Host, waiting: &[Waiting]) -> Vec<String> {
+    let heard = read_status(&me.index()).noticed;
+    let mut told = Vec::new();
+    // A failed notice can hold its 15 s bound, so the rest wait a beat.
+    let mut failed = false;
+    for w in waiting {
+        if !heard.contains(&w.key) {
+            if failed || !(me.notify)("Question rows are waiting", &w.line) {
+                failed = true;
+                continue;
+            }
+        }
+        told.push(w.key.clone());
+    }
+    told
+}
+
+/// One read of this machine's rows on the primary decides the writes, so a
+/// quiet beat sends one statement; the writes ride one transaction. A row
+/// whose proof is not the one this journal seals to is written again from the
+/// journal: nothing read off the store is ever signed.
 fn publish(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
+    let key = me.key().map_err(|error| error.0)?;
+    let labels = crate::mail_arm::held_hosts(me.home.root(), &me.host);
     let reply = remote.execute(
-        &format!(
-            "SELECT question_id, {REVISION_SQL} FROM fleet_question \
-WHERE machine_id = ? AND closed_at IS NULL"
-        ),
+        "SELECT question_id, host, CASE WHEN closed_at IS NULL THEN '1' ELSE '0' END, proof \
+FROM fleet_question WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
     )?;
-    let on_primary: HashMap<&str, Revision> = reply
+    let on_primary: HashMap<&str, (&str, bool, &str)> = reply
         .rows
         .iter()
-        .filter_map(|r| Some((r.first()?.text()?, primary_revision(r, 1))))
+        .filter_map(|r| {
+            let text = |i: usize| r.get(i).and_then(SqlValue::text).unwrap_or_default();
+            Some((r.first()?.text()?, (text(1), text(2) == "1", text(3))))
+        })
         .collect();
     let mine = SqlValue::Text(me.machine.clone());
     let mut steps: Vec<(String, Vec<SqlValue>)> = Vec::new();
     for (qid, event) in local.asked.iter().filter(|(_, e)| is_own(e, &me.machine)) {
         let id = SqlValue::Text(qid.clone());
-        let published = on_primary.get(qid.as_str()).copied();
         let mut record = event.clone();
         if let Some(data) = record.get_mut("data").and_then(Value::as_object_mut) {
             data.insert(TAKES_RULING.into(), json!(true));
         }
-        if local.closed.get(qid).is_none() && published.is_some_and(|old| old < revision(event)) {
-            steps.push((
-                "UPDATE fleet_question SET record = ? \
-WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
-                    .to_string(),
-                vec![SqlValue::Text(record.to_string()), mine.clone(), id.clone()],
-            ));
+        let record = record.to_string();
+        let reason = local.closed.get(qid).map(close_reason);
+        let published = on_primary.get(qid.as_str()).copied();
+        if reason.is_some() && published.is_none() {
             continue;
         }
-        match (local.closed.get(qid), published.is_some()) {
-            (None, false) => steps.push((
+        // A renamed machine keeps the label its copies were named under.
+        let host = match published {
+            Some((host, _, _)) if labels.iter().any(|label| label == host) => host.to_string(),
+            _ => me.host.clone(),
+        };
+        let proof = me.seal(
+            &key,
+            "question",
+            &[
+                json!(me.machine),
+                json!(qid),
+                json!(host),
+                json!(record),
+                json!(reason),
+            ],
+        );
+        match published {
+            None => steps.push((
                 format!(
                     "INSERT OR IGNORE INTO fleet_question \
-(machine_id, question_id, host, record, opened_at) VALUES (?, ?, ?, ?, {NOW})"
+(machine_id, question_id, host, record, opened_at, proof) VALUES (?, ?, ?, ?, {NOW}, ?)"
                 ),
                 vec![
                     mine.clone(),
                     id,
-                    SqlValue::Text(me.host.clone()),
-                    SqlValue::Text(record.to_string()),
+                    SqlValue::Text(host),
+                    SqlValue::Text(record),
+                    SqlValue::Text(proof),
                 ],
             )),
-            (Some(close), true) => steps.push((
-                format!(
-                    "UPDATE fleet_question SET closed_at = {NOW}, close_reason = ? \
-WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
-                ),
-                vec![SqlValue::Text(close_reason(close)), mine.clone(), id],
-            )),
-            _ => {}
+            // The row follows the journal, open or closed.
+            Some((_, open, have)) if have != proof || open == reason.is_some() => {
+                let mut params = vec![
+                    SqlValue::Text(host),
+                    SqlValue::Text(record),
+                    SqlValue::Text(proof),
+                ];
+                let close = match reason {
+                    Some(reason) => {
+                        params.push(SqlValue::Text(reason));
+                        format!(", close_reason = ?, closed_at = COALESCE(closed_at, {NOW})")
+                    }
+                    None => ", close_reason = NULL, closed_at = NULL".to_string(),
+                };
+                params.extend([mine.clone(), id]);
+                steps.push((
+                    format!(
+                        "UPDATE fleet_question SET host = ?, record = ?, proof = ?{close} \
+WHERE machine_id = ? AND question_id = ?"
+                    ),
+                    params,
+                ));
+            }
+            Some(_) => {}
         }
     }
     if !steps.is_empty() {
@@ -680,13 +814,31 @@ WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
     Ok(steps.len())
 }
 
+/// The fields a shot's proof covers.
+fn shot_fields(machine: &str, qid: &str, seq: i64, name: &str, bytes: &[u8]) -> [Value; 5] {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    [
+        json!(machine),
+        json!(qid),
+        json!(seq),
+        json!(name),
+        json!(digest),
+    ]
+}
+
 /// Publish the shots of this machine's own open questions: the ask-time
 /// copies live only on this machine's disk, so a peer can never judge the
 /// paint until the primary holds the bytes. One metadata read decides the
 /// writes, so a quiet beat sends nothing. Returns (shipped, missing).
 fn publish_images(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, usize), String> {
+    let key = me.key().map_err(|error| error.0)?;
+    let public = key.public_key();
     let reply = remote.execute(
-        "SELECT question_id, seq FROM fleet_question_image WHERE machine_id = ?",
+        "SELECT question_id, seq, proof FROM fleet_question_image WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
     )?;
     let shipped: HashSet<(String, i64)> = reply
@@ -694,6 +846,13 @@ fn publish_images(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, us
         .iter()
         .filter_map(|r| {
             let qid = r.first()?.text()?;
+            // A shot under another key or label, or with none, is sealed again.
+            let proof: Value = serde_json::from_str(r.get(2)?.text()?).ok()?;
+            if proof.pointer("/key").and_then(Value::as_str) != Some(public.as_str())
+                || proof.pointer("/signer").and_then(Value::as_str) != Some(me.host.as_str())
+            {
+                return None;
+            }
             match r.get(1)? {
                 SqlValue::Integer(seq) => Some((qid.to_string(), *seq)),
                 _ => None,
@@ -721,18 +880,26 @@ fn publish_images(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, us
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             match std::fs::read(path) {
-                Ok(bytes) => steps.push((
-                    "INSERT OR IGNORE INTO fleet_question_image \
-(machine_id, question_id, seq, name, bytes) VALUES (?, ?, ?, ?, ?)"
-                        .to_string(),
-                    vec![
-                        mine.clone(),
-                        SqlValue::Text(qid.clone()),
-                        SqlValue::Integer(seq),
-                        SqlValue::Text(name),
-                        SqlValue::Blob(bytes),
-                    ],
-                )),
+                Ok(bytes) => {
+                    let proof = me.seal(
+                        &key,
+                        "shot",
+                        &shot_fields(&me.machine, qid, seq, &name, &bytes),
+                    );
+                    steps.push((
+                        "INSERT OR REPLACE INTO fleet_question_image \
+(machine_id, question_id, seq, name, bytes, proof) VALUES (?, ?, ?, ?, ?, ?)"
+                            .to_string(),
+                        vec![
+                            mine.clone(),
+                            SqlValue::Text(qid.clone()),
+                            SqlValue::Integer(seq),
+                            SqlValue::Text(name),
+                            SqlValue::Blob(bytes),
+                            SqlValue::Text(proof),
+                        ],
+                    ));
+                }
                 Err(_) => missing += 1,
             }
         }
@@ -750,14 +917,20 @@ fn publish_images(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, us
 /// that answered. One metadata read decides the writes, so a quiet beat
 /// sends nothing.
 fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
+    let key = me.key().map_err(|error| error.0)?;
     let reply = remote.execute(
-        "SELECT question_id FROM fleet_question_answer WHERE machine_id = ?",
+        "SELECT question_id, proof, \
+CASE WHEN applied_at IS NULL AND refused IS NULL THEN '1' ELSE '0' END \
+FROM fleet_question_answer WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
     )?;
-    let on_primary: HashSet<&str> = reply
+    let on_primary: HashMap<&str, (&str, bool)> = reply
         .rows
         .iter()
-        .filter_map(|r| r.first()?.text())
+        .filter_map(|r| {
+            let text = |i: usize| r.get(i).and_then(SqlValue::text).unwrap_or_default();
+            Some((r.first()?.text()?, (text(1), text(2) == "1")))
+        })
         .collect();
     let mut steps: Vec<(String, Vec<SqlValue>)> = Vec::new();
     for (id, event) in &local.answers {
@@ -769,9 +942,6 @@ fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, St
         let Some(origin_machine) = peer_origin(asked) else {
             continue;
         };
-        if on_primary.contains(id.as_str()) {
-            continue;
-        }
         // The apply half reads these two from the record: the copy's origin
         // id (stamped on the question beside origin_machine at pull time),
         // and this machine as the answering host.
@@ -784,7 +954,15 @@ fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, St
         let mut record = event.clone();
         record["data"]["origin_question_id"] = json!(origin_id);
         record["data"]["host"] = json!(me.host.clone());
-        steps.push(answer_insert(me, id, origin_machine, &record));
+        let published = on_primary.get(id.as_str()).copied();
+        steps.extend(answer_write(
+            me,
+            &key,
+            id,
+            origin_machine,
+            &record,
+            published,
+        ));
     }
     for (id, relays) in &local.relays {
         let Some(asked) = local.asked.get(id) else {
@@ -803,13 +981,18 @@ fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, St
             continue;
         }
         for relay in relays {
-            let key = relay_key(relay, id);
-            if on_primary.contains(key.as_str()) {
-                continue;
-            }
+            let carrier = relay_key(relay, id);
             let record = json!({"type": "question_relay", "data": {
                 "relay_of": origin_id, "host": me.host, "relay": relay}});
-            steps.push(answer_insert(me, &key, origin_machine, &record));
+            let published = on_primary.get(carrier.as_str()).copied();
+            steps.extend(answer_write(
+                me,
+                &key,
+                &carrier,
+                origin_machine,
+                &record,
+                published,
+            ));
         }
     }
     if !steps.is_empty() {
@@ -820,28 +1003,120 @@ fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, St
     Ok(steps.len())
 }
 
-/// One carrier row this machine writes for a copy of `origin_machine`'s
-/// question.
-fn answer_insert(
+/// The write of one carrier row this machine owes for a copy of
+/// `origin_machine`'s question: an insert, or a pending row sealed again.
+fn answer_write(
     me: &Host,
-    key: &str,
+    key: &MachineKey,
+    carrier: &str,
     origin_machine: &str,
     record: &Value,
-) -> (String, Vec<SqlValue>) {
-    (
-        format!(
-            "INSERT OR IGNORE INTO fleet_question_answer \
-(machine_id, question_id, origin_machine, answer_host, record, created_at) \
-VALUES (?, ?, ?, ?, ?, {NOW})"
-        ),
-        vec![
-            SqlValue::Text(me.machine.clone()),
-            SqlValue::Text(key.to_string()),
-            SqlValue::Text(origin_machine.to_string()),
-            SqlValue::Text(me.host.clone()),
-            SqlValue::Text(record.to_string()),
+    published: Option<(&str, bool)>,
+) -> Option<(String, Vec<SqlValue>)> {
+    let record = record.to_string();
+    let proof = me.seal(
+        key,
+        "answer",
+        &[
+            json!(me.machine),
+            json!(carrier),
+            json!(origin_machine),
+            json!(me.host),
+            json!(record),
         ],
-    )
+    );
+    let values = [origin_machine, me.host.as_str(), &record, &proof]
+        .map(|text| SqlValue::Text(text.to_string()));
+    let keys = [me.machine.as_str(), carrier].map(|text| SqlValue::Text(text.to_string()));
+    match published {
+        None => Some((
+            format!(
+                "INSERT OR IGNORE INTO fleet_question_answer \
+(origin_machine, answer_host, record, proof, machine_id, question_id, created_at) \
+VALUES (?, ?, ?, ?, ?, ?, {NOW})"
+            ),
+            values.into_iter().chain(keys).collect(),
+        )),
+        Some((have, true)) if have != proof => Some((
+            "UPDATE fleet_question_answer SET origin_machine = ?, answer_host = ?, record = ?, \
+proof = ? WHERE machine_id = ? AND question_id = ?"
+                .to_string(),
+            values.into_iter().chain(keys).collect(),
+        )),
+        Some(_) => None,
+    }
+}
+
+/// One carrier row as one read returns it: what is verified is what applies.
+struct CarrierRow {
+    origin_machine: String,
+    answer_host: String,
+    record: String,
+    proof: Option<String>,
+    created_at: String,
+    refused: String,
+    stamp_proof: Option<String>,
+    applied: bool,
+}
+
+impl CarrierRow {
+    fn answer_fields(&self, answerer: &str, carrier: &str) -> [Value; 5] {
+        [
+            json!(answerer),
+            json!(carrier),
+            json!(self.origin_machine),
+            json!(self.answer_host),
+            json!(self.record),
+        ]
+    }
+
+    /// The fields a refusal stamp's proof covers: bound to this record and
+    /// the time the row was written, so it fits no later row.
+    fn stamp_fields(&self, answerer: &str, carrier: &str, why: &str) -> [Value; 6] {
+        use sha2::{Digest, Sha256};
+        let digest: String = Sha256::digest(self.record.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        [
+            json!(answerer),
+            json!(carrier),
+            json!(self.origin_machine),
+            json!(digest),
+            json!(self.created_at),
+            json!(why),
+        ]
+    }
+}
+
+fn fetch_carrier(
+    remote: &Remote,
+    answerer: &str,
+    carrier: &str,
+) -> Result<Option<CarrierRow>, String> {
+    let reply = remote.execute(
+        "SELECT origin_machine, answer_host, record, proof, CAST(created_at AS TEXT), refused, \
+stamp_proof, CASE WHEN applied_at IS NULL THEN '0' ELSE '1' END \
+FROM fleet_question_answer WHERE machine_id = ? AND question_id = ?",
+        &[
+            SqlValue::Text(answerer.into()),
+            SqlValue::Text(carrier.into()),
+        ],
+    )?;
+    Ok(reply.rows.first().map(|r| {
+        let optional = |i: usize| r.get(i).and_then(SqlValue::text).map(str::to_string);
+        let text = |i: usize| optional(i).unwrap_or_default();
+        CarrierRow {
+            origin_machine: text(0),
+            answer_host: text(1),
+            record: text(2),
+            proof: optional(3),
+            created_at: text(4),
+            refused: text(5),
+            stamp_proof: optional(6),
+            applied: text(7) == "1",
+        }
+    }))
 }
 
 /// What the asking machine did with one carried answer.
@@ -908,12 +1183,59 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
     }
 }
 
+/// A refusal stands only under this machine's own stamp. Sealing the same
+/// fields gives the same text, so any other stamp is cleared and the row is
+/// taken up again.
+fn retake_refusals(
+    remote: &Remote,
+    me: &Host,
+    key: &MachineKey,
+) -> Result<(), crate::backlog::api::ApiError> {
+    let failed = crate::backlog::api::ApiError;
+    let reply = remote
+        .execute(
+            "SELECT machine_id, question_id FROM fleet_question_answer \
+WHERE origin_machine = ? AND refused IS NOT NULL AND reported_at IS NULL",
+            &[SqlValue::Text(me.machine.clone())],
+        )
+        .map_err(failed)?;
+    for row in &reply.rows {
+        let text = |i: usize| row.get(i).and_then(SqlValue::text);
+        let (Some(answerer), Some(carrier)) = (text(0), text(1)) else {
+            continue;
+        };
+        let Some(carried) = fetch_carrier(remote, answerer, carrier).map_err(failed)? else {
+            continue;
+        };
+        let fields = carried.stamp_fields(answerer, carrier, &carried.refused);
+        if carried.stamp_proof.as_deref() == Some(me.seal(key, "refusal", &fields).as_str()) {
+            continue;
+        }
+        remote
+            .execute(
+                "UPDATE fleet_question_answer SET refused = NULL, stamp_proof = NULL \
+WHERE machine_id = ? AND question_id = ?",
+                &[answerer, carrier].map(|text| SqlValue::Text(text.to_string())),
+            )
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// The origin's half: apply each peer answer to its own question through the
 /// same seam a local mux answer takes, then stamp `applied_at` so the row is
 /// applied exactly once. An answer that can never apply stamps `refused`
 /// instead, so the answering machine can tell the user. A failed write retries
 /// until `APPLY_PATIENCE_SECS`, then refuses. Returns (applied, refused).
-fn apply_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, usize), String> {
+fn apply_answers(
+    remote: &Remote,
+    me: &Host,
+    local: &Fold,
+    view: &Trusted,
+    held: &mut Vec<Held>,
+) -> Result<(usize, usize), String> {
+    let key = me.key().map_err(|error| error.0)?;
+    retake_refusals(remote, me, &key).map_err(|error| error.0)?;
     let reply = remote.execute(
         &format!(
             "SELECT machine_id, question_id, CAST({NOW} - created_at AS TEXT) \
@@ -940,9 +1262,30 @@ ORDER BY question_id"
         };
         // The record rides a second read, one row at a time: a full table of
         // records in one reply crosses the primary's reply limit.
-        let Some(record) = fetch_answer_record(remote, answerer, copy_id)? else {
+        let Some(carried) = fetch_carrier(remote, answerer, copy_id)? else {
             continue;
         };
+        // This read decides, not the list.
+        if carried.origin_machine != me.machine || carried.applied || !carried.refused.is_empty() {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&carried.record) else {
+            continue;
+        };
+        let named = record
+            .pointer("/data/host")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Err(why) = question_proof::open(
+            view,
+            carried.proof.as_deref(),
+            "answer",
+            &carried.answer_fields(answerer, copy_id),
+            &[&carried.answer_host, named],
+        ) {
+            held.push(why);
+            continue;
+        }
         // The carrier row's machine_id is the answerer, not the origin: a
         // stamp must match the insert keys.
         let keys = vec![
@@ -978,7 +1321,7 @@ WHERE machine_id = ? AND question_id = ?"
             }
         };
         refused += 1;
-        steps.push(refusal_step(why, keys));
+        steps.push(refusal_step(me, &key, &carried, answerer, copy_id, why));
     }
     if !steps.is_empty() {
         remote
@@ -1133,13 +1476,26 @@ fn peer_request(
     }
 }
 
-fn refusal_step(why: String, keys: Vec<SqlValue>) -> (String, Vec<SqlValue>) {
-    let mut params = vec![SqlValue::Text(why)];
-    params.extend(keys);
+fn refusal_step(
+    me: &Host,
+    key: &MachineKey,
+    carried: &CarrierRow,
+    answerer: &str,
+    carrier: &str,
+    why: String,
+) -> (String, Vec<SqlValue>) {
+    let proof = me.seal(
+        key,
+        "refusal",
+        &carried.stamp_fields(answerer, carrier, &why),
+    );
     (
-        "UPDATE fleet_question_answer SET refused = ? WHERE machine_id = ? AND question_id = ?"
+        "UPDATE fleet_question_answer SET refused = ?, stamp_proof = ? \
+WHERE machine_id = ? AND question_id = ?"
             .to_string(),
-        params,
+        [why.as_str(), &proof, answerer, carrier]
+            .map(|text| SqlValue::Text(text.to_string()))
+            .into(),
     )
 }
 
@@ -1168,11 +1524,18 @@ WHERE origin_machine = ? AND applied_at IS NOT NULL AND refused IS NULL",
             continue;
         };
         if !local.closed.contains_key(origin_id) {
-            let keys = vec![
-                SqlValue::Text(answerer.to_string()),
-                SqlValue::Text(copy.to_string()),
-            ];
-            steps.push(refusal_step(evidence.clone(), keys));
+            let Some(carried) = fetch_carrier(remote, answerer, copy)? else {
+                continue;
+            };
+            let key = me.key().map_err(|error| error.0)?;
+            steps.push(refusal_step(
+                me,
+                &key,
+                &carried,
+                answerer,
+                copy,
+                evidence.clone(),
+            ));
         }
     }
     if !steps.is_empty() {
@@ -1185,20 +1548,45 @@ WHERE origin_machine = ? AND applied_at IS NOT NULL AND refused IS NULL",
 
 /// The answering machine's half: one notice per refused answer, stamped only
 /// after it lands, so a failed notice retries and a landed one never repeats.
-fn report_refusals(remote: &Remote, me: &Host) -> Result<usize, String> {
+fn report_refusals(
+    remote: &Remote,
+    me: &Host,
+    local: &Fold,
+    view: &Trusted,
+    held: &mut Vec<Held>,
+) -> Result<usize, String> {
     let mine = SqlValue::Text(me.machine.clone());
     let reply = remote.execute(
-        "SELECT question_id, refused FROM fleet_question_answer \
+        "SELECT question_id FROM fleet_question_answer \
 WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
         std::slice::from_ref(&mine),
     )?;
     let mut reported = 0;
     for row in &reply.rows {
-        let text = |i: usize| row.get(i).and_then(SqlValue::text);
-        let (Some(copy), Some(why)) = (text(0), text(1)) else {
+        let Some(key) = row.first().and_then(SqlValue::text) else {
             continue;
         };
-        let (key, (copy, relayed)) = (copy, split_key(copy));
+        let Some(carried) = fetch_carrier(remote, &me.machine, key)? else {
+            continue;
+        };
+        let (copy, relayed) = split_key(key);
+        // Only the machine that asked may say its question refused this.
+        let asked = local.asked.get(copy);
+        let origin_host = asked
+            .and_then(|q| q.pointer("/data/host"))
+            .and_then(Value::as_str);
+        let why = carried.refused.as_str();
+        let opened = question_proof::open(
+            view,
+            carried.stamp_proof.as_deref(),
+            "refusal",
+            &carried.stamp_fields(&me.machine, key, why),
+            &origin_host.into_iter().collect::<Vec<_>>(),
+        );
+        if let Err(why) = opened {
+            held.push(why);
+            continue;
+        }
         let (origin_id, host) = copy
             .rsplit_once('@')
             .unwrap_or((copy, "the asking machine"));
@@ -1206,7 +1594,7 @@ WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
         if withdrawal {
             // An agent's act: the session that withdrew hears, never the user.
             mark_relay(&me.index(), copy, RELAY_REFUSED).map_err(|error| error.0)?;
-            tell_withdrawer(remote, me, key, copy, host, why).map_err(|error| error.0)?;
+            tell_withdrawer(me, &carried.record, copy, host, why);
         } else {
             let title = format!("Your answer to {copy} did not apply");
             let body = format!(
@@ -1236,16 +1624,9 @@ WHERE machine_id = ? AND question_id = ?"
 
 /// Tell the session whose withdrawal the asking machine refused. A record
 /// that names no session is logged, since no one else acted.
-fn tell_withdrawer(
-    remote: &Remote,
-    me: &Host,
-    key: &str,
-    copy: &str,
-    host: &str,
-    why: &str,
-) -> Result<(), crate::backlog::api::ApiError> {
-    let by = fetch_answer_record(remote, &me.machine, key)
-        .map_err(crate::backlog::api::ApiError)?
+fn tell_withdrawer(me: &Host, record: &str, copy: &str, host: &str, why: &str) {
+    let by = serde_json::from_str::<Value>(record)
+        .ok()
         .and_then(|record| Relay::deserialize(record.pointer("/data/relay")?).ok())
         .and_then(|relay| match relay {
             Relay::Withdraw { by_session, .. } => by_session,
@@ -1253,7 +1634,7 @@ fn tell_withdrawer(
         });
     let Some(session) = by else {
         eprintln!("question-bus: {host} refused the withdrawal of {copy}: {why}");
-        return Ok(());
+        return;
     };
     let notice = crate::question_clear::Delivery {
         qid: copy.to_string(),
@@ -1268,24 +1649,6 @@ fn tell_withdrawer(
         )),
     };
     eprintln!("question-bus: {}", (me.deliver)(&notice, ""));
-    Ok(())
-}
-
-/// The answer row's record, one row at a time under the reply limit.
-fn fetch_answer_record(
-    remote: &Remote,
-    answerer: &str,
-    copy_id: &str,
-) -> Result<Option<Value>, String> {
-    let reply = remote.execute(
-        "SELECT record FROM fleet_question_answer WHERE machine_id = ? AND question_id = ?",
-        &[
-            SqlValue::Text(answerer.into()),
-            SqlValue::Text(copy_id.into()),
-        ],
-    )?;
-    let text = reply.rows.first().and_then(|r| r.first()?.text());
-    Ok(text.and_then(|t| serde_json::from_str(t).ok()))
 }
 
 /// Map a copy answer record back to the answer kind the seam writes.
@@ -1321,6 +1684,8 @@ fn pull(
     remote: &Remote,
     me: &Host,
     local: &Fold,
+    view: &Trusted,
+    held: &mut Vec<Held>,
 ) -> Result<(usize, usize, usize, Vec<String>), String> {
     let reply = remote.execute(
         &format!(
@@ -1337,17 +1702,18 @@ FROM fleet_question WHERE machine_id != ?"
     for row in &reply.rows {
         let text = |i: usize| row.get(i).and_then(SqlValue::text).unwrap_or_default();
         let (machine, qid, host) = (text(0), text(1), text(2));
-        let open = row.get(3).is_none_or(|v| *v == SqlValue::Null);
+        let listed_open = row.get(3).is_none_or(|v| *v == SqlValue::Null);
         let id = copy_id(qid, host);
         if !hosts.iter().any(|h| h == host) {
             hosts.push(host.to_string());
         }
+        // A row that waits still counts as seen: its copy is not gone.
+        seen.insert(id.clone());
         let published = primary_revision(row, 5);
         let local_copy = local.asked.get(&id);
         // A number has no host tail: a peer's row under the number of a
         // question asked here never amends or closes it.
         if local_copy.is_some_and(|row| is_own(row, &me.machine)) {
-            seen.insert(id);
             continue;
         }
         let stale = local_copy.is_some_and(|copy| revision(copy) < published);
@@ -1360,35 +1726,60 @@ FROM fleet_question WHERE machine_id != ?"
                         .any(|p| p.as_str().is_some_and(|s| !Path::new(s).exists()))
                 })
         });
-        if open && (stale || !local.asked.contains_key(&id) || needs_images) {
-            // The record rides a second read, one row at a time: a full
-            // table of records in one reply crosses the primary's reply limit.
-            let Some(mut record) = fetch_record(remote, machine, qid)? else {
-                continue;
-            };
-            images_materialized += materialize_images(remote, me, machine, qid, &id, &mut record);
-            // A retry that changed nothing appends nothing: the journal
-            // would otherwise grow one row per beat while a shot stays
-            // missing.
-            let unchanged = needs_images && local_copy.is_some_and(|prev| *prev == record);
-            if !unchanged {
-                if let Some(data) = record.get_mut("data").and_then(Value::as_object_mut) {
-                    data.insert("question_id".into(), json!(id));
-                    data.insert("origin_question_id".into(), json!(qid));
-                    data.insert("origin_machine".into(), json!(machine));
-                    data.insert("host".into(), json!(host));
-                }
-                crate::provider_cap::append_questions_row(&index, &record)?;
-                copied += 1;
-                wake_if_ours(me, &id, local_copy, &record);
-            }
-        } else if !open && local.asked.contains_key(&id) && !local.closed.contains_key(&id) {
-            let reason = format!("closed on {host}: {}", text(4));
-            crate::provider_cap::append_questions_row(&index, &peer_close(&id, &reason, host))?;
-            drop_copy_files(me, &id);
-            closed += 1;
+        let wants_copy = listed_open && (stale || local_copy.is_none() || needs_images);
+        let wants_close = !listed_open && local_copy.is_some() && !local.closed.contains_key(&id);
+        if !wants_copy && !wants_close {
+            continue;
         }
-        seen.insert(id);
+        // The list only says a row needs a look.
+        let verified = verified_row(remote, view, held, local_copy, machine, qid, &id);
+        let Some(peer) = verified.map_err(|error| error.0)? else {
+            continue;
+        };
+        let host = peer.host.as_str();
+        match &peer.close_reason {
+            None => {
+                let Ok(mut record) = serde_json::from_str::<Value>(&peer.record) else {
+                    continue;
+                };
+                // The verified record's revision decides: newer, or the same
+                // one while its shots are retried.
+                let verified = revision(&record);
+                if local_copy.is_some_and(|copy| {
+                    let have = revision(copy);
+                    verified < have || (verified == have && !needs_images)
+                }) {
+                    continue;
+                }
+                images_materialized += materialize_images(
+                    remote,
+                    me,
+                    view,
+                    held,
+                    machine,
+                    qid,
+                    &id,
+                    host,
+                    &mut record,
+                );
+                stamp_copy(&mut record, &id, qid, machine, host);
+                // A retry that changed nothing appends nothing: the journal
+                // would otherwise grow one row per beat while a shot stays
+                // missing.
+                if !(needs_images && local_copy.is_some_and(|prev| *prev == record)) {
+                    crate::provider_cap::append_questions_row(&index, &record)?;
+                    copied += 1;
+                    wake_if_ours(me, &id, local_copy, &record);
+                }
+            }
+            Some(why) if local_copy.is_some() && !local.closed.contains_key(&id) => {
+                let reason = format!("closed on {host}: {why}");
+                crate::provider_cap::append_questions_row(&index, &peer_close(&id, &reason, host))?;
+                drop_copy_files(me, &id);
+                closed += 1;
+            }
+            Some(_) => {}
+        }
     }
     for (id, event) in &local.asked {
         if is_own(event, &me.machine) || local.closed.contains_key(id) || seen.contains(id) {
@@ -1402,6 +1793,71 @@ FROM fleet_question WHERE machine_id != ?"
     }
     hosts.sort();
     Ok((copied, closed, images_materialized, hosts))
+}
+
+/// Mark `record` as this machine's copy of another machine's question.
+fn stamp_copy(record: &mut Value, id: &str, qid: &str, machine: &str, host: &str) {
+    if let Some(data) = record.get_mut("data").and_then(Value::as_object_mut) {
+        data.insert("question_id".into(), json!(id));
+        data.insert("origin_question_id".into(), json!(qid));
+        data.insert("origin_machine".into(), json!(machine));
+        data.insert("host".into(), json!(host));
+    }
+}
+
+/// The question row behind a listed one, read once and verified: what is
+/// returned is what applies. `None` for a row that is gone or waits.
+fn verified_row(
+    remote: &Remote,
+    view: &Trusted,
+    held: &mut Vec<Held>,
+    local_copy: Option<&Value>,
+    machine: &str,
+    qid: &str,
+    id: &str,
+) -> Result<Option<PeerRow>, crate::backlog::api::ApiError> {
+    let fetched = fetch_row(remote, machine, qid).map_err(crate::backlog::api::ApiError)?;
+    let Some(peer) = fetched else {
+        return Ok(None);
+    };
+    if copy_id(qid, &peer.host) != id {
+        return Ok(None);
+    }
+    let known = |field: &str| {
+        local_copy
+            .and_then(|copy| copy.pointer(field))
+            .and_then(Value::as_str)
+    };
+    let known_host = known("/data/host");
+    let named: Vec<&str> = std::iter::once(peer.host.as_str())
+        .chain(known_host)
+        .collect();
+    let mut opened = question_proof::open(
+        view,
+        peer.proof.as_deref(),
+        "question",
+        &[
+            json!(machine),
+            json!(qid),
+            json!(peer.host),
+            json!(peer.record),
+            json!(peer.close_reason),
+        ],
+        &named,
+    );
+    if opened.is_ok() && known("/data/origin_machine").is_some_and(|known| known != machine) {
+        opened = Err(Held::WrongHost {
+            signer: peer.host.clone(),
+            host: known_host.unwrap_or_default().to_string(),
+        });
+    }
+    match opened {
+        Ok(()) => Ok(Some(peer)),
+        Err(why) => {
+            held.push(why);
+            Ok(None)
+        }
+    }
 }
 
 /// Wake the lead of this machine a copied row newly names. The asking
@@ -1421,13 +1877,31 @@ fn wake_if_ours(me: &Host, id: &str, before: Option<&Value>, record: &Value) {
     (me.wake)(rung, id, data["node"].as_str(), question);
 }
 
-fn fetch_record(remote: &Remote, machine: &str, qid: &str) -> Result<Option<Value>, String> {
+/// One question row as one read returns it. `close_reason` is `None` while
+/// the row is open.
+struct PeerRow {
+    host: String,
+    close_reason: Option<String>,
+    record: String,
+    proof: Option<String>,
+}
+
+fn fetch_row(remote: &Remote, machine: &str, qid: &str) -> Result<Option<PeerRow>, String> {
     let reply = remote.execute(
-        "SELECT record FROM fleet_question WHERE machine_id = ? AND question_id = ?",
+        "SELECT host, CASE WHEN closed_at IS NULL THEN '1' ELSE '0' END, close_reason, record, \
+proof FROM fleet_question WHERE machine_id = ? AND question_id = ?",
         &[SqlValue::Text(machine.into()), SqlValue::Text(qid.into())],
     )?;
-    let text = reply.rows.first().and_then(|r| r.first()?.text());
-    Ok(text.and_then(|t| serde_json::from_str(t).ok()))
+    Ok(reply.rows.first().map(|r| {
+        let optional = |i: usize| r.get(i).and_then(SqlValue::text).map(str::to_string);
+        let text = |i: usize| optional(i).unwrap_or_default();
+        PeerRow {
+            host: text(0),
+            close_reason: (text(1) != "1").then(|| text(2)),
+            record: text(3),
+            proof: optional(4),
+        }
+    }))
 }
 
 /// Write a copied question's shots onto this machine's disk under
@@ -1435,12 +1909,16 @@ fn fetch_record(remote: &Remote, machine: &str, qid: &str) -> Result<Option<Valu
 /// local reader (the projection, the viewer, the board row) reads files
 /// that exist here. A shot whose bytes the primary lacks keeps its origin
 /// path: the vault re-root may still rescue it. Returns how many landed.
+#[allow(clippy::too_many_arguments)]
 fn materialize_images(
     remote: &Remote,
     me: &Host,
+    view: &Trusted,
+    held: &mut Vec<Held>,
     origin_machine: &str,
     qid: &str,
     copy: &str,
+    host: &str,
     record: &mut Value,
 ) -> usize {
     let Some(images) = record["data"]["images"].as_array() else {
@@ -1462,7 +1940,7 @@ fn materialize_images(
     for (i, img) in images.iter().enumerate() {
         let fallback = img.as_str().unwrap_or_default().to_string();
         let fetched = remote.execute(
-            "SELECT name, bytes FROM fleet_question_image \
+            "SELECT name, bytes, proof FROM fleet_question_image \
 WHERE machine_id = ? AND question_id = ? AND seq = ?",
             &[
                 SqlValue::Text(origin_machine.into()),
@@ -1476,6 +1954,23 @@ WHERE machine_id = ? AND question_id = ? AND seq = ?",
             let SqlValue::Blob(bytes) = row.get(1)? else {
                 return None;
             };
+            // A shot with no proof under an opened question is only gone
+            // from its machine's disk, so nothing waits on it.
+            let proof = row.get(2).and_then(SqlValue::text)?;
+            if let Err(why) = question_proof::open(
+                view,
+                Some(proof),
+                "shot",
+                &shot_fields(origin_machine, qid, i as i64, name, bytes),
+                &[host],
+            ) {
+                held.push(why);
+                return None;
+            }
+            // A shot is written under a plain file name only.
+            if copy.contains(['/', '\\']) || name.contains(['/', '\\']) {
+                return None;
+            }
             let dest = screens.join(format!("{copy}-{}-{name}", i + 1));
             std::fs::write(&dest, bytes).ok()?;
             let abs = std::fs::canonicalize(&dest).unwrap_or(dest);
@@ -1523,11 +2018,41 @@ fn peer_close(qid: &str, reason: &str, host: &str) -> Value {
     })
 }
 
+/// What the status file keeps between beats.
+#[derive(Debug, Default, Deserialize)]
+struct Status {
+    #[serde(default)]
+    waiting: Vec<Waiting>,
+    #[serde(default)]
+    noticed: Vec<String>,
+}
+
+fn status_path(index: &Path) -> PathBuf {
+    let root = index.parent().unwrap_or(index);
+    root.join("state").join("question_bus").join("status.json")
+}
+
+fn read_status(index: &Path) -> Status {
+    std::fs::read_to_string(status_path(index))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// One line per thing that waits, as the last landed beat left it.
+pub(crate) fn waiting_lines(index: &Path) -> Vec<String> {
+    let waiting = read_status(index).waiting;
+    waiting.into_iter().map(|w| w.line).collect()
+}
+
 /// `state/question_bus/status.json`: the done probe reads `at` and
-/// `peer_hosts`.
+/// `peer_hosts`. A failed beat keeps what waited.
 fn write_status(me: &Host, outcome: &Result<Beat, String>) {
-    let dir = me.root.join("state").join("question_bus");
-    if std::fs::create_dir_all(&dir).is_err() {
+    let path = status_path(&me.index());
+    if path
+        .parent()
+        .is_none_or(|dir| std::fs::create_dir_all(dir).is_err())
+    {
         return;
     }
     let at = std::time::SystemTime::now()
@@ -1538,12 +2063,17 @@ fn write_status(me: &Host, outcome: &Result<Beat, String>) {
         Ok(b) => json!({"at": at, "published": b.published, "images_missing": b.images_missing,
             "peer_hosts": b.peer_hosts,
             "answers_refused": b.answers_refused, "refusals_reported": b.refusals_reported,
-            "last_error": null}),
-        Err(e) => json!({"at": at, "published": 0, "peer_hosts": [], "last_error": e}),
+            "waiting": b.waiting, "noticed": b.noticed, "last_error": null}),
+        Err(e) => {
+            let kept = read_status(&me.index());
+            json!({"at": at, "published": 0, "peer_hosts": [], "waiting": kept.waiting,
+                "noticed": kept.noticed, "last_error": e})
+        }
     };
-    let tmp = dir.join("status.json.tmp");
-    if std::fs::write(&tmp, body.to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join("status.json"));
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, body.to_string()).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        eprintln!("question-bus: status: {e}");
     }
 }
 
