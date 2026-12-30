@@ -27,11 +27,11 @@ pub(super) fn rebind_runtime_ready() -> bool {
     tokio::runtime::Handle::try_current().is_ok()
 }
 
-/// A pane row whose recorded process is gone, whatever its status word says:
-/// the sweep marks a crashed row `exited`. Resuming one asks `fno-agent` first
-/// whether anything else runs it.
+/// A pane row that reads exited or whose recorded process is gone: the sweep
+/// marks a crashed row `exited` and clears its pid. Resuming one asks
+/// `fno-agent` first whether anything else runs it.
 pub(super) fn crashed_pane_row(a: &crate::agents_view::RegistryAgent) -> bool {
-    a.mux.is_some() && a.liveness == crate::agents_view::Liveness::Dead
+    a.mux.is_some() && (a.exited || a.liveness == crate::agents_view::Liveness::Dead)
 }
 
 /// What the shelled muse revive answered, so the restore row reads the

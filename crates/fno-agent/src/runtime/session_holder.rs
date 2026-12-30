@@ -181,10 +181,16 @@ pub(crate) fn pane_process_gone(entry: &crate::state::RegistryEntry) -> bool {
 }
 
 /// True when a resume of this row must ask [`live_refusal`] first. The status
-/// word does not settle it: the sweep marks a crashed row `exited`. Only a
-/// stop command's own proven stop does.
+/// word does not settle it: the sweep marks a crashed row `exited` and clears
+/// its pid. Only a stop command's own proven stop does.
 pub(crate) fn resume_needs_holder_check(entry: &crate::state::RegistryEntry) -> bool {
-    !entry.is_stopped_on_purpose() && pane_pid_gone(entry)
+    let swept = entry.pid.is_none()
+        && entry.mux.is_some()
+        && matches!(
+            entry.status,
+            crate::AgentStatus::Exited | crate::AgentStatus::PermanentDead
+        );
+    !entry.is_stopped_on_purpose() && (swept || pane_pid_gone(entry))
 }
 
 fn pane_pid_gone(entry: &crate::state::RegistryEntry) -> bool {

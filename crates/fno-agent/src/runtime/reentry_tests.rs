@@ -841,7 +841,13 @@ fn a_tap_attaches_by_the_listed_job_after_a_session_change() {
     let mut swept = row("t-swept");
     swept.mux = serde_json::from_value(serde_json::json!({"session": "main", "pane_id": 1})).ok();
     swept.pid = Some(i32::MAX as u32);
-    swept.status = crate::AgentStatus::Exited;
+    crate::liveness_sweep::apply_reconcile_change(
+        &mut swept,
+        Some(crate::AgentStatus::Exited),
+        Some("dead"),
+        "t",
+    );
+    assert!(swept.pid.is_none());
     assert!(crate::session_holder::resume_needs_holder_check(&swept));
     swept.stop = Some(crate::state::StopRecord {
         by: "stop-command".into(),
