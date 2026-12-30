@@ -1735,7 +1735,7 @@ would mint a second id for the same question."
         return answer;
     }
     if let Some(rung) = lead_rung {
-        let verb = if amend.is_some() {
+        let done = if amend.is_some() {
             "amended"
         } else {
             "recorded"
@@ -1744,7 +1744,7 @@ would mint a second id for the same question."
             .as_str()
             .unwrap_or("the next lead that is live");
         answer.lines.push(format!(
-            "outstanding: {verb} {shown}. A merge is the team's, so it sits with {holder}, \
+            "outstanding: {done} {shown}. A merge is the team's, so it sits with {holder}, \
 not the user's board. To withdraw it yourself: fno inbox outstanding clear {shown}"
         ));
     } else if amend.is_some() {
