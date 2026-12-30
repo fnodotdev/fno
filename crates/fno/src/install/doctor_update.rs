@@ -412,13 +412,8 @@ fn install_newest_published_arm(
         }
     };
     let newest_rev = match crate::update_prebuilt::newest_published(platform) {
-        Ok(Some(rev)) => rev,
-        Ok(None) => {
-            return wait(format!("no published build for {platform} at all"));
-        }
-        Err(why) => {
-            return wait(format!("cannot list the published builds ({why})"));
-        }
+        Ok(rev) => rev,
+        Err(why) => return wait(why),
     };
     let got12: String = newest_rev.chars().take(12).collect();
     let eta = subtree.and_then(|rev| publish_eta(repo, rev));
@@ -557,9 +552,7 @@ fn resolve_last_green(
         }
         return Ok(Some((rev, crates)));
     }
-    let published = crate::update_prebuilt::newest_published(platform)
-        .map_err(|why| format!("cannot list the published builds ({why})"))?
-        .ok_or_else(|| format!("no published build for {platform} at all"))?;
+    let published = crate::update_prebuilt::newest_published(platform)?;
     if rust_subtree_rev(source).as_deref() == Some(published.as_str()) {
         return Ok(None);
     }
