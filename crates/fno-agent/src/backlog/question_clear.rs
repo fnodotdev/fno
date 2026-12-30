@@ -1260,7 +1260,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 own_ask
             }) || user_lane;
             // A lead that passes this gate on a copy rules it there.
+            // A lead that passes on the user's chat answer rules nothing.
             let ruling_on_copy = allowed
+                && matches!(authority, Some("role") | Some("agent"))
                 && !user_lane
                 && !own_ask
                 && (holds_rung || scope_lead)
