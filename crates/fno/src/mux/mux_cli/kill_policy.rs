@@ -57,8 +57,8 @@ impl PaneSnapshot {
     pub(crate) fn silent_note(&self) -> Option<String> {
         (self.keeper == PaneKeeper::Silent).then(|| {
             format!(
-                "{}: its keeper did not answer. The pane was not ended. The next server \
-                 re-adopts it once the keeper answers; `fno mux pane keeper list` shows it",
+                "{}: its keeper did not answer. The pane was not ended. A later server start \
+                 re-adopts it if the keeper answers then; `fno mux pane keeper list` shows it",
                 self.describe()
             )
         })
@@ -365,6 +365,8 @@ mod tests {
             row("dead", "stale", false, 0),
         ];
         let p = partition(&rows);
+        assert_eq!(p.stale_with_panes, vec!["busy".to_string()]);
+        assert_eq!(p.current_live, vec!["cur".to_string()]);
         assert_eq!(p.wedged.len(), 1);
         assert_eq!(p.other, vec!["dead".to_string()]);
         let mut targets = selector_targets(Selector::All, &p);
