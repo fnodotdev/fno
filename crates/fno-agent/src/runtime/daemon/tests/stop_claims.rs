@@ -444,7 +444,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
     );
     let unread = Some("no claim was released");
     let held = format!(
-        "keeper child pid {pid} still runs. Check it with `ps -p {pid}`, end it with `kill {pid}`"
+        "keeper child pid {pid} still runs. Check with `ps -p {pid}` that it is this worker, end it with `kill {pid}`"
     );
     // A socket file made before this boot: a reboot left it.
     let rebooted = short_home("oldboot");
@@ -480,14 +480,14 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             none.clone(),
             r#"echo '[{"session":"main","pane_key":"7","stale":"no listener: refused"}]'"#
                 .to_string(),
-            Some("its keeper does not answer. Try again. If it stays, look for the worker"),
+            Some("its keeper does not answer. Try again. If it stays, look for the worker with `ps`, check with `ps -p <pid>` that it is this worker"),
         ),
         (
             "liveblind",
             down,
             none.clone(),
             broken.to_string(),
-            Some("boom. Try again. If it stays, look for the worker"),
+            Some("boom. Try again. If it stays, look for the worker with `ps`, check with `ps -p <pid>` that it is this worker"),
         ),
         (
             "stalesock",

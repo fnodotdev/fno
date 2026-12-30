@@ -104,12 +104,12 @@ pub(super) fn orphaned_pane_refusal(name: &str, session: &str, pane_id: u64) -> 
     let (pid, held) = super::orphaned_pane_child(session, pane_id)?;
     let next = match pid {
         Some(pid) => format!(
-            "Check it with `ps -p {pid}`, end it with `kill {pid}`, then clear the row with \
-             `fno agent session rm {name}`."
+            "Check with `ps -p {pid}` that it is this worker, end it with `kill {pid}`, then \
+             clear the row with `fno agent session rm {name}`."
         ),
         None => format!(
-            "Try again. If it stays, look for the worker with `ps`, and only then run \
-             `fno agent session rm {name} --force`."
+            "Try again. If it stays, look for the worker with `ps`, check with `ps -p <pid>` \
+             that it is this worker, and only then run `fno agent session rm {name} --force`."
         ),
     };
     Some(format!(
