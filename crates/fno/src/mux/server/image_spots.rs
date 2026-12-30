@@ -1,5 +1,5 @@
 //! Which image references does a pane's viewport show? The answer rides each
-//! frame as `Frame.images` (v143), for the client's thumbnails.
+//! frame as `Frame.images` (v144), for the client's thumbnails.
 //!
 //! A frame build only reads the cache ([`Spots::attach`]). A viewport whose
 //! reference rows changed is looked up off the core loop through the click's

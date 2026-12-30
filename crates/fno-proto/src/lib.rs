@@ -497,9 +497,11 @@ fn default_true() -> bool {
 /// v142: `AgentRow.command_code` (serde default), the row's dispatch
 /// command code the sideline renders as a mark instead of parsing the
 /// name; floor stays 58.
-/// v143: `Frame.images` ([`PaneImage`], serde default), the image references
+/// v143: `PaneInfo.host` ([`PaneHost`], serde default), the server's own
+/// keeper fact per pane for the kill-server unkept check; floor stays 58.
+/// v144: `Frame.images` ([`PaneImage`], serde default), the image references
 /// a pane shows, for the client's thumbnails; floor stays 58.
-pub const PROTO_VERSION: u32 = 143;
+pub const PROTO_VERSION: u32 = 144;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -1192,7 +1194,7 @@ pub struct LayoutTreeChild {
 
 mod pane;
 mod slot;
-pub use pane::PaneInfo;
+pub use pane::{PaneHost, PaneInfo};
 pub use slot::{LayoutBinding, LayoutSlot, PortalSlot};
 
 /// A versioned anchored layout (v44): a typed [`LayoutTreeSpec`] plus
@@ -2888,14 +2890,14 @@ pub struct Frame {
     /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockSpan>,
-    /// (v143) The image references this viewport shows, at most 8, each a
+    /// (v144) The image references this viewport shows, at most 8, each a
     /// verified local file. Paths name this machine, so every reader that
     /// sends a frame elsewhere clears the field. Empty for most panes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<PaneImage>,
 }
 
-/// One image reference inside a [`Frame`] (v143): the cells it covers, as
+/// One image reference inside a [`Frame`] (v144): the cells it covers, as
 /// viewport rows and columns from `(row, col)` to `(end_row, end_col)`
 /// inclusive, and the file it names. No bytes ride a frame: the client reads
 /// `path`, and `key` changes when the file does.
@@ -3773,7 +3775,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 143);
+        assert_eq!(PROTO_VERSION, 144);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

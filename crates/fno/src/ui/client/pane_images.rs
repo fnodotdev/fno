@@ -1,4 +1,4 @@
-//! Pane thumbnails: each image a pane's frame names (`Frame.images`, v143),
+//! Pane thumbnails: each image a pane's frame names (`Frame.images`, v144),
 //! drawn in blank cells beside its reference.
 //!
 //! Where a thumbnail goes is a pure function of the frame and the spot

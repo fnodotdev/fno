@@ -4589,7 +4589,7 @@
           "type": "integer"
         },
         "images": {
-          "description": "(v143) The image references this viewport shows, at most 8, each a\nverified local file. Paths name this machine, so every reader that\nsends a frame elsewhere clears the field. Empty for most panes.",
+          "description": "(v144) The image references this viewport shows, at most 8, each a\nverified local file. Paths name this machine, so every reader that\nsends a frame elsewhere clears the field. Empty for most panes.",
           "items": {
             "$ref": "#/$defs/PaneImage"
           },
@@ -5311,8 +5311,39 @@
         }
       ]
     },
+    "PaneHost": {
+      "description": "Who holds a pane's pty master, as the serving process knows it.",
+      "oneOf": [
+        {
+          "const": "Inline",
+          "description": "The server itself: the pane dies with it.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A keeper behind `sock`. A re-adopted keeper keeps the stem it was born\nwith, so the socket name need not carry this pane's id.",
+          "properties": {
+            "Keeper": {
+              "properties": {
+                "sock": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sock"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Keeper"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PaneImage": {
-      "description": "One image reference inside a [`Frame`] (v143): the cells it covers, as\nviewport rows and columns from `(row, col)` to `(end_row, end_col)`\ninclusive, and the file it names. No bytes ride a frame: the client reads\n`path`, and `key` changes when the file does.",
+      "description": "One image reference inside a [`Frame`] (v144): the cells it covers, as\nviewport rows and columns from `(row, col)` to `(end_row, end_col)`\ninclusive, and the file it names. No bytes ride a frame: the client reads\n`path`, and `key` changes when the file does.",
       "properties": {
         "col": {
           "format": "uint16",
@@ -5411,6 +5442,17 @@
             "string",
             "null"
           ]
+        },
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaneHost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "(v143) Who holds this pane's pty master. Absent only from an older\nserver, so a reader must not take absence for [`PaneHost::Inline`]."
         },
         "name": {
           "default": null,
@@ -8343,7 +8385,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 143,
+  "proto_version": 144,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

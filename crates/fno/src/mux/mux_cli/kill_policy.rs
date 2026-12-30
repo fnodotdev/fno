@@ -5,6 +5,7 @@
 //! and the two never disagree about who is spared.
 
 use super::*;
+use std::collections::HashMap;
 
 /// One live pane measured for the kill decision: what the refusal names and
 /// what the receipt reports.
@@ -97,6 +98,21 @@ impl PaneSnapshot {
     }
 }
 
+/// The keeper socket that answers for one pane. The server's own report
+/// wins: a keeper adopted at a fresh id keeps its old socket stem. The stem
+/// key in `by_key` speaks only for a server too old to report.
+fn keeper_sock(
+    host: Option<&proto::PaneHost>,
+    pane_id: u64,
+    by_key: &HashMap<u64, PathBuf>,
+) -> Option<PathBuf> {
+    match host {
+        Some(proto::PaneHost::Keeper { sock }) => Some(PathBuf::from(sock)),
+        Some(proto::PaneHost::Inline) => None,
+        None => by_key.get(&pane_id).cloned(),
+    }
+}
+
 /// Measure the session's panes: one `pane ls` control round trip + the
 /// keeper sockets behind it. `Err` = UNMEASURABLE (the server holds its
 /// socket but answers no control command): the caller keeps the escalation
@@ -108,18 +124,14 @@ pub(crate) fn measure_panes(session: &str) -> Result<Vec<PaneSnapshot>, String> 
         Ok(ServerMsg::PaneList { panes }) => panes,
         _ => return Err("the server answered no pane ls".into()),
     };
-    // Keeper sockets by pane id. A socket nobody listens on is not a keeper:
-    // it is a dead leftover, and its pane reads unkept.
-    let keepers: std::collections::HashMap<u64, PaneKeeper> = crate::pty::keeper_sockets(session)
-        .into_iter()
-        .filter_map(|(key, path)| Some((key, PaneKeeper::probe(&path)?)))
-        .collect();
+    let by_key: HashMap<u64, PathBuf> = crate::pty::keeper_sockets(session).into_iter().collect();
     Ok(panes
         .into_iter()
         .map(|p| PaneSnapshot {
-            keeper: keepers
-                .get(&p.pane_id)
-                .copied()
+            // A socket nobody listens on is not a keeper: it is a dead
+            // leftover, and its pane reads unkept.
+            keeper: keeper_sock(p.host.as_ref(), p.pane_id, &by_key)
+                .and_then(|sock| PaneKeeper::probe(&sock))
                 .unwrap_or(PaneKeeper::Unkept),
             session_id: p.harness_session_id.clone().or_else(|| p.fno_id.clone()),
             child_pid: p.child_pid,
@@ -333,6 +345,20 @@ mod tests {
         assert!(pane.silent_note().is_some());
         drop(listener);
         assert_eq!(PaneKeeper::probe(&sock), None, "no listener, no keeper");
+
+        // The server's report picks the socket; the stem key speaks only
+        // for a server that reports nothing.
+        let by_key = HashMap::from([(1, sock.clone())]);
+        let other = proto::PaneHost::Keeper {
+            sock: "/k/main-0.sock".into(),
+        };
+        let inline = proto::PaneHost::Inline;
+        assert_eq!(
+            keeper_sock(Some(&other), 1, &by_key),
+            Some(PathBuf::from("/k/main-0.sock"))
+        );
+        assert_eq!(keeper_sock(Some(&inline), 1, &by_key), None);
+        assert_eq!(keeper_sock(None, 1, &by_key), Some(sock));
     }
 
     #[test]

@@ -30,7 +30,7 @@ history_lines: number,
  */
 blocks?: Array<BlockSpan>, 
 /**
- * (v143) The image references this viewport shows, at most 8, each a
+ * (v144) The image references this viewport shows, at most 8, each a
  * verified local file. Paths name this machine, so every reader that
  * sends a frame elsewhere clears the field. Empty for most panes.
  */

@@ -550,7 +550,7 @@ pub(crate) enum CoreMsg {
         pane: u64,
         event: MouseEvent,
     },
-    /// (v143) An image spot lookup asked for or finished; see `image_spots`.
+    /// (v144) An image spot lookup asked for or finished; see `image_spots`.
     PaneImages(image_spots::SpotMsg),
     /// (v56, hover affordance) One link-span lookup for the requester's hover
     /// underline. Read-only and initiator-only: the core resolves the pane's
@@ -2531,9 +2531,9 @@ impl Core {
                         .unwrap_or_default(),
                     forked_from_session_id: joined_row
                         .and_then(|a| a.forked_from_session_id.clone()),
-                    // (v90) The seat's portal index, under the same one-row
-                    // rule the sideline marker wears.
+                    // (v90) The seat's portal index, as the sideline marks it.
                     portal: self.portal_marker(Some(pid)),
+                    host: Some(entry.pty.pane_host()),
                 }
             })
             .collect();
