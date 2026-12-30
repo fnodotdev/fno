@@ -95,7 +95,7 @@ fn route(
 /// How long the answer door may take: its daemon call bounds itself at 120 s.
 const DOOR_DEADLINE: Duration = Duration::from_secs(130);
 
-/// `fno-agent` itself spells the verb `ask`; only the `fno` front takes `mail ask`.
+/// `fno-agent` itself takes `ask`; only the `fno` front spells it `mail ask`.
 fn run_door(argv: &[String], proven: bool) -> Result<String, DoorRefusal> {
     let mut door = Command::new(crate::mail_cli::send_raw::agents_binary());
     door.args(argv);
