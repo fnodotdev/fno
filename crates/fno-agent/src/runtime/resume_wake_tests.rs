@@ -316,6 +316,33 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
     let absent = |_s: &str, _p: u64| PaneProbe::Absent;
     let entry = codex_pane_entry_json();
 
+    // A pane that cannot be proven gone gets no second writer.
+    {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", "/nonexistent/fno");
+        let unknown = |_s: &str, _p: u64| PaneProbe::Unknown;
+        let held = tmp_home("wake-held");
+        push_codex_pane_row(&held, "w0", "sess-0");
+        let refused = codex_resume_route(
+            "w0",
+            &entry,
+            "sess-0",
+            Some("continue"),
+            "/tmp/x",
+            "w0",
+            &[],
+            &held,
+            &unknown,
+            &|| Ok(Vec::new()),
+            &ScriptedViewport::new("idle codex tui"),
+            &|| false,
+            true,
+        );
+        assert_eq!(refused, Some(13));
+    }
+
     // Arm A: the thread is loaded - the original wake + viewport + rebind.
     let home = tmp_home("wake-hp");
     push_codex_pane_row(&home, "w1", "sess-1");

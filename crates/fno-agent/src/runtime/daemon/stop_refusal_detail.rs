@@ -18,32 +18,10 @@
 //! refuses every pane row, performs nothing, and releases no claims (ruling
 //! d-658e6834).
 
+use super::pane_presence::{keeper_list, read_mux_pane, ListedKeeper};
 use super::PaneProbe;
 use crate::pane_stop::{MuxCallError, PanePrecheck};
 use crate::state::RegistryEntry;
-
-/// One `pane keeper list` row. `pane_key` is the birth pane id in the keeper
-/// socket's name, the id a row stores.
-#[derive(serde::Deserialize)]
-struct ListedKeeper {
-    session: String,
-    #[serde(default)]
-    pane_key: String,
-    #[serde(default)]
-    child_pid: Option<u32>,
-    /// Why the listing could not read this keeper.
-    #[serde(default)]
-    stale: Option<String>,
-}
-
-fn keeper_list() -> Result<Vec<ListedKeeper>, MuxCallError> {
-    let run = crate::pane_stop::run_fno(&["mux", "pane", "keeper", "list", "--json"])?;
-    if !run.ok {
-        return Err(format!("the pane keeper list failed: {}", run.stderr).into());
-    }
-    serde_json::from_slice(&run.stdout)
-        .map_err(|err| format!("the pane keeper list is unreadable: {err}").into())
-}
 
 /// A zombie has ended. A reused pid is told apart only when the row still
 /// records that pid and its start time; no pane listing carries one, so a
@@ -75,7 +53,7 @@ pub(super) fn pane_child_running(
     let pane = format!("{session}:{pane_id}");
     // The child of another worker's pane at the stored id.
     let mut others_child = None;
-    match super::run_mux_pane_probe(session, pane_id) {
+    match read_mux_pane(session, pane_id) {
         PaneProbe::Unknown => {
             return Err(format!("the pane probe for {pane} did not answer").into())
         }
@@ -105,6 +83,7 @@ pub(super) fn pane_child_running(
         keeper.session == session
             && keeper.pane_key == key
             && keeper.child_pid.is_none_or(|pid| others_child != Some(pid))
+            && !keeper.left_by_an_earlier_boot()
     }) {
         // A refused connection is not an ended child: the keeper drops its
         // listener on one accept error while the child runs, and a killed

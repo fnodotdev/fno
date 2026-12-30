@@ -443,6 +443,13 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         None,
     );
     let unread = Some("no claim was released");
+    // A socket file made before this boot: a reboot left it.
+    let rebooted = short_home("oldboot");
+    let oldsock = old_socket(&rebooted);
+    let stale_old = format!(
+        "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"stale\":\"no listener\",\"socket\":\"{}\"}}]'",
+        oldsock.display()
+    );
     // (tag, `pane read`, `pane ls`, `keeper list`, refusal)
     let cases = [
         ("running", up, pane(pid), none.clone(), Some(words.as_str())),
@@ -467,6 +474,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         ("ended", up, pane(GONE_PID), none.clone(), None),
         ("taken", up, other, keeper(pid), None),
         ("absent", gone, none.clone(), none.clone(), None),
+        ("rebooted", down, none.clone(), stale_old, None),
     ];
     for (tag, read, list, keepers, refusal) in cases {
         let home = short_home(tag);
@@ -527,4 +535,156 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         }
         std::fs::remove_dir_all(home.root()).ok();
     }
+}
+
+/// A file standing in for a keeper socket made before this boot.
+fn old_socket(home: &AgentsHome) -> std::path::PathBuf {
+    let path = home.root().join("main-7.sock");
+    let made = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::create(&path)
+        .and_then(|file| file.set_modified(made))
+        .unwrap();
+    path
+}
+
+/// The probe the other pane readers share: a server that says nothing, or
+/// that lost the pane, is not proof while a keeper holds a child.
+#[test]
+fn the_pane_probe_reads_absent_only_when_no_keeper_holds_a_child() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let sleep = OwnedSleep::spawn();
+    let held = format!(
+        "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{}}}]'",
+        sleep.0.id()
+    );
+    let ended = format!(
+        "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{GONE_PID}}}]'"
+    );
+    let rebooted = short_home("probeboot");
+    let left = format!(
+        "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"stale\":\"no listener\",\"socket\":\"{}\"}}]'",
+        old_socket(&rebooted).display()
+    );
+    let fresh = r#"echo '[{"session":"main","pane_key":"7","stale":"no listener"}]'"#;
+    let none = "printf '%s' '[]'";
+    let gone = "echo 'no such pane: 7' >&2; exit 1";
+    let down = "echo 'cannot reach session main: connection refused' >&2; exit 1";
+    let cases = [
+        ("down-held", down, held.as_str(), PaneProbe::Unknown),
+        ("lost-held", gone, held.as_str(), PaneProbe::Unknown),
+        ("down-blind", down, "exit 1", PaneProbe::Unknown),
+        ("down-stale", down, fresh, PaneProbe::Unknown),
+        ("down-ended", down, ended.as_str(), PaneProbe::Absent),
+        // After a reboot: no server, no keeper, at most a socket file.
+        ("reboot-bare", down, none, PaneProbe::Absent),
+        ("reboot-file", down, left.as_str(), PaneProbe::Absent),
+    ];
+    for (tag, read, keepers, want) in cases {
+        let home = short_home(tag);
+        let stub = crate::write_exec_stub(
+            home.root(),
+            "fno",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+            ),
+        );
+        let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+        assert_eq!(crate::daemon::run_mux_pane_probe("main", 7), want, "{tag}");
+        std::fs::remove_dir_all(home.root()).ok();
+    }
+}
+
+/// A keeper that died got no Kill, so its refused socket says nothing about
+/// a child that ignored the hangup.
+#[tokio::test(flavor = "current_thread")]
+async fn a_keeper_child_that_outlives_its_keeper_keeps_the_row_and_its_claims() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let sleep = OwnedSleep::spawn();
+    let home = short_home("orphanchild");
+    let claims_root = home.root().join("claims-root");
+    let spaces = home.root().join("spaces");
+    let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims_root.to_str().unwrap());
+    let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+    let sock = home.root().join("mux").join("threads").join("w.sock");
+    let mut row = ask_row("w", Some("2020-01-01T00:00:00Z"));
+    row.status = AgentStatus::Exited;
+    row.harness = Some("pi".into());
+    row.keeper_child_pid = Some(sleep.0.id());
+    row.messaging_socket_path = Some(sock.to_string_lossy().into_owned());
+    state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
+    let claim_path = write_stop_claim(
+        &claims_root.join(".fno/claims"),
+        "node:x-keeper",
+        "spawn-handover:w",
+        GONE_PID,
+        None,
+    );
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+    let stop = Request::new(1, "agent.stop", json!({"name": "w"}));
+    let refused = |response: &Response| response.error().expect("refused").message.clone();
+
+    let message = refused(&handle_stop(&ctx, &stop).await);
+    assert!(message.contains("no claim was released"), "{message}");
+    assert!(message.contains("--force"), "{message}");
+
+    state::update_registry(&home.registry_json(), |registry| {
+        if let Some(entry) = registry.find_mut("w") {
+            entry.status = AgentStatus::Live;
+        }
+    })
+    .unwrap();
+    let message = refused(&handle_stop(&ctx, &stop).await);
+    assert!(message.contains("did not confirm"), "{message}");
+    assert!(message.contains("--force"), "{message}");
+    assert!(crate::claim_store::read_at_path(&claim_path)
+        .unwrap()
+        .is_some());
+
+    state::update_registry(&home.registry_json(), |registry| {
+        if let Some(entry) = registry.find_mut("w") {
+            entry.status = AgentStatus::Exited;
+        }
+    })
+    .unwrap();
+    let rm = |force: bool| Request::new(2, "agent.rm", json!({"name": "w", "force": force}));
+    let message = refused(&crate::daemon::rm::handle_rm(&ctx, &rm(false)).await);
+    assert!(message.contains("--force"), "{message}");
+    let forced = crate::daemon::rm::handle_rm(&ctx, &rm(true)).await;
+    assert!(forced.result().is_some(), "{:?}", forced.error());
+
+    // A pane row with no pid, its server gone: rm cannot end the child a
+    // keeper holds, so it never drops the row alone.
+    let held = format!(
+        "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{}}}]'",
+        sleep.0.id()
+    );
+    let stub = crate::write_exec_stub(
+        home.root(),
+        "fno",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') echo 'cannot reach session main: connection refused' >&2; exit 1 ;;\n'mux pane keeper list --json') {held} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+        ),
+    );
+    let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+    let mut pane = ask_row("p", Some("2020-01-01T00:00:00Z"));
+    pane.status = AgentStatus::Exited;
+    pane.harness = Some("codex".into());
+    pane.mux = Some(state::MuxRef {
+        session: "main".into(),
+        pane_id: 7,
+    });
+    state::update_registry(&home.registry_json(), |registry| {
+        registry.entries.push(pane)
+    })
+    .unwrap();
+    let rm_pane = Request::new(3, "agent.rm", json!({"name": "p"}));
+    let message = refused(&crate::daemon::rm::handle_rm(&ctx, &rm_pane).await);
+    assert!(message.contains("still runs"), "{message}");
+    let registry = state::load_registry(&home.registry_json()).unwrap();
+    assert!(registry.entries.iter().any(|e| e.name == "p"));
+    std::fs::remove_dir_all(home.root()).ok();
 }

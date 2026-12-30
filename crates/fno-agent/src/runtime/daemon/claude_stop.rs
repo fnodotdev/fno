@@ -397,6 +397,10 @@ pub(super) fn exited_row_verdict(
             return ExitedRowVerdict::Live("keeper socket still answers".to_string());
         }
     }
+    // A child that ignores the hangup outlives its keeper.
+    if let Some(reason) = super::pane_presence::keeper_child_unproven(entry) {
+        unreadable = Some(reason);
+    }
     // A `Gone` here returns before the pane refusal, so the pane is proved
     // in this verdict. A listed pane is not life: it can outlast its child.
     // An absent pane is not death: a keeper can outlive the mux server.

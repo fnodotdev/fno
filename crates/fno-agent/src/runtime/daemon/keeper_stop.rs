@@ -12,6 +12,7 @@ use serde_json::json;
 use std::path::Path;
 
 use super::blocking_bound::off_executor;
+use super::pane_presence::keeper_child_unproven;
 use super::{
     now_rfc3339_like, state_error_code, stop_keeper_confirmed, update_registry_offloaded, Ctx,
     RegistryEntry, Request, Response,
@@ -37,15 +38,21 @@ pub(super) async fn stop_keeper_row(
     } else {
         Vec::new()
     };
-    if !stop_keeper_confirmed(sock).await {
+    if !stop_keeper_confirmed(sock, entry).await {
         let _ = ctx.emitter.emit(
             "agent_stop_refused",
             &json!({"name": name, "backend": "keeper-thread"}),
         );
+        let why = keeper_child_unproven(entry).map_or_else(String::new, |reason| {
+            format!(
+                ": {reason}, then stop again, or `fno agent session rm {name} --force` \
+                 drops the row"
+            )
+        });
         return Response::err(
             req.id,
             ErrorCode::Internal,
-            format!("agent {name}: keeper did not confirm shutdown; it may still be running"),
+            format!("agent {name}: keeper did not confirm shutdown; it may still be running{why}"),
         );
     }
     let reaped = if cursor {

@@ -379,3 +379,35 @@ pub(crate) fn stamp_removed_session_tombstone(
     crate::wake_name::stamp_from_row(home, entry);
     None
 }
+
+/// The row as rm's stop reads it. `--force` drops the unprovable keeper child,
+/// the way out for a row whose stored pid now names another program.
+pub(super) fn stop_view(entry: &RegistryEntry, force: bool) -> RegistryEntry {
+    let mut view = entry.clone();
+    if force {
+        view.keeper_child_pid = None;
+    }
+    view
+}
+
+/// A child that rm would drop the row of without ending it.
+pub(super) fn unended_child(entry: &RegistryEntry) -> Option<String> {
+    // A row that is not live gets no stop, so its keeper child is read here.
+    if entry.status != AgentStatus::Live {
+        if let Some(reason) = super::keeper_child_unproven(entry) {
+            return Some(reason);
+        }
+    }
+    // The pane stop ends a child by the row's own pid. A thread row's mux ref
+    // is only a view.
+    let mux = entry.mux.as_ref()?;
+    let ended_by_pid = entry.pid.is_some() && crate::pane_stop::requires_pane_stop(entry);
+    if ended_by_pid || entry.substrate.as_deref() == Some("thread") {
+        return None;
+    }
+    let held = super::orphaned_pane_child(&mux.session, mux.pane_id)?;
+    Some(format!(
+        "the mux has no pane {}:{}, but {held}",
+        mux.session, mux.pane_id
+    ))
+}
