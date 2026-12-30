@@ -86,6 +86,9 @@
 #      Claude Code's own file store, so the memory carveout must name that
 #      root to allow exactly it and nothing wider. Comparison only; no
 #      footnote state lands there.
+#      hooks/plan-location-guard.sh reads Claude Code's own settings for
+#      plansDirectory, and leaves its plan folder alone. Read-only; no
+#      footnote state lands there.
 #      scripts/metrics/port-order.sh reads the same transcripts: a 30-day
 #      scan counts `fno <command-group>` occurrences for the port-order
 #      table's use column. Read-only; footnote stores nothing there, and a
@@ -488,6 +491,7 @@ hooks/attest-model.sh
 hooks/write-gate.sh
 crates/fno-agent/src/runtime/hook/write_gate.rs
 hooks/lead-delegation-guard.sh
+hooks/plan-location-guard.sh
 hooks/session-start.sh
 hooks/target-stop-hook.sh
 hooks/worktree-setup.sh

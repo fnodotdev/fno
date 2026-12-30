@@ -46,6 +46,9 @@ pub struct RestartArgs {
     /// Internal: run ONLY the stale-store-keeper cycle and print the keepers summary; never restarts the daemon or mux servers. The post-mux pass `fno restart --mux` drives after each kill.
     #[arg(long)]
     pub keepers_only: bool,
+    /// Internal: leave the Codex app-server as it is. For a caller whose time limit is shorter than the swap.
+    #[arg(long, hide = true)]
+    pub no_codex_swap: bool,
     #[command(flatten)]
     pub json: JsonOnly,
 }

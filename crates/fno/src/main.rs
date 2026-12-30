@@ -112,14 +112,14 @@ enum Role {
     /// `mux doctor [--json]`: read-only environment diagnostics (US6). The bool
     /// is `--json`.
     MuxDoctor(bool),
-    /// (v78) `mux diag stats [--json]`: server-instance telemetry (the human_touch
+    /// (v78) `mux diag stats [--server <n>] [--json]`: server-instance telemetry (the human_touch
     /// emission-failure counter with its measurement window). Hidden, read-only.
-    MuxStats(bool),
-    /// (v110) `mux notify <title> <message> [--json]`: one desktop
+    MuxStats(Option<String>, bool),
+    /// (v110) `mux notify <title> <message> [--server <n>] [--json]`: one desktop
     /// notification through every attached client's tty. Hidden transport for
     /// `fno notify`'s client-first leg; the receipt's `clients` count is the
     /// delivery verdict.
-    MuxNotify(String, String, bool),
+    MuxNotify(String, String, Option<String>, bool),
     /// `mux pane <command> ...`: the v4 script API. The operation is the typed
     /// tree's verdict; the argv is the re-sliced family tail. No TTY needed
     /// (control commands are scriptable one-shots).
@@ -1766,14 +1766,15 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Ls { json } => Role::MuxLs(json.json),
             cli_args::MuxCmd::Doctor { json } => Role::MuxDoctor(json.json),
             cli_args::MuxCmd::Diag { op } => match op {
-                cli_args::DiagOp::Stats { json } => Role::MuxStats(json.json),
+                cli_args::DiagOp::Stats { server, json } => Role::MuxStats(server, json.json),
                 cli_args::DiagOp::Rows(t) => Role::MuxRows(t.tail),
             },
             cli_args::MuxCmd::Notify {
                 title,
                 message,
+                server,
                 json,
-            } => Role::MuxNotify(title, message, json.json),
+            } => Role::MuxNotify(title, message, server, json.json),
             cli_args::MuxCmd::KillServer {
                 name,
                 json,
@@ -2780,9 +2781,12 @@ fn run_mux_server_role(role: Role, env_session: Option<&str>) -> ControlFlow<(),
         }
         Role::MuxCommand(args) => exit_mux(mux_cli::command(args, env_session)),
         Role::MuxDoctor(json) => fno::cli_usage::exit(mux_cli::doctor(json)),
-        Role::MuxStats(json) => fno::cli_usage::exit(mux_cli::stats(json)),
-        Role::MuxNotify(title, message, json) => {
-            fno::cli_usage::exit(fno::notify_command::cli(&title, &message, json))
+        Role::MuxStats(server, json) => {
+            fno::cli_usage::exit(mux_cli::stats(server.as_deref(), json))
+        }
+        Role::MuxNotify(title, message, server, json) => {
+            let server = server.as_deref();
+            fno::cli_usage::exit(fno::notify_command::cli(&title, &message, server, json))
         }
         Role::MuxSnapshot(tail) => match fno::client::snapshot::parse(&tail) {
             Ok(args) => fno::cli_usage::exit(fno::client::snapshot::run(args)),
@@ -3167,6 +3171,14 @@ mod tests {
     #[test]
     fn proto_role_bare_tty_is_client() {
         assert_eq!(decide_role(&[], true), Role::Client(None));
+        assert_eq!(decide_role(&os(&["mux"]), true), Role::Client(None));
+        assert_eq!(decide_role(&os(&["mux"]), false), Role::NotTty);
+        for argv in [["mux", "--server", "w"], ["--server", "w", "mux"]] {
+            assert_eq!(
+                decide_role(&os(&argv), true),
+                Role::Client(Some("w".into()))
+            );
+        }
     }
     #[test]
     fn proto_role_mux_json_flag_on_scriptable_commands() {
@@ -3186,6 +3198,17 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["mux", "doctor"]), false),
             Role::MuxDoctor(false)
+        );
+        assert_eq!(
+            decide_role(
+                &os(&["mux", "notify", "--server", "w", "t", "m", "--json"]),
+                false
+            ),
+            Role::MuxNotify("t".into(), "m".into(), Some("w".into()), true)
+        );
+        assert_eq!(
+            decide_role(&os(&["mux", "diag", "stats", "--server", "w"]), false),
+            Role::MuxStats(Some("w".into()), false)
         );
         assert_eq!(
             decide_role(&os(&["mux", "doctor", "--json"]), false),
@@ -3511,7 +3534,6 @@ mod tests {
         // after the cutover the classifier refuses it by name (AC1-ERR), so
         // the classifier-level pin covers the bare/unknown-family shapes.
         for bad in [
-            vec!["mux"],
             vec!["mux", "bogus"],
             vec!["mux", "pane"],
             vec!["mux", "block"],

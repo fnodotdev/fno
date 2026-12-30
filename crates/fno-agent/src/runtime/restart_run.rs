@@ -349,6 +349,7 @@ pub async fn run_restart(
     if_drifted: bool,
     if_down: bool,
     mux: bool,
+    no_codex_swap: bool,
 ) -> i32 {
     let home = AgentsHome::from_env();
     // The chain-only gates run from hooks: a held daemon is the operator's
@@ -374,7 +375,7 @@ pub async fn run_restart(
             &format!("the daemon restart that began at {began} has not finished"),
         );
     }
-    let (code, failure) = restart_legs(&home, force, json, mux).await;
+    let (code, failure) = restart_legs(&home, force, json, mux, no_codex_swap).await;
     match failure {
         None => {
             std::fs::remove_file(home.restart_note()).ok();
@@ -425,6 +426,7 @@ async fn restart_legs(
     force: bool,
     json: bool,
     mux: bool,
+    no_codex_swap: bool,
 ) -> (i32, Option<String>) {
     let lane = daemon_lane();
     // The thread snapshot: taken BEFORE the swap, compared after by FULL
@@ -497,8 +499,17 @@ async fn restart_legs(
     // transaction, riding the SAME restart receipt as every other
     // component. Reused-current, held, refused, upgraded, or failed - and
     // ONLY a post-restart verification failure fails the command.
-    let upgrade_outcome = crate::codex_daemon_upgrade::codex_daemon_upgrade_transaction().await;
-    let (up_out, up_err, upgrade_failed) = render_upgrade(&upgrade_outcome);
+    // A swap killed partway is worse than a late one, so a short-limit caller
+    // skips it and the next plain restart runs it.
+    let upgrade_outcome = if no_codex_swap {
+        None
+    } else {
+        Some(crate::codex_daemon_upgrade::codex_daemon_upgrade_transaction().await)
+    };
+    let (up_out, up_err, upgrade_failed) = upgrade_outcome
+        .as_ref()
+        .map(render_upgrade)
+        .unwrap_or_default();
     for line in &up_out {
         say(line);
     }
