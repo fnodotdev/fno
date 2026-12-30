@@ -36,7 +36,7 @@ The keeper retains recent output in a bounded ring (default 1 MiB, `--ring-bytes
 
 ## A command runs once
 
-A command can end before the server connects. The keeper then stays until a subscriber has had the replay, for at most 10 s, and sends `Exited` last. The pane shows the output and the exit code.
+A command can end before the server connects. The keeper then stays until a subscriber has had the replay, for at most 5 s, and sends `Exited` last. The pane shows the output and the exit code.
 
 Once the server has launched a keeper with a command, it never starts that command a second time. A handshake that fails reports that the command `may have run`. The exception is a keeper that failed before it started the command. It writes `<socket>.nostart` with the cause, and the server then runs the pane inline, unkept. An older keeper that rejects the pane flags takes that road too. The server proves it by passing the same flags with no command. A keeper that fails to launch at all takes the same inline road. Login shells opened by the server keep the inline fallback.
 
