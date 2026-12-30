@@ -2406,6 +2406,7 @@ async fn actor_task(
     // arm), so the tick is observable exactly while it matters; only the
     // bounded interrupt-settle wait pauses it.
     let mut next_keepalive = tokio::time::Instant::now() + thread_turn_refresh();
+    let mut waiting = false;
     loop {
         let retry_at = ctx.retry.as_ref().map(|(at, _)| *at);
         let lapse_at = ctx.desk.next_deadline();
@@ -2472,6 +2473,17 @@ async fn actor_task(
                     }
                     Some(frame) => ctx.route_frame(frame),
                 }
+            }
+        }
+        // Every way a wait starts or ends passes here, so the mark follows at
+        // once and does not wait for the next keepalive.
+        let waits = ctx.desk.user_waits();
+        if waits != waiting {
+            waiting = waits;
+            if waits {
+                (ctx.on_turn_phase)(ThreadTurnPhase::Blocked);
+            } else if ctx.driving.is_some() {
+                (ctx.on_turn_phase)(ThreadTurnPhase::Working);
             }
         }
     }
@@ -2752,13 +2764,7 @@ impl ActorCtx {
         frames: &mut mpsc::Receiver<Value>,
     ) {
         let (choice, note) = match answer {
-            Answer::HoldForUser { question_id } => {
-                self.desk.hold(id, question_id);
-                if self.desk.user_waits() {
-                    (self.on_turn_phase)(ThreadTurnPhase::Blocked);
-                }
-                return;
-            }
+            Answer::HoldForUser { question_id } => return self.desk.hold(id, question_id),
             Answer::Allow => (Choice::AllowOnce, None),
             Answer::ModelNote(note) => (Choice::Deny, Some(note)),
         };

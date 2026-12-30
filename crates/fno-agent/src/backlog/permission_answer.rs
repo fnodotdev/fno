@@ -5,6 +5,9 @@
 //! This module grants nothing. The daemon closes the question once it sends
 //! the answer, and a refusal leaves the question open.
 
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
 use crate::paths::AgentsHome;
 
 /// What the answer door said when it refused, in its own words.
@@ -59,6 +62,7 @@ pub(crate) fn answer(
     home: &AgentsHome,
     id: &str,
     text: Option<&str>,
+    proven: bool,
 ) -> Option<Result<String, AnswerError>> {
     let qid = crate::numbers::resolve('q', id).unwrap_or_else(|| id.to_string());
     let index = crate::provider_cap::questions_path(home);
@@ -68,11 +72,67 @@ pub(crate) fn answer(
         .subject
         .as_deref()
         .filter(|s| s.contains(crate::thread_permission::SUBJECT_MARK))?;
-    let routed = route(waiting(home, &qid), text.map(str::trim), &run_door);
+    let door = |argv: &[String]| run_door(argv, proven);
+    let routed = route(waiting(home, &qid), text, &door);
     if routed.is_none() {
-        println!("outstanding: {id}: no call waits; closed");
+        eprintln!("outstanding: {id}: no call waits; closed");
     }
     routed
+}
+
+fn route(
+    waiting: Result<Option<(String, String)>, AnswerError>,
+    choice: Option<&str>,
+    door: &dyn Fn(&[String]) -> Result<String, DoorRefusal>,
+) -> Option<Result<String, AnswerError>> {
+    match waiting {
+        Ok(None) => None,
+        Ok(Some((worker, token))) => Some(send(&worker, &token, choice, door)),
+        Err(e) => Some(Err(e)),
+    }
+}
+
+/// How long the answer door may take: its daemon call bounds itself at 120 s.
+const DOOR_DEADLINE: Duration = Duration::from_secs(130);
+
+/// `fno-agent` itself spells the verb `ask`; only the `fno` front takes `mail ask`.
+fn run_door(argv: &[String], proven: bool) -> Result<String, DoorRefusal> {
+    let mut door = Command::new(crate::mail_cli::send_raw::agents_binary());
+    door.args(argv);
+    bounded(door, proven)
+}
+
+/// The door grants only to a caller whose stdin is a terminal, so a typed clear
+/// passes its own on. A replay (`--unproven`) gets none.
+fn bounded(mut door: Command, proven: bool) -> Result<String, DoorRefusal> {
+    let failed = |e: std::io::Error| DoorRefusal(e.to_string());
+    let stdin = if proven {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    };
+    let mut child = door
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let started = Instant::now();
+    while child.try_wait().map_err(failed)?.is_none() {
+        if started.elapsed() > DOOR_DEADLINE {
+            // Best effort: the refusal below is what the person reads.
+            drop(child.kill());
+            return Err(DoorRefusal("the answer door did not return".to_string()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().map_err(failed)?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        Err(DoorRefusal(text(&out.stderr)))
+    }
 }
 
 fn route(
@@ -107,19 +167,16 @@ fn send(
     door: &dyn Fn(&[String]) -> Result<String, DoorRefusal>,
 ) -> Result<String, AnswerError> {
     let command = crate::thread_permission::answer_command(worker, "allow_once|deny", token);
+    // The list shows an option with a full stop, and a person may type its number.
+    let choice = choice.map(|c| match c.trim().trim_end_matches('.') {
+        "1" => "allow_once",
+        "2" => "deny",
+        word => word,
+    });
     let Some(choice @ ("allow_once" | "deny")) = choice else {
         return Err(AnswerError::BadChoice { command });
     };
-    let argv = [
-        "mail",
-        "ask",
-        worker,
-        "--answer",
-        choice,
-        "--approval",
-        token,
-    ]
-    .map(str::to_string);
+    let argv = ["ask", worker, "--answer", choice, "--approval", token].map(str::to_string);
     door(&argv).map_err(|DoorRefusal(why)| AnswerError::Refused { why, command })
 }
 
@@ -138,8 +195,21 @@ mod tests {
         assert_eq!(sent, Some(Ok("sent".to_string())));
         assert_eq!(
             *asked.borrow(),
-            ["mail ask w1 --answer allow_once --approval tok"]
+            ["ask w1 --answer allow_once --approval tok"]
         );
+        // The listed spellings of an option are its words.
+        for spelled in ["1", "allow_once."] {
+            let echo = |argv: &[String]| -> Result<String, DoorRefusal> { Ok(argv.join(" ")) };
+            let sent = route(held(), Some(spelled), &echo);
+            assert_eq!(
+                sent,
+                Some(Ok("ask w1 --answer allow_once --approval tok".to_string()))
+            );
+        }
+        // A replay from a page or the daemon never borrows a terminal.
+        let mut probe = std::process::Command::new("sh");
+        probe.args(["-c", "read x && echo open || echo closed"]);
+        assert_eq!(bounded(probe, false), Ok("closed".to_string()));
 
         // A caller the door refuses gets the command, and no other path.
         let refused = route(held(), Some("allow_once"), &|_| {

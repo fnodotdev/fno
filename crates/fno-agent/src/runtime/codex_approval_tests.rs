@@ -323,7 +323,12 @@ async fn a_file_change_needs_its_files_and_a_viewer_answer_wins() {
     assert!(desk.response(&json!(1), Choice::AllowOnce).is_ok());
 
     // The mark stays blocked while a filed question waits, and only then.
-    desk.hold(&json!(1), Some("q-1".into()));
+    // A filing that failed is where a person is needed most.
+    assert!(
+        !desk.user_waits(),
+        "a call still being judged does not count"
+    );
+    desk.hold(&json!(1), None);
     assert!(desk.user_waits());
 
     desk.resolved(&json!(1));

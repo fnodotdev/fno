@@ -1117,8 +1117,13 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         }
         return 2;
     };
-    if sink == "remote" && item.is_permission_ask() {
-        eprintln!("fno-agent: permission asks require approve");
+    // Before any row is written: a recorded answer is replayed with no person at
+    // a terminal, is refused there, and the panel would show it as answered.
+    if item.is_permission_ask() {
+        eprintln!(
+            "fno-agent: this is a permission ask, and a list answer cannot grant it. \
+Open the agent and press y to allow, or deny it there."
+        );
         return 2;
     }
     if item.state != "open" && !(sink == "remote" && item.state == "answered") {
@@ -1254,7 +1259,11 @@ fn run_archive(
             Some(i) if i.state != "open" => {
                 lines.push(format!("not open: {id} (state {})", i.state))
             }
-            Some(_) => ids.push(id.clone()),
+            Some(_) => match super::permission_answer::answer(home, id, None, false) {
+                None => ids.push(id.clone()),
+                Some(Err(refusal)) => lines.push(format!("{id}: {refusal}")),
+                Some(Ok(sent)) => lines.push(format!("{id}: {sent}")),
+            },
         }
     }
     let refused = lines.len();

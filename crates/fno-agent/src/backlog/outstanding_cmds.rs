@@ -529,7 +529,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     let mut unanswered = 0;
     let text = answer_text.as_deref().filter(|_| ground.is_none());
     ids.retain(|id| {
-        let Some(outcome) = super::permission_answer::answer(&home, id, text) else {
+        let Some(outcome) = super::permission_answer::answer(&home, id, text, proven) else {
             return true;
         };
         match outcome {
