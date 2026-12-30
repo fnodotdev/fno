@@ -2374,6 +2374,7 @@ pub(crate) fn run_with_release(
         return summary; // empty registry -> nothing to sweep
     }
     let graph = read_graph(home);
+    let portals = crate::gc_inventory::PortalSeats::read(home);
     let bus = std::cell::OnceCell::new();
     let now = crate::daemon::now_epoch_secs();
     let global_claims = crate::claims_root::global_claims_dir();
@@ -2908,6 +2909,7 @@ pub(crate) fn run_with_release(
                 .iter()
                 .find(|park| park.is(sid))
                 .map(|park| park.on.clone()),
+            on_screen: portals.shows(e),
         };
         let (action, reason) = gc_decide(&row, grace_secs);
         if action == GcAction::Keep {
