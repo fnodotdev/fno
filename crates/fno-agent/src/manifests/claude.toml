@@ -88,10 +88,10 @@ gate = { contains = "(END)" }
 
 # A live selection menu that is NOT the mid-turn interrupt line. Below
 # permission_prompt: a permission box matches this too and keeps its own id.
-# Two arms. "enter to select" + "esc to cancel" within the last 8 lines. Or a
-# selected numbered option anywhere above an "esc to cancel" that stands on one
-# of the last 3 lines: a long menu keeps its option far above the footer, and a
-# menu quoted in scrollback has the composer below it.
+# Two arms, both with the footer on one of the last 3 lines: a menu quoted in
+# scrollback has the composer below it. Either "enter to select" + "esc to
+# cancel", or a selected numbered option anywhere above "esc to cancel": a long
+# menu keeps its option far above the footer.
 [[rule]]
 id = "live_blocked_form"
 state = "blocked"
@@ -103,8 +103,8 @@ region = "bottom_non_empty_lines(40)"
 gate = { all = [
   { any = [
     { all = [
-      { regex = '[Ee]nter to select[^\n]*(\n[^\n]*){0,7}\z' },
-      { regex = '[Ee]sc to cancel[^\n]*(\n[^\n]*){0,7}\z' },
+      { regex = '[Ee]nter to select[^\n]*(\n[^\n]*){0,2}\z' },
+      { regex = '[Ee]sc to cancel[^\n]*(\n[^\n]*){0,2}\z' },
     ] },
     { regex = '(?ms)^\s*\x{276f}\s*[0-9]\..*[Ee]sc to cancel[^\n]*(?-s:(\n.*){0,2})\z' },
   ] },
