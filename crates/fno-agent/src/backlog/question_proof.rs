@@ -77,7 +77,8 @@ pub(crate) enum Held {
 }
 
 /// Whether the row of `kind` with `fields` applies. `hosts` are the hosts the
-/// row and the local copy name: each must be the signer, by label or by key.
+/// row and the local copy name: each must be pinned to the signing key, or
+/// begin with a signer label pinned to it.
 pub(crate) fn open(
     view: &Trusted,
     proof: Option<&str>,
@@ -126,13 +127,19 @@ pub(crate) fn open(
         return Err(Held::BadSignature { host: proof.signer });
     }
     for host in hosts {
+        if view.pin_of(host) == Some(proof.key.as_str()) {
+            continue;
+        }
         // A dotted name is the signer's when its first part is the signer.
-        let named_signer = host.split('.').next() == Some(proof.signer.as_str());
-        if !named_signer && view.pin_of(host) != Some(proof.key.as_str()) {
+        if host.split('.').next() != Some(proof.signer.as_str()) {
             return Err(Held::WrongHost {
                 signer: proof.signer,
                 host: (*host).to_string(),
             });
+        }
+        // The signature does not cover the label, so the pins must.
+        if view.pin_of(&proof.signer) != Some(proof.key.as_str()) {
+            return Err(unknown);
         }
     }
     Ok(())

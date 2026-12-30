@@ -479,6 +479,13 @@ fn a_row_applies_only_with_a_confirmed_proof() {
             }),
         ),
         (
+            "a signer label the key is not pinned to",
+            Some(sealed(&theirs, "newname")),
+            &fields,
+            "newname",
+            Err(unknown("newname", Some(&theirs))),
+        ),
+        (
             "dotted name of the signer",
             Some(good.clone()),
             &fields,
