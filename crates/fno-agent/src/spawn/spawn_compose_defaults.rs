@@ -158,19 +158,20 @@ fn skip(seam: &mut Seam, rung: &str, key: &str, value: &str, why: &str) {
     ));
 }
 
-/// Put `tokens` behind the fence, unless the thread lane cannot carry them.
+/// Put `tokens` behind the fence. Answers why not when the thread lane
+/// cannot carry them.
 fn fence(
     stage: &Stage,
     seam: &mut Seam,
     (harness, substrate): (&str, &str),
     tokens: Vec<String>,
-) -> Result<(), String> {
+) -> Option<String> {
     if substrate == "thread" {
         if let Ok(contract) = crate::harness_capabilities::HarnessContract::packaged() {
             if crate::backlog::dispatch_resolve::thread_seatable(&contract, harness) {
                 if let Some(token) = crate::spawn_bare::fence_uncarried(&contract, harness, &tokens)
                 {
-                    return Err(format!(
+                    return Some(format!(
                         "the {harness} thread lane has no carrier for {token}; use --as pane"
                     ));
                 }
@@ -181,7 +182,7 @@ fn fence(
         seam.bundle.push("--".to_string());
     }
     seam.bundle.extend(tokens);
-    Ok(())
+    None
 }
 
 /// `--as` for the configured lane. Returns the lane the spawn will take.
@@ -257,13 +258,17 @@ fn model_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &str) {
     }
     let tokens = vec!["--model".to_string(), model.clone()];
     match fence(stage, seam, (harness, substrate), tokens) {
-        Ok(()) => seam.applied.push(json!(["model", model, rung])),
-        Err(why) => skip(seam, &rung, "model", &model, &why),
+        None => seam.applied.push(json!(["model", model, rung])),
+        Some(why) => skip(seam, &rung, "model", &model, &why),
     }
 }
 
 fn effort_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &str) {
-    let typed = stage.inputs.scan.get("has_effort").and_then(Value::as_bool);
+    let typed = stage
+        .inputs
+        .scan
+        .pointer("/has_effort")
+        .and_then(Value::as_bool);
     if typed == Some(true) || fenced_has(stage, seam, &["--effort"], Some("model_reasoning_effort"))
     {
         return;
@@ -271,15 +276,14 @@ fn effort_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &str) 
     let Some((effort, rung)) = value(stage, "effort") else {
         return;
     };
-    let answer = crate::effort_surface::effort_tokens(harness, &effort).and_then(|tokens| {
-        if tokens.is_empty() {
-            return Err(format!("harness {harness} takes no effort flag"));
-        }
-        fence(stage, seam, (harness, substrate), tokens)
-    });
-    match answer {
-        Ok(()) => seam.applied.push(json!(["effort", effort, rung])),
-        Err(why) => skip(seam, &rung, "effort", &effort, &why),
+    let why = match crate::effort_surface::effort_tokens(harness, &effort) {
+        Ok(tokens) if tokens.is_empty() => Some(format!("harness {harness} takes no effort flag")),
+        Ok(tokens) => fence(stage, seam, (harness, substrate), tokens),
+        Err(why) => Some(why),
+    };
+    match why {
+        None => seam.applied.push(json!(["effort", effort, rung])),
+        Some(why) => skip(seam, &rung, "effort", &effort, &why),
     }
 }
 
@@ -291,24 +295,25 @@ fn permission_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &s
         return;
     };
     use crate::codex_posture::{permission_mappable, permission_pane_tokens};
-    let answer = permission_mappable(harness, &mode, substrate).and_then(|carried| {
-        if !carried {
-            return Err(format!(
-                "the {harness} {substrate} lane takes no permission mode"
-            ));
+    // claude, codex and agy panes read the flag itself; the other pane
+    // harnesses take their own spelling.
+    let flag = || vec!["--permission-mode".to_string(), mode.clone()];
+    let why = match permission_mappable(harness, &mode, substrate) {
+        Err(why) => Some(why),
+        Ok(false) => Some(format!(
+            "the {harness} {substrate} lane takes no permission mode"
+        )),
+        Ok(true) if substrate == "pane" && !matches!(harness, "claude" | "codex" | "agy") => {
+            match permission_pane_tokens(harness, &mode) {
+                Ok(tokens) => fence(stage, seam, (harness, substrate), tokens),
+                Err(why) => Some(why),
+            }
         }
-        // claude, codex and agy panes read the flag itself; the other pane
-        // harnesses take their own spelling.
-        let tokens = if substrate == "pane" && !matches!(harness, "claude" | "codex" | "agy") {
-            permission_pane_tokens(harness, &mode)?
-        } else {
-            vec!["--permission-mode".to_string(), mode.clone()]
-        };
-        fence(stage, seam, (harness, substrate), tokens)
-    });
-    match answer {
-        Ok(()) => seam.applied.push(json!(["permission_mode", mode, rung])),
-        Err(why) => skip(seam, &rung, "permission_mode", &mode, &why),
+        Ok(true) => fence(stage, seam, (harness, substrate), flag()),
+    };
+    match why {
+        None => seam.applied.push(json!(["permission_mode", mode, rung])),
+        Some(why) => skip(seam, &rung, "permission_mode", &mode, &why),
     }
 }
 
