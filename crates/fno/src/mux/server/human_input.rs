@@ -1135,7 +1135,9 @@ mod tests {
         core.input_tail_at(pane, b"1", t0 + Duration::from_secs(20));
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
         // An idle Codex quoting its own prompt: the words are a draft.
-        core.agents[0].harness = Some("codex".into());
+        for agent in &mut core.agents {
+            agent.harness = Some("codex".into());
+        }
         std::thread::sleep(Duration::from_millis(2));
         show(
             &mut core,
