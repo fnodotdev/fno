@@ -166,12 +166,8 @@ fn server_key(
         .clone()
         .or_else(|| own.then(|| DEFAULT_KEY_ENV.to_string()));
     if let Some(name) = named {
-        // A variable with nothing in it is not named in the document: it would
-        // give the SDK an empty key, and the SDK then reads its own default.
-        return match crate::provider_route::resolve_key_with(env_get, &name, file) {
-            Some(key) => (Some(name), Some(key)),
-            None => (None, None),
-        };
+        let key = crate::provider_route::resolve_key_with(env_get, &name, file);
+        return (Some(name), key);
     }
     match crate::provider_route::resolve_key_with(&|_| None, DEFAULT_KEY_ENV, file) {
         Some(key) => {
@@ -241,7 +237,7 @@ fn provider_entry<'a>(
         "name": provider,
         "options": {
             "baseURL": base_url,
-            // Never empty: an SDK with no key reads its own default variable.
+            // With no variable to name, a placeholder: never an empty key.
             "apiKey": key_env.map_or_else(|| "no-key".to_string(), |k| format!("{{env:{k}}}")),
         },
         "models": models,

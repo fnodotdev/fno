@@ -162,7 +162,7 @@ fn a_server_with_no_named_key_never_names_the_openai_variable() {
 }
 
 #[test]
-fn a_named_variable_that_is_not_set_gives_no_key_not_an_empty_one() {
+fn a_named_variable_that_is_not_set_is_still_the_one_named() {
     let (dir, _guard) = fixture(STUDIO);
     let env = |k: &str| (k == "OPENAI_API_KEY").then(|| "dummy-openai".to_string());
     let local = resolve(
@@ -174,8 +174,7 @@ fn a_named_variable_that_is_not_set_gives_no_key_not_an_empty_one() {
     .unwrap()
     .expect("a declared server resolves");
     let carried = format!("{:?}", local.env);
-    assert!(carried.contains("no-key"), "{carried}");
-    assert!(!carried.contains("{env:"), "{carried}");
+    assert!(carried.contains("{env:STUDIO64_API_KEY}"), "{carried}");
     assert!(!carried.contains("dummy-openai"), "{carried}");
     let _ = std::fs::remove_dir_all(&dir);
 }
