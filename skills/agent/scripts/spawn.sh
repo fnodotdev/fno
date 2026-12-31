@@ -482,6 +482,11 @@ cmd+=(--name "$NAME")
 # spawn can turn infrastructure drift into a false failure with a live worker.
 THREAD_RECEIPT_FIELD=""
 case "$SUBSTRATE" in
+  "")
+    # No substrate given is a thread by default, but the receipt decides: a
+    # failed lookup leaves the field empty and the receipt gets the pane check.
+    THREAD_RECEIPT_FIELD="$(thread_receipt_field)" || THREAD_RECEIPT_FIELD=""
+    ;;
   thread)
     THREAD_RECEIPT_FIELD="$(thread_receipt_field)" || fail "thread receipt capability lookup failed for harness '$PROVIDER'; no worker launched"
     case "$THREAD_RECEIPT_FIELD" in
@@ -563,6 +568,10 @@ fi
 #                          the client-side claude spawn). Parse `.short_id`
 #                          with jq, validate whole-string 8-hex.
 #                          Empty/missing/non-8-hex (even on exit 0) is FAILED.
+# The command exited 0, so a receipt this script cannot accept says nothing
+# about the worker.
+fail() { printf 'result=failed reason="%s; a worker may be running, look before you start again"\n' "$1"; exit 1; }
+
 if [[ "$REPLY" -eq 1 ]]; then
   # one-shot reply receipt (spawn --once / --substrate headless). Trim
   # whitespace for the empty check only; the full reply is relayed verbatim.
@@ -580,7 +589,7 @@ else
   short_id="$(printf '%s' "$spawn_out" | jq -r '.short_id // empty' 2>/dev/null)"
   session_id="$(printf '%s' "$spawn_out" | jq -r '.session_id // empty' 2>/dev/null)"
   harness_session_id="$(printf '%s' "$spawn_out" | jq -r '.harness_session_id // empty' 2>/dev/null)"
-  PANE_SESSION=""; PANE_ID=""; PANE_STATUS=""
+  PANE_SESSION=""; PANE_ID=""; PANE_STATUS=""; mux_session=""; pane_id=""
   # Set below only for a matched Python mux-pane receipt.
   # Python-authored pane rows have no worker socket, so their genuine receipt
   # carries an empty short_id plus the addressable registry name and concrete
@@ -609,8 +618,9 @@ else
           # receipt the day that function changes which slice it returns.
           elif [[ "$receipt_status" == "live" \
              && "$session_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ \
-             && "$short_id" =~ ^[0-9a-f]{8}$ \
-             && "$session_id" == *"$short_id"* ]]; then
+             && ( -z "$short_id" || ( "$short_id" =~ ^[0-9a-f]{8}$ \
+             && "$session_id" == *"$short_id"* ) ) ]]; then
+            [[ -n "$short_id" ]] || short_id="$receipt_name"
             pane_identity_ok=1
           fi
         elif [[ -z "$short_id" ]]; then
@@ -636,7 +646,12 @@ else
   # and Claude attach use `.short_id`; Codex/OpenCode attach lanes use the full
   # session identity. Validate that selected identity generically, so a valid
   # OpenCode `ses_*` id is accepted while a torn short-id-only receipt fails.
-  case "$SUBSTRATE" in
+  receipt_lane="$SUBSTRATE"
+  if [[ -z "$SUBSTRATE" && -z "$mux_session$pane_id" && "$THREAD_RECEIPT_FIELD" == "session_id" \
+     && -n "$harness_session_id$session_id" ]]; then
+    receipt_lane="thread"
+  fi
+  case "$receipt_lane" in
     thread|bg)
       receipt_field="$THREAD_RECEIPT_FIELD"
       case "$receipt_field" in
@@ -686,7 +701,7 @@ else
   # trade one refusal for another. Other substrates keep the name: their
   # short_id is a name-slug, not session-shaped, so it gains nothing.
   hint_token="$NAME"
-  case "$SUBSTRATE" in thread|headless) hint_token="$short_id" ;; esac
+  case "${receipt_lane:-$SUBSTRATE}" in thread|headless) hint_token="$short_id" ;; esac
   printf 'result=launched short_id=%s name=%s mode=%s%s hint="fno agent session logs %s" trace="fno agent fleet trace %s"\n' \
     "$short_id" "$NAME" "$report_mode" "$wt_field" "$hint_token" "$NAME"
 fi
