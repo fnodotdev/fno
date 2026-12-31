@@ -445,14 +445,14 @@ maybe_auto_worktree   # self-gating: no-op unless code payload + main checkout
 # client, not this script, translates to `claude -p`). --yolo is appended only
 # when the user explicitly passed it (normalize.sh strips it for claude). A bare interactive
 # pane omits the message positional (a valid idle session). The cmd array
-# always carries at least `agents <command> --harness <h> --name <n>`, so
+# always carries at least `agent <command> --harness <h> --name <n>`, so
 # "${cmd[@]}" is never an empty expansion (bash 3.2 set -u safe).
 #
 # stdout and stderr are captured SEPARATELY (via a temp file) so the receipt
 # parse only ever sees stdout: a stderr warning (incl. the --once teardown
 # receipt) can never be mistaken for a short-id, and the failure reason still
 # carries the real stderr.
-cmd=(agents "$COMMAND" --harness "$PROVIDER")
+cmd=(agent "$COMMAND" --harness "$PROVIDER")
 [[ -n "$CWD" ]] && cmd+=(--cwd "$CWD")
 [[ "$FRESH" -eq 1 ]] && cmd+=(--fresh)
 [[ "$HERE" -eq 1 ]] && cmd+=(--here)
