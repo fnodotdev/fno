@@ -6,6 +6,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 
 | Name | Read by | Meaning |
 |------|---------|---------|
+| `ANTHROPIC_API_KEY` | rs | The Anthropic API key. A route to your own server does not read it by default. |
 | `ANTHROPIC_BASE_URL` | rs | Overrides the Anthropic API base URL. |
 | `ANTHROPIC_MODEL` | rs | Overrides the default Anthropic model. |
 | `BUDDY_HOME` | rs | The buddy plugin root that `plugins/buddy/hooks/statusline.sh` exports; the native statusline reads its frames and heartbeat files under it, and prints nothing when it is unset. |
@@ -74,9 +75,9 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_AGENT_STARTUP_RECONCILE_DELAY_MS` | rs | unclear: crates/fno-agent/src/runtime/daemon.rs:2082 |
 | `FNO_AGENT_SUBSTRATE` | rs | Spawn substrate of the calling agent (`pane`, `thread`, `headless`). The init door's work-start dispatch treats any value other than `pane` (unset included) as unattended. Read in crates/fno-agent/src/gate/target_init.rs `substrate_marks_unattended`. |
 | `FNO_AGENT_TIMER_EXE` | rs | Overrides the binary the mail-hold release timer re-enters (mail_hold.rs spawn_release_timer); empty falls through to the process's own executable. A test suite that arms the standard release leg pins a stub here so no timer escapes the sandbox. |
-| `FNO_ANSWER_QUESTION` | rs | Set by the question close on the one mail send that carries the user's own answer. It names the question. The gate passes a conversation hold only when the stored rows agree (mail_hold.rs `user_answer_passes`), so a hand-set value passes nothing. |
 | `FNO_AGENT_WORKER` | rs | Marks the process as a footnote worker. |
 | `FNO_AGENT_WORKER_BIN` | rs | Path to the worker binary. The daemon lazy-start passes it on, so a test harness runs its own build. |
+| `FNO_ANSWER_QUESTION` | rs | Set by the question close on the one mail send that carries the user's own answer. It names the question. The gate passes a conversation hold only when the stored rows agree (mail_hold.rs `user_answer_passes`), so a hand-set value passes nothing. |
 | `FNO_APP_BIN` | rs | Overrides the fno-app binary the `fno mux app` doors launch: a runnable file there wins over the front-door sibling and the PATH scan. `fno mux app shot --bin <path>` wins over it. |
 | `FNO_ARCHITECT_CALIBRATION_INPUT` | rs | Path to captured PR, plan and diff JSON for the ignored manual architect calibration test. |
 | `FNO_ATTEST_DEBUG` | rs | Prints one stderr line naming the pull's slug, row count and primary url. Unset prints nothing; diagnostics only, never the data channel. Read in crates/fno-agent/src/gate/attest.rs `run_pull`. |
@@ -370,6 +371,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `LOCALAPPDATA` | rs | Windows per-user app-data root; the cache class default resolves to `%LOCALAPPDATA%\fno\cache` when set (paths_cli.rs). |
 | `LOGNAME` | rs | The login name when `USER` is unset (a launchd daemon); the last fallback of the person (crates/fno-agent/src/runtime/identity.rs:218). |
 | `NO_COLOR` | rs | unclear: crates/fno/src/mux/pty.rs:1976 |
+| `OPENAI_API_KEY` | rs | The OpenAI API key. A route to your own server does not read it by default. |
 | `OPENCODE_CONFIG` | rs | Points the plugin-array audit at one extra OpenCode config file; unset, the audit reads only the standard paths. |
 | `OPENCODE_CONFIG_DIR` | rs | Moves OpenCode's config dir; the installer and the doctor's surface report read it. |
 | `OPENCODE_DB` | rs | Points the intel fold at one opencode store; unset, every `opencode*.db` in the data dir is read. |
