@@ -567,15 +567,21 @@ fn fno_agent_exec_bin(label: &str, action: &[&str], rest: &[OsString], bin: &Pat
     // The agent's in-process mux client reads the socket dir from this one
     // variable; a user shell exports none, so the front door's resolution
     // rides along.
-    if std::env::var_os("FNO_MUX_DIR")
-        .filter(|v| !v.is_empty())
-        .is_none()
-    {
-        cmd.env("FNO_MUX_DIR", proto::mux_dir());
+    if let Some(dir) = mux_dir_export(std::env::var_os("FNO_MUX_DIR")) {
+        cmd.env("FNO_MUX_DIR", dir);
     }
     let error = cmd.exec();
     eprintln!("{label}: could not run fno-agent: {error}");
     1
+}
+
+/// The socket dir to export to an fno-agent entry, when `current` names none:
+/// the mux's own resolution.
+fn mux_dir_export(current: Option<OsString>) -> Option<PathBuf> {
+    current
+        .filter(|v| !v.is_empty())
+        .is_none()
+        .then(proto::mux_dir)
 }
 
 /// Parse `serve` flags into [`fno::web::WebArgs`]. One of `--web`, `--stop`,
@@ -2017,6 +2023,11 @@ fn run_runtime_lane(args: &[OsString]) {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     if lane == "daemon" {
+        // Every daemon start passes here, and its in-process mux client reads
+        // only this variable. Set before the daemon starts a thread.
+        if let Some(dir) = mux_dir_export(std::env::var_os("FNO_MUX_DIR")) {
+            std::env::set_var("FNO_MUX_DIR", dir);
+        }
         fno_agent::entry::daemon_main(rest);
     } else {
         fno_agent::entry::worker_main(rest);
@@ -2931,6 +2942,13 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn mux_dir_is_exported_only_when_unset_or_empty() {
+        assert_eq!(mux_dir_export(None), Some(proto::mux_dir()));
+        assert_eq!(mux_dir_export(Some("".into())), Some(proto::mux_dir()));
+        assert_eq!(mux_dir_export(Some("/m".into())), None);
     }
 
     #[test]
