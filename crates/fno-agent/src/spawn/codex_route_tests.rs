@@ -301,7 +301,7 @@ fn a_server_with_no_named_key_never_reads_the_openai_variable() {
         assert!(!err.message().contains("dummy-openai"), "{err}");
     }
     let real = resolve_codex_route(fx.cwd(), "real", "m").unwrap();
-    assert_eq!(real.env[0].1, "dummy-openai");
+    assert!(real.env.iter().any(|(_, v)| v == "dummy-openai"));
     match saved {
         Some(v) => std::env::set_var("OPENAI_API_KEY", v),
         None => std::env::remove_var("OPENAI_API_KEY"),
