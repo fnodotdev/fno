@@ -18,7 +18,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
-* A Codex, pi or OpenCode pane started with a route, typed or from `agents.defaults`, is now refused before it starts. A Codex pane is told to pass `--as headless`. pi and OpenCode are told to use `--model`.
+* A Codex, pi or OpenCode pane started with a route, typed or from `agents.defaults`, is now refused before it starts. A Codex pane is told to pass `--as headless`. pi is told to use `--model`. Each refusal names `--route ''`, which starts without a route.
 
 * After fno update, run fno restart once, not fno restart --mux, which ends live mux sessions. Your agents keep running.
 

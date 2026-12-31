@@ -101,13 +101,19 @@ const CLEAN: &str = "schema_version = 1\n";
 fn a_pane_that_cannot_carry_a_route_refuses_it_and_names_the_way() {
     let from_config = "schema_version = 1\n[agents.defaults]\nroute = \"local/qwen3-4b\"\n";
     for (config, harness, tag, extra, way) in [
-        (CLEAN, "codex", "typed", &ROUTE[..], "Pass --as headless"),
+        (
+            CLEAN,
+            "codex",
+            "typed",
+            &ROUTE[..],
+            "Pass --as headless, or --route ''",
+        ),
         (
             from_config,
             "codex",
             "config",
             &[][..],
-            "Pass --as headless",
+            "Pass --as headless, or --route ''",
         ),
         (CLEAN, "pi", "pi", &ROUTE[..], "own model id via --model"),
         (
@@ -115,7 +121,7 @@ fn a_pane_that_cannot_carry_a_route_refuses_it_and_names_the_way() {
             "opencode",
             "oc",
             &ROUTE[..],
-            "own model id via --model",
+            "pass --route '' to start without a route",
         ),
     ] {
         let (code, stderr) = run_spawn(config, harness, tag, extra);
@@ -136,4 +142,16 @@ fn a_claude_pane_still_resolves_its_route_in_its_own_arm() {
         "the claude arm's resolver answers for an unknown vendor: {stderr}"
     );
     assert!(!stderr.contains("requires the claude harness"), "{stderr}");
+}
+
+#[test]
+fn an_empty_typed_route_beats_the_config_default() {
+    let from_config = "schema_version = 1\n[agents.defaults]\nroute = \"local/qwen3-4b\"\n";
+    // Past the route door the Codex arm needs a real codex, so it answers next.
+    let (_, stderr) = run_spawn(from_config, "codex", "empty-route", &["--route", ""]);
+    assert!(
+        !stderr.contains("headless lane only") && !stderr.contains("refused ("),
+        "an empty route is no route: {stderr}"
+    );
+    assert!(stderr.contains("codex"), "{stderr}");
 }

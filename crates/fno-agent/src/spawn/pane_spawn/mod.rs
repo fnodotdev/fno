@@ -248,9 +248,11 @@ impl PaneContext {
                 .get("monitor")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            // Blank is no route here too, so the receipt names no model for it.
             route: params
                 .get("route")
                 .and_then(Value::as_str)
+                .filter(|r| !r.trim().is_empty())
                 .map(str::to_string),
             role: opt_str("role"),
             // A promote plan, or a COMPLETE role pair, names a promoted
