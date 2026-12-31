@@ -203,19 +203,33 @@ pub fn resolve_codex_route(
     }
     // The key belongs to the vendor, not the protocol: any record's key
     // fields win.
-    let key_env = record
+    let named = record
         .as_ref()
         .and_then(|r| r.api_key_env.clone())
-        .or_else(|| text(endpoint, "key_env"))
-        .unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
+        .or_else(|| text(endpoint, "key_env"));
+    // The default variable is for OpenAI's own host. Another server gets a key
+    // only from a variable or a file the config names.
+    let env_allowed =
+        named.is_some() || crate::provider_route::is_vendor_host(&base_url, "api.openai.com");
+    let key_env = named.unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string());
     let key_file = record
         .as_ref()
         .and_then(|r| r.api_key_file.clone())
         .or_else(|| text(endpoint, "key_file"));
-    let key = crate::provider_key::resolve_key(&key_env, key_file.as_deref()).ok_or_else(|| {
-        CodexRouteError::Refused(format!(
-            "provider {provider:?} has no API key under {key_env:?} (env or api_key_file)"
-        ))
+    let key = if env_allowed {
+        crate::provider_key::resolve_key(&key_env, key_file.as_deref())
+    } else {
+        crate::provider_route::resolve_key_with(&|_| None, &key_env, key_file.as_deref())
+    }
+    .ok_or_else(|| {
+        CodexRouteError::Refused(if env_allowed {
+            format!("provider {provider:?} has no API key under {key_env:?} (env or api_key_file)")
+        } else {
+            format!(
+                "provider {provider:?} names no key for its server: add \
+                 api_key_env = \"<VARIABLE>\" under [model_routing.providers.{provider}]"
+            )
+        })
     })?;
     let wire_api = declared
         .and_then(|e| e.wire_api)

@@ -743,6 +743,13 @@ pub fn resolve_key_with(
     api_key_file.and_then(|file| crate::provider_key::read_var_from_env_file(file, key_env))
 }
 
+/// Whether `base_url` is the vendor's own host, compared exactly. A default
+/// key variable is read for no other host. A URL with a query, a fragment or
+/// a backslash can hide its real host, so it matches none.
+pub(crate) fn is_vendor_host(base_url: &str, vendor_host: &str) -> bool {
+    !base_url.contains(['?', '#', '\\']) && base_url_host(base_url) == vendor_host
+}
+
 /// The lowercased host of `base_url` with scheme, userinfo, port and path
 /// stripped; empty when there is none. A bare authority like
 /// `api.anthropic.com/v1` carries no scheme, and urlsplit reads the whole

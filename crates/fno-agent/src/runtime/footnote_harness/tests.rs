@@ -590,3 +590,41 @@ fn a_hook_stopped_terminal_files_under_interrupted() {
         Some(&serde_json::json!("Interrupted"))
     );
 }
+
+#[test]
+fn a_server_with_no_named_key_never_reads_a_vendor_variable() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "[model_routing.providers.own]\nprotocol = \"openai\"\n\
+         base_url = \"http://10.0.0.2:6464/v1\"\n\
+         [model_routing.providers.own-claude]\n\
+         base_url = \"http://10.0.0.2:6464\"\n\
+         [model_routing.providers.real]\nprotocol = \"openai\"\n\
+         base_url = \"https://api.openai.com/v1\"\n",
+    )
+    .unwrap();
+    let vars = ["FNO_CONFIG", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
+    let saved: Vec<_> = vars.iter().map(|k| (*k, std::env::var_os(k))).collect();
+    std::env::set_var("FNO_CONFIG", &config);
+    std::env::set_var("OPENAI_API_KEY", "dummy-openai");
+    std::env::set_var("ANTHROPIC_API_KEY", "dummy-anthropic");
+    let none = |_: &str| None;
+    for server in ["own", "own-claude"] {
+        let err = endpoint::resolve_endpoint(tmp.path(), &none, Some(server)).unwrap_err();
+        assert!(err.contains("api_key_env"), "{err}");
+        assert!(!err.contains("dummy"), "{err}");
+    }
+    let real = endpoint::resolve_endpoint(tmp.path(), &none, Some("real")).unwrap();
+    assert_eq!(real.key, "dummy-openai");
+    for (k, v) in saved {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+}
