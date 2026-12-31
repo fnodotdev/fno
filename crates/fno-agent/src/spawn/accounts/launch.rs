@@ -342,23 +342,24 @@ pub fn seam_exit(
 ) -> Option<i32> {
     let applied = match resolve(params, provider) {
         Err(code) => return Some(code),
-        Ok(None) => return None,
-        Ok(Some(applied)) => applied,
+        Ok(applied) => applied,
     };
-    if provider.as_harness() == Harness::Claude {
-        for var in credentials::SCRUB_AUTH_VARS {
-            std::env::remove_var(var);
+    if let Some(applied) = &applied {
+        if provider.as_harness() == Harness::Claude {
+            for var in credentials::SCRUB_AUTH_VARS {
+                std::env::remove_var(var);
+            }
         }
+        apply_overlay_env(&applied.env);
     }
-    apply_overlay_env(&applied.env);
     if let Some(route) = route_env.filter(|r| !r.is_empty()) {
         let route: Map<String, Value> = route
             .iter()
             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
             .collect();
-        // A self-authed route owns the credential slot: the account's own
-        // secret vars leave this env, and the launch layers the route.
-        if route.contains_key("ANTHROPIC_AUTH_TOKEN") || route.contains_key("ANTHROPIC_API_KEY") {
+        // A route that owns the credential slot drops every secret it does
+        // not name, with or without an account; the launch layers the route.
+        if credentials::owns_credential_slot(&route) {
             for var in credentials::SECRET_ROUTE_VARS {
                 if !route.contains_key(var) {
                     std::env::remove_var(var);
@@ -370,7 +371,9 @@ pub fn seam_exit(
             .and_then(Value::as_str)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        eprintln!("{}", routed_receipt(&applied, &route, &cwd));
+        if let Some(applied) = &applied {
+            eprintln!("{}", routed_receipt(applied, &route, &cwd));
+        }
     }
     None
 }

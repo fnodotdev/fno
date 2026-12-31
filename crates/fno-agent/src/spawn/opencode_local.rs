@@ -166,8 +166,12 @@ fn server_key(
         .clone()
         .or_else(|| own.then(|| DEFAULT_KEY_ENV.to_string()));
     if let Some(name) = named {
-        let key = crate::provider_route::resolve_key_with(env_get, &name, file);
-        return (Some(name), key);
+        // A variable with nothing in it is not named in the document: it would
+        // give the SDK an empty key, and the SDK then reads its own default.
+        return match crate::provider_route::resolve_key_with(env_get, &name, file) {
+            Some(key) => (Some(name), Some(key)),
+            None => (None, None),
+        };
     }
     match crate::provider_route::resolve_key_with(&|_| None, DEFAULT_KEY_ENV, file) {
         Some(key) => {

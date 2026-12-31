@@ -160,3 +160,22 @@ fn a_server_with_no_named_key_never_names_the_openai_variable() {
     assert_eq!(boot.document.matches("{env:OPENAI_API_KEY}").count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_named_variable_that_is_not_set_gives_no_key_not_an_empty_one() {
+    let (dir, _guard) = fixture(STUDIO);
+    let env = |k: &str| (k == "OPENAI_API_KEY").then(|| "dummy-openai".to_string());
+    let local = resolve(
+        &dir,
+        "studio64/qwen4-35b-a3b-splash",
+        Some(&BTreeSet::new()),
+        &env,
+    )
+    .unwrap()
+    .expect("a declared server resolves");
+    let carried = format!("{:?}", local.env);
+    assert!(carried.contains("no-key"), "{carried}");
+    assert!(!carried.contains("{env:"), "{carried}");
+    assert!(!carried.contains("dummy-openai"), "{carried}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

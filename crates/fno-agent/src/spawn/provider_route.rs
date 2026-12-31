@@ -744,8 +744,8 @@ pub fn resolve_key_with(
 }
 
 /// Whether `base_url` is the vendor's own host, compared exactly. A default
-/// key variable is read for no other host. A URL with a query, a fragment or
-/// a backslash can hide its real host, so it matches none.
+/// key variable is read for no other host. A URL with a query, a fragment or a
+/// backslash matches none.
 pub(crate) fn is_vendor_host(base_url: &str, vendor_host: &str) -> bool {
     !base_url.contains(['?', '#', '\\']) && base_url_host(base_url) == vendor_host
 }
