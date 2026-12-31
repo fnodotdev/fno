@@ -357,9 +357,12 @@ pub fn seam_exit(
             .iter()
             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
             .collect();
-        // A route that owns the credential slot drops every secret it does
-        // not name, with or without an account; the launch layers the route.
-        if credentials::owns_credential_slot(&route) {
+        // Another server gets only the secrets the route names. Under an
+        // account, a self-authed route also drops the account's own.
+        let self_authed = credentials::SECRET_ROUTE_VARS
+            .iter()
+            .any(|var| route.contains_key(*var));
+        if credentials::points_away(&route) || (applied.is_some() && self_authed) {
             for var in credentials::SECRET_ROUTE_VARS {
                 if !route.contains_key(var) {
                     std::env::remove_var(var);

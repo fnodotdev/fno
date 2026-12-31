@@ -92,9 +92,17 @@ fn a_route_drops_the_secrets_it_does_not_name_with_no_account() {
         assert_eq!(seam_exit(&params, "claude", Some(&route)), None);
         std::env::var_os("ANTHROPIC_API_KEY").is_some()
     };
-    assert!(!kept(&[("ANTHROPIC_AUTH_TOKEN", "server-token")]));
+    assert!(!kept(&[
+        ("ANTHROPIC_BASE_URL", "http://10.0.0.2:6464"),
+        ("ANTHROPIC_AUTH_TOKEN", "server-token"),
+    ]));
     assert!(!kept(&[("ANTHROPIC_BASE_URL", "http://10.0.0.2:6464")]));
-    assert!(kept(&[("ANTHROPIC_BASE_URL", "https://api.anthropic.com")]));
+    // Anthropic's own address, named or implied, leaves the shell's key.
+    assert!(kept(&[
+        ("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+        ("ANTHROPIC_AUTH_TOKEN", "server-token"),
+    ]));
+    assert!(kept(&[("ANTHROPIC_AUTH_TOKEN", "server-token")]));
     let with_account = serde_json::json!({"cwd": tmp.path().to_string_lossy(), "account": "lit"});
     let route = [(
         "ANTHROPIC_BASE_URL".to_string(),

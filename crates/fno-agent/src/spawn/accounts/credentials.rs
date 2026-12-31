@@ -32,14 +32,11 @@ pub const SCRUB_AUTH_VARS: [&str; 10] = [
 /// self-authed route drops the ones it does not name.
 pub const SECRET_ROUTE_VARS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
-/// Whether a route takes the credential slot, so a secret it does not name
-/// leaves the env: it carries its own, or it points away from Anthropic.
-pub fn owns_credential_slot(route: &Map<String, Value>) -> bool {
-    SECRET_ROUTE_VARS
-        .iter()
-        .any(|var| truthy(route, var).is_some())
-        || truthy(route, "ANTHROPIC_BASE_URL")
-            .is_some_and(|url| !crate::provider_route::is_vendor_host(url, "api.anthropic.com"))
+/// Whether a route sends the worker to a server other than Anthropic's, so no
+/// secret it does not name may stay in the env.
+pub fn points_away(route: &Map<String, Value>) -> bool {
+    truthy(route, "ANTHROPIC_BASE_URL")
+        .is_some_and(|url| !crate::provider_route::is_vendor_host(url, "api.anthropic.com"))
 }
 
 /// The roots a seal pins around a moved HOME. Each is read env-first by the
@@ -177,7 +174,7 @@ pub fn compose(
         composed.extend(route.clone());
         // A self-authed route owns the credential slot outright, or an
         // api-key account's vendor key rides against the route's endpoint.
-        if owns_credential_slot(route) {
+        if self_authed || points_away(route) {
             for var in SECRET_ROUTE_VARS {
                 if !route.contains_key(var) {
                     composed.shift_remove(var);
