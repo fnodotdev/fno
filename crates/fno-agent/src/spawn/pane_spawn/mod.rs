@@ -464,6 +464,21 @@ pub fn run_pane_spawn(
         eprintln!("{line}");
         return EXIT_REFUSAL;
     }
+    // Only the claude arm applies `--route`. Every other harness asks the
+    // route seam, whose refusal keeps the text off the default account.
+    if ctx.provider.as_harness() != Harness::Claude {
+        let env_get = |k: &str| std::env::var(k).ok();
+        if let crate::spawn_route::RouteSeam::Refuse(line) = crate::spawn_route::route_seam(
+            ctx.route.as_deref(),
+            &ctx.provider,
+            "pane",
+            &ctx.cwd,
+            &env_get,
+        ) {
+            eprintln!("{line}");
+            return EXIT_REFUSAL;
+        }
+    }
     let arm = match pane_arm_for(&ctx) {
         Some(arm) => arm,
         None => {
