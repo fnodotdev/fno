@@ -356,7 +356,7 @@ An answer from a phone records sink `phone` and the login as `identity`. Its aut
 
 ## Whether the user is here
 
-fno answers here, away or unknown. The signal is the newest of two times: a typed turn, and an answer the user gave on a board. A turn counts in a chat a lead holds or the user started. In any other chat it counts only when the mux witnessed the Enter, so resumed-agent text and test prompts do not read as the user. A signal under 60 minutes old is here. An older one is away.
+fno answers here, away or unknown. The signal is the newest of two times: a typed turn, and an answer the user gave on a board. A turn counts in a chat a lead holds or the user started. When the mux witnessed the Enter, a turn in any other chat counts too. Resumed-agent text and test prompts carry no witness, so they do not read as the user. A signal under 60 minutes old is here. An older one is away.
 
 `fno inbox user away [<time> | back]` sets or ends away by command and prints the state. A later typed turn does not end a command-set away, because the message that sets it is itself a typed turn.
 
