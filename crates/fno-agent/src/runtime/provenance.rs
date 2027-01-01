@@ -335,7 +335,8 @@ fn is_split_header_mail(pastes: &[&str], opens: &[&str], tail: &str) -> bool {
         .map(|(_, id)| id);
     same_id
         && crate::mail_header::is_header_line(head)
-        && reply_id.is_some_and(|id| !id.is_empty() && head.split(['`', ' ']).any(|word| word == id))
+        && reply_id
+            .is_some_and(|id| !id.is_empty() && head.split(['`', ' ']).any(|word| word == id))
 }
 
 fn is_pasted_mail(paste: &str) -> bool {
