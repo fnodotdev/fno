@@ -360,7 +360,7 @@ fno answers here, away or unknown. The signal is the newest of two times: a type
 
 `fno inbox user away [<time> | back]` sets or ends away by command and prints the state. A later typed turn does not end a command-set away, because the message that sets it is itself a typed turn.
 
-Unknown means a source could not be read, the sample is over 5 minutes old, or a configured shared store has not reported the other machines. Unknown acts as here: the question is filed and the user is notified. The answer only decides whether to notify. It never changes who may rule, clear or merge, and measured absence never enters working hours.
+Unknown means fno failed to read a source. It also means the sample or the shared store report is over 5 minutes old. Unknown acts as here: the question is filed and the user is notified. The answer only decides whether to notify. It never changes who can rule, clear or merge. Measured absence never enters working hours.
 
 While away, no question toasts, pushes or posts. The row is filed as usual. A sink records the item as `held` and never posts it later. On return one notice names how many waited, and the list is `fno inbox day away`. A lead's chat names the one question that blocks the most. Reversible work does not wait for the user's word on format or order: the lead goes on, says so, and changes it later.
 
