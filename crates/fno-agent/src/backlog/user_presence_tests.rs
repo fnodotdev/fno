@@ -219,7 +219,7 @@ fn a_scheduled_prompt_is_no_return_and_the_span_ends_at_the_return() {
     // A timer submits a prompt: no witnessed Enter, so nothing is spent.
     assert_eq!(absence_ended(&home, sid, now), None);
     let submit = json!({"ts": stamp(now), "type": "operator_submit", "source": "daemon",
-        "data": {"submit_ms": now * 1000, "resolution": "ok", "harness_session": sid}});
+        "data": {"submit_ms": now * 1000, "resolution": "ok", "harness_session": crate::identity::canonical_handle(sid)}});
     crate::event_store::append_envelope(&home.events_jsonl(), &submit.to_string(), None).unwrap();
     assert_eq!(absence_ended(&home, sid, now), Some((now - 7200, 7200)));
     let back = Sample {
