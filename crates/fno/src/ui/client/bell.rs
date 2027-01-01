@@ -1597,7 +1597,7 @@ mod tests {
 
     #[test]
     fn tabs_dedup_and_split_rows() {
-        let far = "2027-01-01T00:00:00Z";
+        let far = "2999-01-01T00:00:00Z";
         let v = view_with_announcements(vec![
             ann("2026-10-05T11:00:00Z", "busy for 40 minutes", true, far),
             ann("2026-10-05T12:00:00Z", "busy for 71 minutes", true, far),
