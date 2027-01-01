@@ -2704,11 +2704,7 @@ pub fn run_user_hours(args: &[String]) -> i32 {
                 eprintln!("fno-agent user-hours away: --until <time> is required");
                 return 2;
             };
-            let zone = user_hours(&cwd).map(|h| h.timezone).unwrap_or_default();
-            match parse_away_until(spec, &zone, now).and_then(|until| {
-                write_away(until, now)?;
-                Ok(until)
-            }) {
+            match set_away(spec, &cwd, now) {
                 Ok(until) => {
                     println!(
                         "away until epoch {until}; `fno-agent user-hours back` ends it sooner"
@@ -2721,13 +2717,16 @@ pub fn run_user_hours(args: &[String]) -> i32 {
                 }
             }
         }
-        Some("back") => {
-            if let Some(path) = away_state_path() {
-                std::fs::remove_file(path).ok();
+        Some("back") => match mark_back(now) {
+            Ok(()) => {
+                println!("back: the away override is cleared");
+                0
             }
-            println!("back: the away override is cleared");
-            0
-        }
+            Err(e) => {
+                eprintln!("fno-agent user-hours back: {e}");
+                2
+            }
+        },
         Some("status") => {
             match read_away_until(now) {
                 Some(until) => println!("away until epoch {until}"),
@@ -2859,12 +2858,25 @@ pub(crate) fn parse_away_until(spec: &str, timezone: &str, now: i64) -> Result<i
     Ok(epoch)
 }
 
-fn write_away(until: i64, now: i64) -> Result<(), Refused> {
+/// Parse `spec` in the configured timezone and store the override.
+pub(crate) fn set_away(spec: &str, cwd: &Path, now: i64) -> Result<i64, Refused> {
+    let zone = user_hours(cwd).map(|h| h.timezone).unwrap_or_default();
+    let until = parse_away_until(spec, &zone, now)?;
+    write_away(serde_json::json!({"until_epoch": until, "set_epoch": now}))?;
+    Ok(until)
+}
+
+/// A record of the return, not a delete, so the newest word wins across
+/// machines.
+pub(crate) fn mark_back(now: i64) -> Result<(), Refused> {
+    write_away(serde_json::json!({"back": true, "set_epoch": now}))
+}
+
+fn write_away(body: serde_json::Value) -> Result<(), Refused> {
     let path = away_state_path().ok_or("no agents home to hold the away state")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Refused(e.to_string()))?;
     }
-    let body = serde_json::json!({"until_epoch": until, "set_epoch": now});
     crate::state::write_json_atomic(&path, &body).map_err(|e| Refused(e.to_string()))
 }
 

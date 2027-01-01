@@ -87,3 +87,19 @@ fn an_expired_away_reads_as_none_and_is_left_alone() {
     std::fs::write(&path, "{\"until_epoch\": 9000}\n").unwrap();
     assert_eq!(read_away_until_at(&path, 200), Some(9000));
 }
+
+#[test]
+fn a_back_record_ends_the_override_and_is_the_newest_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("user-away.json");
+    std::fs::write(&path, "{\"until_epoch\": 9000, \"set_epoch\": 10}\n").unwrap();
+    assert_eq!(
+        away_word_at(&path).and_then(|w| w.until),
+        Some(9000),
+        "away is a word with an end"
+    );
+    std::fs::write(&path, "{\"back\": true, \"set_epoch\": 20}\n").unwrap();
+    assert_eq!(read_away_until_at(&path, 50), None);
+    let back = away_word_at(&path).expect("back is a word");
+    assert_eq!((back.set_at, back.until), (20, None));
+}

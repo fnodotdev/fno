@@ -839,6 +839,11 @@ fn render_list(payload: &QueuePayload, json_out: bool, limit: Option<usize>, now
 /// queue payload; `--render` prints the `fno inbox user` answer the front
 /// door execs this for.
 pub fn run(args: &[String]) -> i32 {
+    if let [render, away, rest @ ..] = args {
+        if render == "--render" && away == "away" {
+            return run_away(rest);
+        }
+    }
     const USAGE: &str = "usage: compaction operator-turns [--session <id>] [--transcript <path>] [--capture-dir <dir>] [--render status|list [--json] [--limit <n>] [--all [--since <YYYY-MM-DD>]]] [--render requests [--json [--board]] [--since <YYYY-MM-DD>] [--top <n>]]";
     let mut json_out = false;
     let mut all = false;
@@ -1018,6 +1023,43 @@ pub(crate) fn all_asks_inputs<'a>(
         cache_path: home.root().join("intel").join("you-threads.json"),
         capture_dir,
     })
+}
+
+/// `fno inbox user away [<time> | back] [--json]`: set the override, end it,
+/// or print whether the user is here.
+fn run_away(args: &[String]) -> i32 {
+    let mut json_out = false;
+    let mut words = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--json" | "-J" => json_out = true,
+            word => words.push(word),
+        }
+    }
+    let home = crate::paths::AgentsHome::from_env();
+    let now = crate::provider_cap::now_epoch_secs();
+    let done = match words.as_slice() {
+        [] => Ok(()),
+        ["back"] => crate::agents_config::mark_back(now),
+        [spec] => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            crate::agents_config::set_away(spec, &cwd, now).map(drop)
+        }
+        _ => {
+            eprintln!("usage: fno inbox user away [<time> | back] [--json]");
+            return 2;
+        }
+    };
+    if let Err(e) = done {
+        eprintln!("fno inbox user away: {e}");
+        return 2;
+    }
+    if json_out {
+        println!("{}", crate::user_presence::state_json(&home));
+    } else {
+        println!("{}", crate::user_presence::state_line(&home));
+    }
+    0
 }
 
 /// `fno inbox user list --all`: the cross-session asks view. The capture

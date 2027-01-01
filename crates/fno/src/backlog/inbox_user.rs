@@ -30,6 +30,9 @@ pub fn classify_inbox_user(args: &[OsString]) -> Option<Vec<OsString>> {
     if command == "ack" {
         return classify_ack(rest);
     }
+    if command == "away" {
+        return classify_away(rest);
+    }
     let (_, switches, valued) = NATIVE_USER_COMMANDS
         .iter()
         .find(|(name, ..)| *name == command)?;
@@ -88,6 +91,23 @@ fn classify_ack(rest: &[OsString]) -> Option<Vec<OsString>> {
         return None;
     }
     let mut argv = vec![OsString::from("ack")];
+    argv.extend_from_slice(rest);
+    Some(argv)
+}
+
+/// `away [<time> | back] [--json]`: any word reaches the runtime, which
+/// refuses a bad time by name.
+fn classify_away(rest: &[OsString]) -> Option<Vec<OsString>> {
+    if rest
+        .iter()
+        .any(|a| matches!(a.to_str(), None | Some("--help" | "-h")))
+    {
+        return None;
+    }
+    let mut argv: Vec<OsString> = ["operator-turns", "--render", "away"]
+        .iter()
+        .map(OsString::from)
+        .collect();
     argv.extend_from_slice(rest);
     Some(argv)
 }
@@ -244,6 +264,10 @@ const USER_COMMANDS: &[(&str, &str)] = &[
         "Dispose one user turn, naming what it produced: ack TURN --outcome OUTCOME [--why TEXT].",
     ),
     (
+        "away",
+        "Whether you are here; set or end away: away [<time> | back] [--json]. A time is 8h, 09:00, a stamp or RFC 3339. Away holds question notices, denies parked prompts sooner and moves capped members on this machine. An agent runs it only on your words.",
+    ),
+    (
         "status",
         "Queue depth for this session - the number the capture hook reads: status [--json].",
     ),
@@ -392,6 +416,10 @@ mod tests {
             ]))
         );
         assert!(classify_inbox_user(&mk(&["inbox", "user", "status", "--all"])).is_none());
+        assert_eq!(
+            classify_inbox_user(&mk(&["inbox", "user", "away", "8h", "-J"])),
+            Some(mk(&["operator-turns", "--render", "away", "8h", "-J"]))
+        );
         assert_eq!(
             classify_inbox_user(&mk(&[
                 "inbox",

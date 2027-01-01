@@ -293,6 +293,28 @@ pub(crate) fn state_line(home: &AgentsHome) -> String {
     out
 }
 
+/// [`state_line`] as one JSON object.
+pub(crate) fn state_json(home: &AgentsHome) -> Value {
+    let now = crate::provider_cap::now_epoch_secs();
+    let presence = read_at(home, now);
+    let (state, age_s, basis, until) = match &presence {
+        Presence::Here { age_s, basis } => ("here", Some(*age_s), basis.as_str(), None),
+        Presence::Away {
+            age_s,
+            basis,
+            until,
+        } => ("away", *age_s, basis.as_str(), *until),
+        Presence::Unknown { why } => ("unknown", None, why.as_str(), None),
+    };
+    serde_json::json!({
+        "state": state,
+        "age_s": age_s,
+        "basis": basis,
+        "until": until,
+        "line": state_line(home),
+    })
+}
+
 /// The newest measurement, when one was written.
 pub(crate) fn last_sample(home: &AgentsHome) -> Option<Sample> {
     load(&sample_path(home)).ok()
