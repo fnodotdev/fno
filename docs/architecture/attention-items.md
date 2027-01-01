@@ -362,6 +362,6 @@ fno answers here, away or unknown. The signal is the newest of two times: a type
 
 Unknown means fno failed to read a source. It also means the sample or the shared store report is over 5 minutes old. Unknown acts as here: the question is filed and the user is notified. The answer only decides whether to notify. It never changes who can rule, clear or merge. Measured absence never enters working hours.
 
-While away, no question toasts, pushes or posts. The row is filed as usual. A sink records the item as `held` and never posts it later. On return one notice names how many waited, and the list is `fno inbox day away`. A lead's chat names the one question that blocks the most. Reversible work does not wait for the user's word on format or order: the lead goes on, says so, and changes it later.
+While away, no question toasts, pushes or posts. The row is filed as usual. A sink records the item as `held` and never posts it later. On return one notice names how many waited, and the list is `fno inbox day away`. A lead's chat names the one question that blocks the most. It does so only on proof of the user: a witnessed Enter, or a recorded return typed in that chat. Reversible work does not wait for the user's word on format or order: the lead goes on, says so, and changes it later.
 
 Limits. A Mac that sleeps or has no daemon stops reporting, and its last signal ages. The two clocks must agree to within a minute or so. A user who types only in a chat no lead holds, outside the mux, reads as away after an hour: set it with `fno inbox user away back`.

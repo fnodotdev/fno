@@ -203,3 +203,34 @@ fn each_state_has_its_line() {
     let unknown = decide(NOW, &Err(Unread("missing".to_string())), None, None, false);
     assert!(line(&unknown, NOW).ends_with("Notices go out as usual."));
 }
+
+#[test]
+fn a_scheduled_prompt_is_no_return_and_the_span_ends_at_the_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(dir.path());
+    let now = crate::provider_cap::now_epoch_secs();
+    let sid = "0a1b2c3d-1111-2222-3333-444455556603";
+    let away = Sample {
+        sampled_at: now,
+        away_since: Some(now - 7200),
+        ..Sample::default()
+    };
+    store(&sample_path(&home), &away);
+    // A timer submits a prompt: no witnessed Enter, so nothing is spent.
+    assert_eq!(absence_ended(&home, sid, now), None);
+    let submit = json!({"ts": stamp(now), "type": "operator_submit", "source": "daemon",
+        "data": {"submit_ms": now * 1000, "resolution": "ok", "harness_session": sid}});
+    crate::event_store::append_envelope(&home.events_jsonl(), &submit.to_string(), None).unwrap();
+    assert_eq!(absence_ended(&home, sid, now), Some((now - 7200, 7200)));
+    let back = Sample {
+        away_since: None,
+        signal_session: sid.to_string(),
+        returned: Some(Return {
+            away_since: now - 9000,
+            returned_at: now - 1800,
+        }),
+        ..away
+    };
+    store(&sample_path(&home), &back);
+    assert_eq!(absence_ended(&home, sid, now), Some((now - 9000, 7200)));
+}

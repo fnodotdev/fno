@@ -51,6 +51,8 @@ pub(crate) struct Sample {
     pub sampled_at: i64,
     pub signal_at: Option<i64>,
     pub basis: String,
+    /// The chat of the counted typed turn; empty for a board answer.
+    pub signal_session: String,
     /// The newest typed turn that did not count: no lead holds its chat and
     /// no witnessed Enter binds it.
     pub uncounted_at: Option<i64>,
@@ -391,22 +393,29 @@ pub(crate) fn notify_return(items: &[crate::attention::AttentionItem], back: Ret
     .0 == 0
 }
 
-/// When the absence the user just came back from began: the sample's open
-/// one, or a return within the last day. None for a short absence, or while an
-/// away set by command still runs.
-pub(crate) fn absence_ended(home: &AgentsHome, now: i64) -> Option<i64> {
+/// The absence a chat's current prompt ends: when it began and how long it
+/// lasted. A prompt is not proof of the user, since a timer submits one too.
+/// The proof is a mux-witnessed Enter in this chat, or a return the sample
+/// recorded from a turn typed here. None without proof, for a short absence,
+/// or while an away set by command still runs.
+pub(crate) fn absence_ended(home: &AgentsHome, session: &str, now: i64) -> Option<(i64, i64)> {
     if matches!(read_at(home, now), Presence::Away { until: Some(_), .. }) {
         return None;
     }
     let sample = last_sample(home)?;
-    let recent = sample
-        .returned
-        .filter(|r| now - r.returned_at < 86_400)
-        .map(|r| r.away_since);
-    sample
-        .away_since
-        .or(recent)
-        .filter(|began| now - began >= HERE_SECS)
+    let recent = sample.returned.filter(|r| now - r.returned_at < 86_400);
+    let typed_here =
+        sample.away_since.is_none() && recent.is_some() && sample.signal_session == session;
+    if !typed_here && !crate::attended::witnessed_submit(&home.events_jsonl(), session, now as f64)
+    {
+        return None;
+    }
+    let (began, ended) = match (sample.away_since, recent) {
+        (Some(began), _) => (began, now),
+        (None, Some(back)) => (back.away_since, back.returned_at),
+        (None, None) => return None,
+    };
+    (ended - began >= HERE_SECS).then_some((began, ended - began))
 }
 
 /// The check-in's `user` reading: [`state_line`] for this machine.
@@ -517,6 +526,7 @@ pub(crate) fn measure(inputs: &YouInputs, answers_raw: &str, witness: &Path, now
         {
             out.signal_at = Some(at);
             out.basis = format!("typed in {}", row.name);
+            out.signal_session = row.session_id;
             break;
         }
         out.uncounted_at.get_or_insert(at);
@@ -525,6 +535,7 @@ pub(crate) fn measure(inputs: &YouInputs, answers_raw: &str, witness: &Path, now
         if Some(at) > out.signal_at {
             out.signal_at = Some(at);
             out.basis = "board answer".to_string();
+            out.signal_session.clear();
         }
     }
     out.missing_logs = chats

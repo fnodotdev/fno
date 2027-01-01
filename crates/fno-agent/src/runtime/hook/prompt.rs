@@ -120,7 +120,7 @@ fn return_note(session_id: &str, cwd: &std::path::Path) -> Option<String> {
     }
     let home = crate::paths::AgentsHome::from_env();
     let now = crate::provider_cap::now_epoch_secs();
-    let began = crate::user_presence::absence_ended(&home, now)?;
+    let (began, lasted) = crate::user_presence::absence_ended(&home, session_id, now)?;
     let row = crate::state::load_registry(&home.registry_json())
         .ok()?
         .entries
@@ -139,7 +139,7 @@ fn return_note(session_id: &str, cwd: &std::path::Path) -> Option<String> {
     }
     let mut out = format!(
         "The user was away {} and is back.",
-        crate::user_presence::span(now - began)
+        crate::user_presence::span(lasted)
     );
     let graph = crate::paths_cli::graph_json(cwd);
     let level = row.role_level.map(i64::from);
