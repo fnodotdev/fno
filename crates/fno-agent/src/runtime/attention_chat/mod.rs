@@ -326,6 +326,7 @@ pub fn tick_chat(
     lanes: &mut [(&ChatSink, &mut dyn ChatTransport)],
     state_dir: &Path,
     deadline: Instant,
+    hold_opens: bool,
 ) -> ChatTick {
     let mut tick = ChatTick::default();
     if lanes.is_empty() {
@@ -355,6 +356,7 @@ pub fn tick_chat(
             &mut state,
             &state_dir,
             deadline,
+            hold_opens,
             &mut tick,
         );
     }
@@ -369,6 +371,7 @@ fn tick_one(
     state: &mut ChatState,
     state_dir: &Path,
     deadline: Instant,
+    hold_opens: bool,
     tick: &mut ChatTick,
 ) {
     let is_open = |id: &str| open.iter().any(|i| i.id == id);
@@ -434,7 +437,8 @@ fn tick_one(
                 row.next_at = None;
             }
             let due = row.next_at.is_none() || now >= row.next_at.unwrap_or(0);
-            if row.status == "dropped"
+            if !hold_opens
+                && row.status == "dropped"
                 && due
                 && row.attempts < crate::attention_http::RETRY_ATTEMPTS_CAP
                 && retries < crate::attention_http::RETRIES_PER_BEAT
@@ -479,6 +483,24 @@ fn tick_one(
                     }
                 }
             }
+            continue;
+        }
+        // While the user is away the item is recorded and never posts.
+        if hold_opens {
+            state.deliveries.insert(
+                did,
+                DeliveryRow {
+                    item_id: item.id.clone(),
+                    sink: sink.name.clone(),
+                    event: "item.opened".into(),
+                    status: "held".into(),
+                    title: None,
+                    external_id: None,
+                    attempts: 0,
+                    next_at: None,
+                    last_status: None,
+                },
+            );
             continue;
         }
         let sent = transport.send(&render_item(item), &buttons);

@@ -343,6 +343,38 @@ fn held_line(age_s: Option<i64>, until: Option<i64>) -> String {
     )
 }
 
+/// How many of the questions filed while the user was away are still open.
+pub(crate) fn waited(items: &[crate::attention::AttentionItem], back: Return) -> usize {
+    items
+        .iter()
+        .filter(|i| i.kind == "question" && !i.id.starts_with("note-"))
+        .filter(|i| {
+            epoch(&i.created_at)
+                .is_some_and(|at| (back.away_since..=back.returned_at).contains(&at))
+        })
+        .count()
+}
+
+/// Send the one return notice, once for each return even across restarts.
+pub(crate) fn notify_return(items: &[crate::attention::AttentionItem], back: Return) -> bool {
+    let n = waited(items, back);
+    if n == 0
+        || !crate::operator_notice::mark_once(
+            &crate::operator_notice::notify_signals_path(),
+            "user_presence:return",
+            &back.away_since.to_string(),
+        )
+    {
+        return false;
+    }
+    crate::notify_dispatch::send_notification(
+        "Questions waited",
+        &format!("{n} questions waited while you were away. Read them with fno inbox day away."),
+        "user-return",
+    )
+    .0 == 0
+}
+
 /// The newest measurement, when one was written.
 pub(crate) fn last_sample(home: &AgentsHome) -> Option<Sample> {
     load(&sample_path(home)).ok()

@@ -162,3 +162,25 @@ fn a_notice_is_held_only_while_away() {
     let line = held(&home).expect("away by command");
     assert!(line.contains("do not ask again"), "{line}");
 }
+
+#[test]
+fn the_return_count_covers_only_the_absence() {
+    let ask = |id: &str, age: i64| {
+        let row = json!({"ts": stamp(NOW - age), "type": "operator_question", "source": "t",
+            "data": {"question_id": id, "question": "Which?", "session_id": "s1", "cwd": "/r/fno"}});
+        row.to_string()
+    };
+    let raw = [
+        ask("q-1", 100),
+        ask("q-2", 200),
+        ask("q-3", 300),
+        ask("q-4", 9000),
+    ]
+    .join("\n");
+    let items = crate::attention::project(&raw, &[], "", 0);
+    let back = Return {
+        away_since: NOW - 3600,
+        returned_at: NOW,
+    };
+    assert_eq!(waited(&items, back), 3);
+}

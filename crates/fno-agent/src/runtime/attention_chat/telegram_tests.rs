@@ -14,7 +14,7 @@ fn telegram_posts_maps_a_tap_and_closes_in_the_thread() {
         .ok(r#"{"ok":true,"result":{"message_id":11}}"#)
         .ok(r#"{"ok":true,"result":[{"update_id":5}]}"#);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.delivered, 1);
     let (_, url, body) = &http.calls[0];
@@ -34,7 +34,7 @@ fn telegram_posts_maps_a_tap_and_closes_in_the_thread() {
             r#"{"ok":true,"result":[{"update_id":6,"callback_query":{"id":"cb1","from":{"id":42},"data":"q-9:2","message":{"message_id":11,"chat":{"id":100}}}}]}"#,
         );
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.answered, 1, "{:?}", tick.detail);
     assert_eq!(answer_rows()[0]["option"], 2);
@@ -45,7 +45,8 @@ fn telegram_posts_maps_a_tap_and_closes_in_the_thread() {
 
     let mut http = ScriptedHttp::default().ok(r#"{"ok":true,"result":{"message_id":12}}"#);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&[], &mut [(&s, &mut *t)], dir.path(), future());
+    // A held beat still posts the close of what was delivered.
+    let tick = tick_chat(&[], &mut [(&s, &mut *t)], dir.path(), future(), true);
     drop(t);
     assert_eq!(tick.closed, 1);
     let body: serde_json::Value =

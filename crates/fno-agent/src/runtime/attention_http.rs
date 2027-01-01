@@ -354,6 +354,7 @@ pub fn tick_sinks(
     post: &mut dyn HttpPost,
     closes: &std::collections::HashMap<String, crate::attention::Closed>,
     user_answered: &std::collections::HashSet<String>,
+    hold_opens: bool,
 ) -> SinkTick {
     let mut tick = SinkTick::default();
     if sinks.is_empty() {
@@ -477,7 +478,8 @@ pub fn tick_sinks(
                     dirty = true;
                 }
                 let due = row.next_at.is_none() || now >= row.next_at.unwrap_or(0);
-                if row.status == "dropped"
+                if !hold_opens
+                    && row.status == "dropped"
                     && due
                     && row.attempts < RETRY_ATTEMPTS_CAP
                     && retries < RETRIES_PER_BEAT
@@ -519,6 +521,25 @@ pub fn tick_sinks(
                         dirty = true;
                     }
                 }
+                continue;
+            }
+            // While the user is away the item is recorded and never posts.
+            if hold_opens {
+                state.insert(
+                    did,
+                    DeliveryRow {
+                        item_id: item.id.clone(),
+                        sink: sink.name.clone(),
+                        event: "item.opened".to_string(),
+                        status: "held".to_string(),
+                        title: Some(item.title.clone()),
+                        external_id: None,
+                        attempts: 0,
+                        next_at: None,
+                        last_status: None,
+                    },
+                );
+                dirty = true;
                 continue;
             }
             let body = delivery_body_for(item, sink, &did);
