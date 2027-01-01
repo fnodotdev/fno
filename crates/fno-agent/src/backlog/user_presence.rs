@@ -97,6 +97,22 @@ pub(crate) struct Peers {
     pub rows: Vec<PeerRow>,
 }
 
+/// A source this machine could not read, and why.
+#[derive(Debug)]
+pub(crate) struct Unread(pub(crate) String);
+
+impl Unread {
+    fn new(source: &str, why: impl std::fmt::Display) -> Self {
+        Unread(format!("{source} ({why})"))
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 fn sample_path(home: &AgentsHome) -> PathBuf {
     home.root().join("user-presence.json")
 }
@@ -105,9 +121,9 @@ fn peers_path(home: &AgentsHome) -> PathBuf {
     home.root().join("user-presence-peers.json")
 }
 
-fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Unread> {
+    let text = std::fs::read_to_string(path).map_err(|e| Unread(e.to_string()))?;
+    serde_json::from_str(&text).map_err(|e| Unread(e.to_string()))
 }
 
 fn store(path: &Path, value: &impl Serialize) {
@@ -128,7 +144,7 @@ pub(crate) fn span(secs: i64) -> String {
 /// backlog is configured.
 pub(crate) fn decide(
     now: i64,
-    sample: &Result<Sample, String>,
+    sample: &Result<Sample, Unread>,
     word: Option<Word>,
     peers: Option<&Peers>,
     shared: bool,
@@ -143,14 +159,14 @@ pub(crate) fn decide(
         })
         .chain(word)
         .max_by_key(|w| w.set_at);
-    let local: Result<&Sample, String> = match sample {
-        Err(e) => Err(format!("no presence sample ({e})")),
-        Ok(s) if now - s.sampled_at > STALE_SECS => Err(format!(
+    let local: Result<&Sample, Unread> = match sample {
+        Err(e) => Err(Unread::new("no presence sample", e)),
+        Ok(s) if now - s.sampled_at > STALE_SECS => Err(Unread(format!(
             "the presence sample is {} old",
             span(now - s.sampled_at)
-        )),
+        ))),
         Ok(s) => match &s.failed {
-            Some(source) => Err(format!("{source} could not be read")),
+            Some(source) => Err(Unread(format!("{source} could not be read"))),
             None => Ok(s),
         },
     };
@@ -189,7 +205,7 @@ pub(crate) fn decide(
         return Presence::Here { age_s, basis };
     }
     let missing = match local {
-        Err(why) => return Presence::Unknown { why },
+        Err(Unread(why)) => return Presence::Unknown { why },
         Ok(s) => s.missing_logs,
     };
     if missing > 0 {
@@ -394,8 +410,8 @@ pub(crate) fn absence_ended(home: &AgentsHome, now: i64) -> Option<i64> {
 }
 
 /// The check-in's `user` reading: [`state_line`] for this machine.
-pub(crate) fn reading() -> Result<Value, String> {
-    Ok(Value::String(state_line(&AgentsHome::from_env())))
+pub(crate) fn reading() -> Value {
+    Value::String(state_line(&AgentsHome::from_env()))
 }
 
 /// The check-in line for [`reading`].
@@ -530,17 +546,17 @@ struct RegistryDoc {
 
 /// Read every source, naming the first one that cannot be read: a failed
 /// read must not look like an empty one.
-fn measure_live(home: &AgentsHome, cwd: &Path, now: i64) -> Result<Sample, String> {
+fn measure_live(home: &AgentsHome, cwd: &Path, now: i64) -> Result<Sample, Unread> {
     let doc = crate::registry_store::read(&home.registry_json())
-        .map_err(|e| format!("the agent registry ({e})"))?;
+        .map_err(|e| Unread::new("the agent registry", e))?;
     let registry = RegistryDoc::deserialize(doc)
-        .map_err(|e| format!("the agent registry ({e})"))?
+        .map_err(|e| Unread::new("the agent registry", e))?
         .agents;
     let capture_dir = crate::operator_turns::capture_dir(cwd)
-        .ok_or_else(|| "the operator capture directory".to_string())?;
+        .ok_or_else(|| Unread("the operator capture directory".to_string()))?;
     if let Err(e) = std::fs::read_dir(&capture_dir) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("the operator capture directory ({e})"));
+            return Err(Unread::new("the operator capture directory", e));
         }
     }
     let fno_dir = home.root().parent().unwrap_or(home.root());
@@ -549,7 +565,7 @@ fn measure_live(home: &AgentsHome, cwd: &Path, now: i64) -> Result<Sample, Strin
     for journal in crate::needs::question_journals(fno_dir, cwd) {
         answers.push_str(
             &crate::event_store::journal_text_checked(&journal, &query)
-                .map_err(|e| format!("the question store ({e})"))?,
+                .map_err(|e| Unread::new("the question store", e))?,
         );
     }
     let inputs = YouInputs {
@@ -597,7 +613,7 @@ pub(crate) fn sample(home: &AgentsHome, cwd: &Path) -> (Presence, Sample) {
     let now = crate::provider_cap::now_epoch_secs();
     let next = measure_live(home, cwd, now).unwrap_or_else(|failed| Sample {
         sampled_at: now,
-        failed: Some(failed),
+        failed: Some(failed.0),
         ..Sample::default()
     });
     let previous = last_sample(home);
@@ -617,9 +633,9 @@ fn integer(value: Option<i64>) -> SqlValue {
     value.map_or(SqlValue::Null, SqlValue::Integer)
 }
 
-fn swap(remote: &Remote, home: &AgentsHome) -> Result<(), String> {
+fn swap(remote: &Remote, home: &AgentsHome) -> Result<(), Unread> {
     static SCHEMA: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    crate::mail_bus::once_ok(&SCHEMA, || remote.script(DDL))?;
+    crate::mail_bus::once_ok(&SCHEMA, || remote.script(DDL)).map_err(Unread)?;
     let now = crate::provider_cap::now_epoch_secs();
     let machine = crate::claims::machine_id();
     let local = last_sample(home).unwrap_or_default();
@@ -638,12 +654,14 @@ fn swap(remote: &Remote, home: &AgentsHome) -> Result<(), String> {
             SqlValue::Integer(i64::from(word.is_some_and(|w| w.until.is_none()))),
             SqlValue::Integer(now),
         ],
-    )?;
-    let reply = remote.execute(
-        "SELECT machine_id, host, seen_at, basis, away_until, set_at, back, beat_at \
+    ).map_err(Unread)?;
+    let reply = remote
+        .execute(
+            "SELECT machine_id, host, seen_at, basis, away_until, set_at, back, beat_at \
          FROM fleet_presence WHERE machine_id != ?1",
-        &[SqlValue::Text(machine)],
-    )?;
+            &[SqlValue::Text(machine)],
+        )
+        .map_err(Unread)?;
     let rows = reply
         .rows
         .iter()
@@ -679,7 +697,7 @@ pub(crate) fn exchange(remote: &Remote) {
     crate::mail_bus::say_on_change(
         &LAST,
         "user-presence",
-        outcome.as_ref().err().map(String::as_str),
+        outcome.as_ref().err().map(|e| e.0.as_str()),
     );
 }
 

@@ -200,6 +200,6 @@ fn each_state_has_its_line() {
     };
     let set = decide(NOW, &Ok(sample(240)), Some(until), None, false);
     assert!(line(&set, NOW).ends_with("(set by command)"));
-    let unknown = decide(NOW, &Err("missing".to_string()), None, None, false);
+    let unknown = decide(NOW, &Err(Unread("missing".to_string())), None, None, false);
     assert!(line(&unknown, NOW).ends_with("Notices go out as usual."));
 }

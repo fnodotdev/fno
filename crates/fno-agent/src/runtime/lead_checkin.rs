@@ -1283,7 +1283,7 @@ fn collect_readings(
         }
     });
     let h_laws = spawn_reading(beat_started, "laws", || crate::law_recheck::collect(true));
-    let h_user = spawn_reading(beat_started, "user", crate::user_presence::reading);
+    let h_user = spawn_reading(beat_started, "user", || Ok(crate::user_presence::reading()));
     let h_machine = spawn_reading(beat_started, "machine", {
         let events_paths = events_paths.clone();
         move || crate::lead_checkin_machine::newest_reading(&events_paths)
