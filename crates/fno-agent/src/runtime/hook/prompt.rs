@@ -56,6 +56,8 @@ pub fn run(_args: &[String]) -> i32 {
         .get("hook_event_name")
         .and_then(Value::as_str)
         .unwrap_or("UserPromptSubmit");
+    // The return block leads, and only a lead's chat gets it.
+    let back = return_note(session_id, &cwd);
     let text = match read_cache() {
         None => {
             "No attention cache yet: the daemon's attention arm writes it every beat.".to_string()
@@ -93,6 +95,10 @@ pub fn run(_args: &[String]) -> i32 {
             }
         }
     };
+    let text = match back {
+        Some(back) => format!("{back}\n\n{text}"),
+        None => text,
+    };
     super::emit_line(
         &json!({
             "hookSpecificOutput": {
@@ -103,6 +109,99 @@ pub fn run(_args: &[String]) -> i32 {
         .to_string(),
     );
     0
+}
+
+/// What a lead reads on the user's first turn after an absence: how long they
+/// were away, and the one open question in its scope that blocks the most.
+/// Once for each return.
+fn return_note(session_id: &str, cwd: &std::path::Path) -> Option<String> {
+    if session_id.is_empty() {
+        return None;
+    }
+    let home = crate::paths::AgentsHome::from_env();
+    let now = crate::provider_cap::now_epoch_secs();
+    let began = crate::user_presence::absence_ended(&home, now)?;
+    let row = crate::state::load_registry(&home.registry_json())
+        .ok()?
+        .entries
+        .into_iter()
+        .find(|e| e.harness_session_id.as_deref() == Some(session_id))?;
+    let scope = row.role_scope?;
+    let marker = crate::attention_arm::attention_dir()
+        .ok()?
+        .join("return-seen.json");
+    if !crate::operator_notice::mark_once(
+        &marker,
+        &format!("user_return:{session_id}"),
+        &began.to_string(),
+    ) {
+        return None;
+    }
+    let mut out = format!(
+        "The user was away {} and is back.",
+        crate::user_presence::span(now - began)
+    );
+    let graph = crate::paths_cli::graph_json(cwd);
+    let level = row.role_level.map(i64::from);
+    let ids = crate::lead_answers::scope_node_ids(&graph, cwd, &scope, level).unwrap_or_default();
+    let items = read_cache().map(|(_, items)| items).unwrap_or_default();
+    if let Some(question) = blocking_question(&items, &ids, &node_priorities(&graph)) {
+        out.push_str(&format!(
+            " Answer their message first, then end that reply with this one question, naming its number: {question}"
+        ));
+    }
+    Some(out)
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct OpenAsk {
+    kind: String,
+    node: Option<String>,
+    number: Option<String>,
+    title: String,
+    created_at: String,
+}
+
+#[derive(serde::Deserialize)]
+struct NodePriority {
+    id: String,
+    #[serde(default)]
+    priority: Option<String>,
+}
+
+fn node_priorities(graph: &std::path::Path) -> HashMap<String, String> {
+    let query = crate::backlog::RowQuery {
+        fields: Some(["id", "priority"].map(str::to_string).into_iter().collect()),
+        ..Default::default()
+    };
+    crate::graph_store::read_rows_where(graph, &query)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| serde_json::from_value::<NodePriority>(row).ok())
+        .filter_map(|n| Some((n.id, n.priority?)))
+        .collect()
+}
+
+/// The open question in `scope` on the highest-priority node, oldest first.
+pub(crate) fn blocking_question(
+    items: &[Value],
+    scope: &std::collections::BTreeSet<String>,
+    priorities: &HashMap<String, String>,
+) -> Option<String> {
+    items
+        .iter()
+        .filter_map(|i| serde_json::from_value::<OpenAsk>(i.clone()).ok())
+        .filter(|a| a.kind == "question")
+        .filter(|a| a.node.as_ref().is_some_and(|n| scope.contains(n)))
+        .min_by_key(|a| {
+            let priority = a.node.as_ref().and_then(|n| priorities.get(n)).cloned();
+            (
+                priority.unwrap_or_else(|| "p9".to_string()),
+                a.created_at.clone(),
+            )
+        })
+        .map(|a| format!("{}: {}", a.number.unwrap_or_default(), a.title))
 }
 
 /// The fields `select_new` reads from one cached item, typed once.

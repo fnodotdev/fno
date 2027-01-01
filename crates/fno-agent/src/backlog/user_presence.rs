@@ -116,7 +116,7 @@ fn store(path: &Path, value: &impl Serialize) {
     }
 }
 
-fn span(secs: i64) -> String {
+pub(crate) fn span(secs: i64) -> String {
     match secs.max(0) {
         s if s < 3600 => format!("{}m", s / 60),
         s if s < 172_800 => format!("{}h", s / 3600),
@@ -373,6 +373,24 @@ pub(crate) fn notify_return(items: &[crate::attention::AttentionItem], back: Ret
         "user-return",
     )
     .0 == 0
+}
+
+/// When the absence the user just came back from began: the sample's open
+/// one, or a return within the last day. None for a short absence, or while an
+/// away set by command still runs.
+pub(crate) fn absence_ended(home: &AgentsHome, now: i64) -> Option<i64> {
+    if matches!(read_at(home, now), Presence::Away { until: Some(_), .. }) {
+        return None;
+    }
+    let sample = last_sample(home)?;
+    let recent = sample
+        .returned
+        .filter(|r| now - r.returned_at < 86_400)
+        .map(|r| r.away_since);
+    sample
+        .away_since
+        .or(recent)
+        .filter(|began| now - began >= HERE_SECS)
 }
 
 /// The newest measurement, when one was written.
