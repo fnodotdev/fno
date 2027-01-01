@@ -1,0 +1,148 @@
+use super::*;
+use serde_json::json;
+
+const NOW: i64 = 1_798_800_000;
+
+fn stamp(epoch: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .unwrap()
+        .to_rfc3339()
+}
+
+fn sample(signal_age: i64) -> Sample {
+    Sample {
+        sampled_at: NOW,
+        signal_at: Some(NOW - signal_age),
+        basis: "typed in winter".to_string(),
+        ..Sample::default()
+    }
+}
+
+#[test]
+fn a_lead_turn_counts_and_an_unwitnessed_turn_in_another_chat_does_not() {
+    let dir = std::env::temp_dir().join(format!("user-presence-measure-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let proj = dir.join("projects").join("-Users-me-repo");
+    std::fs::create_dir_all(&proj).unwrap();
+    let chats = [
+        ("0a1b2c3d-1111-2222-3333-444455556601", "winter", 600),
+        ("0a1b2c3d-1111-2222-3333-444455556602", "resumed", 60),
+    ];
+    for (sid, _, age) in chats {
+        let row = json!({"type": "user", "timestamp": stamp(NOW - age),
+                         "message": {"role": "user", "content": "status?"}});
+        std::fs::write(proj.join(format!("{sid}.jsonl")), row.to_string() + "\n").unwrap();
+    }
+    let registry = vec![
+        json!({"harness": "claude", "harness_session_id": chats[0].0, "name": chats[0].1,
+               "cwd": "/Users/me/repo", "role_scope": "x-a1b2"}),
+        json!({"harness": "claude", "harness_session_id": chats[1].0, "name": chats[1].1,
+               "cwd": "/Users/me/repo", "origin": "adopted"}),
+    ];
+    let inputs = YouInputs {
+        registry: &registry,
+        projects_dir: dir.join("projects"),
+        home_root: dir.join("home"),
+        cache_path: dir.join("you-cache.json"),
+        capture_dir: dir.join("capture"),
+    };
+    let measured = measure(&inputs, "", &dir.join("events.jsonl"), NOW);
+    assert_eq!(measured.uncounted_at, Some(NOW - 60));
+    assert_eq!(
+        decide(NOW, &Ok(measured), None, None, false),
+        Presence::Here {
+            age_s: 600,
+            basis: "typed in winter".to_string()
+        }
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_ruling_or_delegation_is_no_answer_and_absence_stays_out_of_working_hours() {
+    let row = |data: Value| json!({"ts": stamp(NOW), "type": "attention_answer", "data": data});
+    let answers = [
+        row(json!({"superseded": true, "answered_at": stamp(NOW - 30)})),
+        row(json!({"delegate": true, "answered_at": stamp(NOW - 20)})),
+    ]
+    .map(|r| r.to_string())
+    .join("\n");
+    assert_eq!(newest_answer(&answers), None);
+    let own = row(json!({"answered_at": stamp(NOW - 10)})).to_string();
+    assert_eq!(newest_answer(&own), Some(NOW - 10));
+    assert!(decide(NOW, &Ok(sample(7200)), None, None, false).is_away());
+    assert!(!crate::agents_config::UserHours::default().away(NOW));
+}
+
+#[test]
+fn an_unreadable_source_or_an_old_sample_reads_unknown() {
+    let failed = Sample {
+        failed: Some("the agent registry".to_string()),
+        ..sample(7200)
+    };
+    let old = Sample {
+        sampled_at: NOW - 360,
+        ..sample(7200)
+    };
+    let unlogged = Sample {
+        missing_logs: 1,
+        ..sample(7200)
+    };
+    for bad in [failed, old, unlogged] {
+        let got = decide(NOW, &Ok(bad), None, None, false);
+        assert!(matches!(got, Presence::Unknown { .. }), "{got:?}");
+    }
+}
+
+#[test]
+fn peers_carry_presence_and_the_newest_word_wins() {
+    let peer = |seen_age: i64, set_age: Option<i64>| Peers {
+        exchanged_at: NOW,
+        rows: vec![PeerRow {
+            host: "winter".to_string(),
+            basis: "board answer".to_string(),
+            seen_at: Some(NOW - seen_age),
+            set_at: set_age.map(|a| NOW - a),
+            back: set_age.is_some(),
+            ..PeerRow::default()
+        }],
+    };
+    let local = Ok(sample(36_000));
+    assert_eq!(
+        decide(NOW, &local, None, Some(&peer(300, None)), true),
+        Presence::Here {
+            age_s: 300,
+            basis: "board answer on winter".to_string()
+        }
+    );
+    let stale = Peers {
+        exchanged_at: NOW - 600,
+        ..peer(36_000, None)
+    };
+    let got = decide(NOW, &local, None, Some(&stale), true);
+    assert!(
+        matches!(&got, Presence::Unknown { why } if why.contains("store")),
+        "{got:?}"
+    );
+    // `back` on the peer is newer than `away` here.
+    let away = Word {
+        set_at: NOW - 900,
+        until: Some(NOW + 3600),
+    };
+    let got = decide(NOW, &local, Some(away), Some(&peer(36_000, Some(60))), true);
+    assert!(matches!(got, Presence::Here { .. }), "{got:?}");
+}
+
+#[test]
+fn a_return_is_carried_through_unknown() {
+    let gone = decide(NOW, &Ok(sample(7200)), None, None, false);
+    let first = carry(None, sample(7200), None, &gone);
+    assert_eq!(first.away_since, Some(NOW - 7200));
+    let unknown = Presence::Unknown { why: String::new() };
+    let second = carry(Some(&first), Sample::default(), None, &unknown);
+    assert_eq!(second.away_since, first.away_since);
+    let here = decide(NOW, &Ok(sample(5)), None, None, false);
+    let third = carry(Some(&second), sample(5), None, &here);
+    assert_eq!(third.away_since, None);
+    assert_eq!(third.returned.map(|r| r.away_since), first.away_since);
+}

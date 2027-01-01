@@ -2520,9 +2520,16 @@ struct RawUser {
     working_hours: Option<toml::Value>,
 }
 
+/// The user's newest word. `back` records carry no `until_epoch`, so they
+/// read as no override.
 #[derive(serde::Deserialize)]
 struct AwayFile {
-    until_epoch: i64,
+    #[serde(default)]
+    until_epoch: Option<i64>,
+    #[serde(default)]
+    set_epoch: i64,
+    #[serde(default)]
+    back: bool,
 }
 
 /// Parse `[user]` out of one config file's text. A bad value is an error that
@@ -2753,8 +2760,19 @@ fn read_away_until(now: i64) -> Option<i64> {
 /// `away` replace it.
 fn read_away_until_at(path: &Path, now: i64) -> Option<i64> {
     let text = std::fs::read_to_string(path).ok()?;
-    let until = serde_json::from_str::<AwayFile>(&text).ok()?.until_epoch;
-    (until > now).then_some(until)
+    let file = serde_json::from_str::<AwayFile>(&text).ok()?;
+    file.until_epoch.filter(|until| !file.back && *until > now)
+}
+
+/// The user's newest word in the override file, expired or not.
+pub(crate) fn away_word_at(path: &Path) -> Option<crate::user_presence::Word> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let file = serde_json::from_str::<AwayFile>(&text).ok()?;
+    let until = file.until_epoch.filter(|_| !file.back);
+    (file.back || until.is_some()).then_some(crate::user_presence::Word {
+        set_at: file.set_epoch,
+        until,
+    })
 }
 
 fn next_clock<Z: chrono::TimeZone>(zone: &Z, now: i64, at: chrono::NaiveTime) -> Option<i64> {
