@@ -688,5 +688,5 @@ fn a_held_item_never_posts_later() {
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("deliveries.json")).unwrap())
             .unwrap();
     let did = delivery_id("notion", &items[0].id, "item.opened");
-    assert_eq!(state[&did].status, "held");
+    assert_eq!(state.get(&did).unwrap().status, "held");
 }
