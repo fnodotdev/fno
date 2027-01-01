@@ -106,6 +106,16 @@ fn a_header_mail_split_across_pastes_is_injected_but_other_tails_stay() {
     assert!(classify(&format!("{head}\n\n{more}\n\n{wrong}")).is_ok());
     assert!(classify(&format!("{head}\n\nthanks\n\n{more}\n\n{reply}")).is_ok());
     assert!(classify(&format!("{head}\n\n{more}\n\n{reply}\nand also do X")).is_ok());
+    // One paste is enough, and the cut can fall inside the reply line.
+    assert_eq!(
+        classify(&format!("{head}\n\n{reply}")),
+        Err("pasted_mail")
+    );
+    let cut_head = head.replace("first part", "first part\nreply: fno mail re");
+    assert_eq!(
+        classify(&format!("{cut_head}\n\nply --to fmail-abc123def456")),
+        Err("pasted_mail")
+    );
 }
 
 #[test]

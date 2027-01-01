@@ -718,7 +718,8 @@ struct YouEntry {
 /// Bumped to 8: codex hook prompts, skill bodies and shell echoes, fno
 /// daemon notices, `control:` relays and pasted mail read as machine rows,
 /// so entries computed before it hold them as asks.
-const YOU_CACHE_VERSION: u32 = 9;
+/// Bumped to 10: mail the mux cut into one paste reads as a machine row.
+const YOU_CACHE_VERSION: u32 = 10;
 
 /// The loaded cache plus its lock discipline. `save` is best effort: an
 /// unwritable cache degrades the next projection to a full re-walk.
@@ -1055,6 +1056,18 @@ struct RegistryName {
     name: String,
 }
 
+/// A claude chat's log: under its registry cwd's folder, else under the
+/// folder that holds its id. A chat moved from another machine keeps the
+/// old folder name.
+pub(crate) fn claude_log(projects_dir: &Path, cwd: &str, sid: &str) -> Option<PathBuf> {
+    let slug = crate::claude_ask::claude_cwd_slug(Path::new(cwd));
+    let direct = projects_dir.join(slug).join(format!("{sid}.jsonl"));
+    if direct.exists() {
+        return Some(direct);
+    }
+    crate::claude_drive::find_transcript_in(projects_dir, sid)
+}
+
 /// One You row per session whose transcript carries typed turns inside the
 /// window, newest first: every registry-named claude session, plus every
 /// capture-dir session (`*.scan.json` names the transcript) the registry
@@ -1097,8 +1110,11 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
             continue;
         }
         let cwd = reg.get("cwd").and_then(Value::as_str).unwrap_or("");
-        let slug = crate::claude_ask::claude_cwd_slug(Path::new(cwd));
-        let transcript = inputs.projects_dir.join(slug).join(format!("{sid}.jsonl"));
+        // A chat with no log stays unseen, so the capture-dir leg can
+        // still supply its path.
+        let Some(transcript) = claude_log(&inputs.projects_dir, cwd, sid) else {
+            continue;
+        };
         if seen.insert(sid.to_string()) {
             sessions.push((sid.to_string(), transcript));
         }
