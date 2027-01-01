@@ -315,6 +315,34 @@ pub(crate) fn state_json(home: &AgentsHome) -> Value {
     })
 }
 
+/// When the user is away, the line a filing session reads in place of a
+/// notice to the user.
+pub(crate) fn held(home: &AgentsHome) -> Option<String> {
+    match read(home) {
+        Presence::Away { age_s, until, .. } => Some(held_line(age_s, until)),
+        _ => None,
+    }
+}
+
+/// [`held`] for the machine's own agents home.
+pub(crate) fn held_here() -> Option<String> {
+    AgentsHome::from_env_opt().and_then(|home| held(&home))
+}
+
+fn held_line(age_s: Option<i64>, until: Option<i64>) -> String {
+    let since = match (until, age_s) {
+        (Some(until), _) => format!(
+            "until {}",
+            local_clock(until, crate::provider_cap::now_epoch_secs())
+        ),
+        (None, Some(age)) => format!("(last seen {} ago)", span(age)),
+        (None, None) => "(no turn in two days)".to_string(),
+    };
+    format!(
+        "The user is away {since}. The question is recorded and waits for the return list: do not ask again, start other work."
+    )
+}
+
 /// The newest measurement, when one was written.
 pub(crate) fn last_sample(home: &AgentsHome) -> Option<Sample> {
     load(&sample_path(home)).ok()

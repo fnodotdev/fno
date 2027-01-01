@@ -146,3 +146,19 @@ fn a_return_is_carried_through_unknown() {
     assert_eq!(third.away_since, None);
     assert_eq!(third.returned.map(|r| r.away_since), first.away_since);
 }
+
+#[test]
+fn a_notice_is_held_only_while_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(dir.path());
+    // No sample reads unknown, which notifies as usual.
+    assert_eq!(held(&home), None);
+    let until = crate::provider_cap::now_epoch_secs() + 3600;
+    std::fs::write(
+        dir.path().join("user-away.json"),
+        json!({"until_epoch": until, "set_epoch": until - 3600}).to_string(),
+    )
+    .unwrap();
+    let line = held(&home).expect("away by command");
+    assert!(line.contains("do not ask again"), "{line}");
+}

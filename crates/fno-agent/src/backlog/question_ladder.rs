@@ -1003,7 +1003,9 @@ fn climb_unanswered_with(
                 let body: String = question.chars().take(200).collect();
                 // The row is on the board either way; the toast only points
                 // at it.
-                let _ = crate::notify_dispatch::send_notification(&title, &body, qid);
+                if !crate::user_presence::away() {
+                    let _ = crate::notify_dispatch::send_notification(&title, &body, qid);
+                }
             }
         }
     }
@@ -1205,7 +1207,13 @@ pub fn run_climb(args: &[String]) -> i32 {
         wake_holder(rung, &qid, node, data["question"].as_str().unwrap_or(""));
         rung["holder_name"].as_str().unwrap_or("the next lead")
     });
-    if next.is_none() {
+    if let Some(line) = next
+        .is_none()
+        .then(crate::user_presence::held_here)
+        .flatten()
+    {
+        eprintln!("{line}");
+    } else if next.is_none() {
         // The row just became the user's to answer and no toast fires on
         // this path, so hand the climbing session its mobile push line.
         let subject = data.get("subject").and_then(Value::as_str);
