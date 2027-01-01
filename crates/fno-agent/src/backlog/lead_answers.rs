@@ -531,7 +531,7 @@ fn split_while_away(due: Vec<Value>, away: bool) -> (Vec<Value>, usize) {
     let work: Vec<Value> = due
         .into_iter()
         .filter(|row| {
-            DueFields::deserialize(row)
+            serde_json::from_value::<DueFields>((*row).clone())
                 .ok()
                 .and_then(|f| f.overdue)
                 .is_some_and(|o| o.starts_with("overdue: take"))
