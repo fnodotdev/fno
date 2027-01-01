@@ -1283,6 +1283,7 @@ fn collect_readings(
         }
     });
     let h_laws = spawn_reading(beat_started, "laws", || crate::law_recheck::collect(true));
+    let h_user = spawn_reading(beat_started, "user", crate::user_presence::reading);
     let h_machine = spawn_reading(beat_started, "machine", {
         let events_paths = events_paths.clone();
         move || crate::lead_checkin_machine::newest_reading(&events_paths)
@@ -1501,6 +1502,7 @@ fn collect_readings(
     h_law_fires.collect_into(&mut readings, beat_started);
     h_laws.collect_into(&mut readings, beat_started);
     h_machine.collect_into(&mut readings, beat_started);
+    h_user.collect_into(&mut readings, beat_started);
 
     let workers_payload = await_reading(
         workers_rx,
@@ -2125,6 +2127,10 @@ fn render_lines_with(
     let mut lines: Vec<String> = Vec::new();
 
     for (name, render) in [
+        (
+            "user",
+            crate::user_presence::beat_line as fn(&Value) -> String,
+        ),
         (
             "machine",
             crate::lead_checkin_machine::beat_line as fn(&Value) -> String,

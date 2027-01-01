@@ -184,3 +184,22 @@ fn the_return_count_covers_only_the_absence() {
     };
     assert_eq!(waited(&items, back), 3);
 }
+
+#[test]
+fn each_state_has_its_line() {
+    let here = decide(NOW, &Ok(sample(240)), None, None, false);
+    assert_eq!(
+        line(&here, NOW),
+        "user: here, last seen 4m ago (typed in winter)"
+    );
+    let away = decide(NOW, &Ok(sample(54_000)), None, None, false);
+    assert!(line(&away, NOW).starts_with("user: away, last seen 15h ago (typed in winter)."));
+    let until = Word {
+        set_at: NOW,
+        until: Some(NOW + 60),
+    };
+    let set = decide(NOW, &Ok(sample(240)), Some(until), None, false);
+    assert!(line(&set, NOW).ends_with("(set by command)"));
+    let unknown = decide(NOW, &Err("missing".to_string()), None, None, false);
+    assert!(line(&unknown, NOW).ends_with("Notices go out as usual."));
+}

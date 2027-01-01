@@ -503,6 +503,10 @@ pub(crate) fn held_reading(scope: &str) -> Result<Value, String> {
     let (quiet, due): (Vec<Value>, Vec<Value>) = rows
         .into_iter()
         .partition(|r| r.pointer("/quiet").is_some_and(|q| !q.is_null()));
+    // While the user is away a due row waits quietly, unmarked, so it lists
+    // on return. A work order stays: it is the lead's own.
+    let away = crate::user_presence::away();
+    let (due, waiting) = split_while_away(due, away);
     let seen_file = crate::attention_arm::attention_dir()
         .ok()
         .map(|d| d.join("seen-held.json"));
@@ -512,10 +516,29 @@ pub(crate) fn held_reading(scope: &str) -> Result<Value, String> {
         .map(|raw| crate::hook::prompt::parse_seen(&raw))
         .unwrap_or_default();
     let (shown, folded, next) = fold_reported(due, &seen, scope);
-    if let Some(path) = seen_file.as_deref().filter(|_| next != seen) {
+    if let Some(path) = seen_file.as_deref().filter(|_| !away && next != seen) {
         crate::hook::prompt::write_seen(path, &next);
     }
-    Ok(json!({"open": shown.len(), "quiet": quiet.len() + folded, "rows": shown}))
+    Ok(json!({"open": shown.len(), "quiet": quiet.len() + folded + waiting, "rows": shown}))
+}
+
+/// The due rows that still list, and how many wait for the user's return.
+fn split_while_away(due: Vec<Value>, away: bool) -> (Vec<Value>, usize) {
+    if !away {
+        return (due, 0);
+    }
+    let total = due.len();
+    let work: Vec<Value> = due
+        .into_iter()
+        .filter(|row| {
+            DueFields::deserialize(row)
+                .ok()
+                .and_then(|f| f.overdue)
+                .is_some_and(|o| o.starts_with("overdue: take"))
+        })
+        .collect();
+    let waiting = total - work.len();
+    (work, waiting)
 }
 
 /// The fields `fold_reported` reads from one due row, typed once.

@@ -393,6 +393,16 @@ pub(crate) fn absence_ended(home: &AgentsHome, now: i64) -> Option<i64> {
         .filter(|began| now - began >= HERE_SECS)
 }
 
+/// The check-in's `user` reading: [`state_line`] for this machine.
+pub(crate) fn reading() -> Result<Value, String> {
+    Ok(Value::String(state_line(&AgentsHome::from_env())))
+}
+
+/// The check-in line for [`reading`].
+pub(crate) fn beat_line(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
 /// The newest measurement, when one was written.
 pub(crate) fn last_sample(home: &AgentsHome) -> Option<Sample> {
     load(&sample_path(home)).ok()
