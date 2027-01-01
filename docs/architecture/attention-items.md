@@ -353,3 +353,15 @@ The caller is either a configured sink bearer or an invited phone login. A suppl
 An answer from a phone records sink `phone` and the login as `identity`. Its authority remains `sink`, and its decision is [unproven](authorized-merge.md#which-answers-prove-the-user). The existing idempotency receipt and first-answer rules apply. A phone permission answer is refused and asks the operator to answer at the Mac. Existing sink-token answers, including deny actions, remain available.
 
 `GET /v1/fleet` returns `{v, measured_at, age_s, error, seats}`. Each seat names its machine, locality, name, role, harness, session id, title, node, state, state age, open question and chat availability. Questions sort first, then blocked seats, quiet seats by age, parked seats and writing seats. A failed read retains the last good data with its age and error. Chat availability names remote machines, unsupported readers and missing transcripts.
+
+## Whether the user is here
+
+fno answers here, away or unknown. The signal is the newest of two times: a typed turn, and an answer the user gave on a board. A turn counts in a chat a lead holds or the user started. In any other chat it counts only when the mux witnessed the Enter, so resumed-agent text and test prompts do not read as the user. A signal under 60 minutes old is here. An older one is away.
+
+`fno inbox user away [<time> | back]` sets or ends away by command and prints the state. A later typed turn does not end a command-set away, because the message that sets it is itself a typed turn.
+
+Unknown means a source could not be read, the sample is over 5 minutes old, or a configured shared store has not reported the other machines. Unknown acts as here: the question is filed and the user is notified. The answer only decides whether to notify. It never changes who may rule, clear or merge, and measured absence never enters working hours.
+
+While away, no question toasts, pushes or posts. The row is filed as usual. A sink records the item as `held` and never posts it later. On return one notice names how many waited, and the list is `fno inbox day away`. A lead's chat names the one question that blocks the most. Reversible work does not wait for the user's word on format or order: the lead goes on, says so, and changes it later.
+
+Limits. A Mac that sleeps or has no daemon stops reporting, and its last signal ages. The two clocks must agree to within a minute or so. A user who types only in a chat no lead holds, outside the mux, reads as away after an hour: set it with `fno inbox user away back`.
