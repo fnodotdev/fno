@@ -124,6 +124,21 @@ pub(crate) fn status_role(status: &str) -> TextStyle {
         _ => TextStyle::Meta,
     }
 }
+/// The seat glyph's paint: the route lane color when the beat carries a
+/// route, else the status level. A blocked seat keeps its status level, as
+/// the sideline never re-colors attention.
+pub(crate) fn seat_role(s: &Seat) -> TextStyle {
+    let lane = match (s.status, s.route.as_deref()) {
+        ("blocked", _) | (_, None) => None,
+        (_, Some(route)) => crate::sideline_color::resolve_lane_color(
+            s.harness.as_deref(),
+            s.model.as_deref(),
+            Some(route),
+            None,
+        ),
+    };
+    lane.map_or_else(|| status_role(s.status), TextStyle::Lane)
+}
 pub(crate) fn name_role(s: &Seat) -> TextStyle {
     if s.role.is_some() {
         TextStyle::Title
@@ -297,7 +312,7 @@ pub(crate) fn explorer(
             .s(if on { "\u{25b6}" } else { " " }, TextStyle::Title)
             .s(pre, TextStyle::Meta);
         if let Some(seat) = seat {
-            lb = lb.s(format!("{} ", glyph(seat.status)), status_role(seat.status));
+            lb = lb.s(format!("{} ", glyph(seat.status)), seat_role(seat));
         }
         lb = lb.s(fit(&label, width.saturating_sub(used + 4)), role).s(
             count.map(|n| format!("{n:>3} ")).unwrap_or_default(),
@@ -420,7 +435,7 @@ pub(crate) fn table(rows: &[Row], sel: &str, width: usize, now: u64) -> Vec<Line
                 Lb::default()
                     .s(" ", TextStyle::Meta)
                     .s(format!("{} ", fit(&lead, W[0] - 1)), TextStyle::Meta)
-                    .s(format!("{} ", glyph(r.s.status)), status_role(r.s.status))
+                    .s(format!("{} ", glyph(r.s.status)), seat_role(r.s))
                     .s(fit(&r.s.name, W[1] - 2), name_role(r.s))
                     .s(format!("{} ", fit(runtime, W[2] - 1)), TextStyle::Meta)
                     .s(format!("{} ", fit(&model(r.s), W[3] - 1)), TextStyle::Meta)
@@ -631,7 +646,7 @@ pub(crate) fn overview(
             out.push(
                 Lb::default()
                     .s("   ", TextStyle::Meta)
-                    .s(format!("{} ", glyph(r.s.status)), status_role(r.s.status))
+                    .s(format!("{} ", glyph(r.s.status)), seat_role(r.s))
                     .s(fit(&r.s.name, 14), name_role(r.s))
                     .s(fit(&title, width.saturating_sub(30)), TextStyle::Meta)
                     .s(
@@ -742,7 +757,7 @@ pub(crate) fn graph(
                     ("\u{2502}".into(), edge, key.clone()),
                     (
                         format!("{} ", glyph(r.s.status)),
-                        status_role(r.s.status),
+                        seat_role(r.s),
                         key.clone(),
                     ),
                     (fit(&r.s.name, BW - 4), name_role(r.s), key.clone()),
