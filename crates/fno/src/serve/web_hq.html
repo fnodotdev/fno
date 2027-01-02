@@ -50,10 +50,10 @@ tbody tr{cursor:pointer}tbody tr:hover,tbody tr:focus-visible{background:var(--b
 .drawer{position:fixed;top:calc(var(--fno-nav-h,0px) + 8px);right:8px;bottom:8px;width:min(440px,calc(100vw - 16px));z-index:20;background:var(--mantle);border:1px solid var(--surface1);transform:translateX(calc(100% + 16px));visibility:hidden;transition:transform .2s ease-out,visibility .2s;display:flex;flex-direction:column;overflow:hidden}.drawer.on{transform:none;visibility:visible}
 .dhead{padding:12px 14px 10px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--surface0)}.dtop{display:flex;align-items:center;gap:8px}.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;font-size:11.5px;font-weight:700;border:1px solid var(--surface1)}.x{margin-left:auto;width:26px;height:26px;border:1px solid var(--surface1);background:var(--base);color:var(--subtext0);cursor:pointer;font:inherit;font-size:14px;line-height:1}.x:hover{color:var(--text);border-color:var(--text)}
 .dhead h2{margin:0;font-size:14px;line-height:1.35;font-weight:700}.dnode{font-size:11.5px;color:var(--overlay1)}.dbody{padding:10px 14px 18px;overflow:auto;display:flex;flex-direction:column;gap:14px}.sec h3{margin:0 0 6px;font-size:11px;color:var(--overlay1);font-weight:700}
-.kv{display:grid;grid-template-columns:110px minmax(0,1fr);gap:4px 12px;font-size:12px;margin:0}.kv dt{color:var(--overlay1)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.mono{font-size:11.5px}.dbox{margin:0;border:1px solid var(--surface0);background:var(--base);padding:8px 10px;font:inherit;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto}.dbox.none{color:var(--overlay1)}.dbox b{font-weight:700}.dbox code{font:inherit;color:var(--yellow)}.sec:first-child .dbox{max-height:170px}.links{display:flex;flex-direction:column;gap:6px}.lkb{flex:none;border:1px solid var(--surface1);background:var(--mantle);color:var(--subtext0);font:inherit;font-size:11px;padding:2px 8px;cursor:pointer;min-height:24px;text-decoration:none;display:inline-flex;align-items:center}.lkb:hover{color:var(--text);border-color:var(--text)}
+.kv{display:grid;grid-template-columns:110px minmax(0,1fr);gap:4px 12px;font-size:12px;margin:0}.kv dt{color:var(--overlay1)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.mono{font-size:11.5px}.dbox{margin:0;border:1px solid var(--surface0);background:var(--base);padding:8px 10px;font:inherit;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto}.dbox.none{color:var(--overlay1)}.dbox b{font-weight:700}.dbox code{font:inherit;color:var(--yellow)}.dbox h3,.dbox h4,.dbox h5,.dbox h6{font-size:12px;color:var(--text);margin:10px 0 2px}.dbox pre{margin:4px 0;padding:8px 10px;background:var(--surface0);font:inherit;white-space:pre-wrap}.dbox>:first-child{margin-top:0}.dbox h3::before,.dbox h4::before,.dbox h5::before,.dbox h6::before{content:""}.sec:first-child .dbox{max-height:170px}.links{display:flex;flex-direction:column;gap:6px}.lkb{flex:none;border:1px solid var(--surface1);background:var(--mantle);color:var(--subtext0);font:inherit;font-size:11px;padding:2px 8px;cursor:pointer;min-height:24px;text-decoration:none;display:inline-flex;align-items:center}.lkb:hover{color:var(--text);border-color:var(--text)}
 @media (max-width:640px){.drawer{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:78vh;transform:translateY(calc(100% + 16px))}.kv{grid-template-columns:96px minmax(0,1fr)}}
 /* Mine: the caller's own views. The accent tints this frame only. */
-#mine{border-color:var(--accent,var(--surface0))}#mine[hidden]{display:none}#mine .mhead{display:flex;flex-wrap:wrap;align-items:center;gap:6px}#mine .mhead h2{margin-right:auto;color:var(--accent,var(--overlay1))}#mine .mhead select{background:var(--base);border:1px solid var(--surface1);color:var(--text);font:12px var(--mono);min-height:26px}#mine table{min-width:0}#mine ul{margin:0;padding-left:18px}#mine p{margin:0}
+#mine{border-color:var(--accent,var(--surface0))}#mine[hidden]{display:none}#mine .mhead{display:flex;flex-wrap:wrap;align-items:center;gap:6px}#mine .mhead h2{margin-right:auto;color:var(--accent,var(--overlay1))}#mine .mhead select{background:var(--base);border:1px solid var(--surface1);color:var(--text);font:12px var(--mono);min-height:26px}#mine .dbox{max-height:none}#mine table{min-width:0}#mine ul{margin:0;padding-left:18px}#mine p{margin:0}
 body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="compact"] .panel{padding:6px 8px;gap:3px}body[data-density="compact"] th,body[data-density="compact"] td{padding:3px 8px}
 @media (max-width:640px){.board{display:contents}.board>section[aria-label="Waiting on you"]{order:-1}.board>section[aria-label="Planning"]{order:1}}
 </style>
@@ -112,19 +112,30 @@ const dot = (state) => { const d = el("i", "dot"); d.style.background = "var(--"
 const mdbox = (text, none) => {
   const d = el("div", text ? "dbox" : "dbox none");
   if (!text) { d.textContent = none; return d; }
-  // A light markdown read, built from text nodes only: heading and list
-  // marks drop, **bold** and `code` render.
-  String(text).split("\n").forEach((line, i) => {
-    if (i) d.append("\n");
-    line = line.replace(/^(\s*)(#{1,6}\s+|[-*+]\s+)/, (m0, sp, mark) => sp + (/^#/.test(mark) ? "" : "\u2022 "));
-    for (const part of line.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
-      if (/^\*\*[^*]+\*\*$/.test(part)) d.append(el("b", null, part.slice(2, -2)));
-      else if (/^`[^`]+`$/.test(part)) d.append(el("code", null, part.slice(1, -1)));
-      else if (part) d.append(part);
+  let fence = null, gap = false;
+  String(text).split("\n").forEach((line) => {
+    if (/^```/.test(line)) { if (fence) { d.append(fence); fence = null; } else fence = el("pre"); gap = false; return; }
+    if (fence) { fence.append((fence.firstChild ? "\n" : "") + line); return; }
+    // A blank line draws only between two text rows: headings and code carry their own margin.
+    if (!line.trim()) { gap = true; return; }
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    const row = heading ? el("h" + Math.min(6, heading[1].length + 2)) : el("div");
+    if (gap && !heading && d.lastChild && d.lastChild.tagName === "DIV") { const blank = el("div"); blank.append(el("br")); d.append(blank); }
+    gap = false;
+    if (heading) line = heading[2];
+    else line = line.replace(/^(\s*)[-*+]\s+/, "$1\u2022 ");
+    for (const part of line.split(/(\*\*[^*]+\*\*|`[^`]+`|(?<!\w)_[^_]+_(?!\w))/)) {
+      if (/^\*\*[^*]+\*\*$/.test(part)) row.append(el("b", null, part.slice(2, -2)));
+      else if (/^`[^`]+`$/.test(part)) row.append(el("code", null, part.slice(1, -1)));
+      else if (/^_[^_]+_$/.test(part)) row.append(el("i", null, part.slice(1, -1)));
+      else if (part) row.append(part);
     }
+    d.append(row);
   });
+  if (fence) d.append(fence);
   return d;
 };
+window.fnoHqMdbox = mdbox;
 const since = (iso) => { const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 1000)); };
 
 function header(model) {
@@ -1059,7 +1070,7 @@ function applyLook(look) {
 function block(b) {
   if (b.kind === "heading") return el("h3", b.text);
   if (b.kind === "text") return el("p", b.text);
-  if (b.kind === "list") { const ul = el("ul"); for (const i of b.items || []) ul.append(el("li", i)); return ul; }
+  if (b.kind === "list") { if (b.live && !(b.items || []).length) return el("p", "No rows"); const ul = el("ul"); for (const i of b.items || []) ul.append(el("li", i)); return ul; }
   if (b.kind === "key_value") {
     const dl = el("dl"); dl.className = "kv";
     for (const e of b.entries || []) dl.append(el("dt", e.key), el("dd", e.value));
@@ -1107,8 +1118,28 @@ async function loadMine() {
   box.replaceChildren(body.look_project ? lookControl(Object.assign({}, body.look), body.look_project, note) : el("h2", "Mine"), note);
   for (const p of projects) {
     if (p.broken) { box.append(el("p", p.project + ": the store file does not parse, so nothing draws: " + p.broken)); continue; }
-    for (const v of p.views || []) {
+    for (const [index, v] of (p.views || []).entries()) {
       box.append(el("h3", (v.title || "view") + " · " + p.project));
+      const propose = el("button", "Propose for everyone"); propose.className = "chip"; propose.style.alignSelf = "flex-start";
+      const draft = el("div");
+      propose.addEventListener("click", async () => {
+        propose.disabled = true;
+        draft.replaceChildren(el("p", "Preparing the redacted draft. Nothing has been sent."));
+        try {
+          const res = await fetch(base + "hq/mine/propose?t=" + encodeURIComponent(token), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({project: p.project, view_id: p.view_ids[index], content_hash: p.view_ids[index]})});
+          if (!res.ok) { draft.replaceChildren(el("p", "Draft refused: " + await res.text())); return; }
+          const d = await res.json();
+          const visible = d.body.replace(/^## [^\n]+\n\s*_not stated_\s*(?=^## |^fno-feedback-ref:|$)/gm, "");
+          const formatted = window.fnoHqMdbox(visible, "");
+          formatted.style.maxHeight = "360px";
+          const link = el("a", "Review on GitHub"); link.className = "chip"; link.href = d.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+          const notice = el("div"); notice.className = "mhead"; notice.append(el("p", "Nothing is sent until you submit it on GitHub."), link);
+          draft.replaceChildren(notice, el("h4", d.title.replace(/^\[feature\]\s*/, "")), formatted);
+          if (!d.url_has_body) draft.append(el("p", "The draft is too long for the link. Copy the body into the issue."));
+        } catch (e) { draft.replaceChildren(el("p", "Could not prepare the draft: " + e.message)); }
+        finally { propose.disabled = false; }
+      });
+      box.append(propose, draft);
       for (const b of v.blocks || []) box.append(block(b));
     }
     for (const argv of p.refused || []) box.append(el("p", "live read `" + argv + "` is not a hosted read or is outside your invite; the declared rows show"));

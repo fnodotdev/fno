@@ -82,6 +82,12 @@ A URL install runs third-party content, so no step before consent lets that cont
 
 The text an author can paste into an agent: "Install the fno pack at `<git URL>`: run `fno config plugin install <git URL>`, show me the consent card, and wait for my approval."
 
+## Propose a personal mod
+
+On `/hq`, choose **Propose for everyone** on one of your kept personal views. The page shows a draft containing the saved view JSON and a `RECIPE.md` listing its reads. `fno do feedback` masks known private classes and rescans the draft. A surviving match refuses it. Review the entire draft, including any private names the patterns cannot recognize, before opening the prefilled GitHub link. Nothing is filed until you press Submit on GitHub. If the draft is too long for the link, copy its body into the issue.
+
+A maintainer can turn an accepted proposal into a mod in `plugins/fno-panels`, subject to `fno config plugin verify` and maintainer review. Personal view counts are not sent. You can add your own context to the draft.
+
 ## A layout slot that holds a mod
 
 A graft spec binds a slot to a mod with `binding = { mod = "<pack>/<mod>" }`. The graft flag form is `--slot mod:<pack>/<mod>`. For example: `fno mux layout graft --at current --template <t> --slot mod:fno-panels/review-ledger`.
@@ -90,7 +96,7 @@ The spec carries a target and no command. The server runs one fixed argv for it:
 
 The server reads the switches with `fno config plugin -J ls` before it builds the layout. An enabled mod gets a pane, and its receipt reads outcome `mod`. A switched-off mod fills its slot with a shell. The receipt reads outcome `shell` with reason `mod off`. A mod that is not installed, or a read that fails, also fills a shell, and the reason says which. No other slot changes. The `open` command checks the switch and the digest again at launch.
 
-A mux restart does not reopen a mod pane. A mod pane returns only when its keeper re-adopts it. A lost keeper leaves a shell. Whole-window `layout apply` has no mod slot yet.
+A mux restart does not reopen a mod pane. Only a keeper that re-adopts a mod pane brings it back. A lost keeper leaves a shell. Whole-window `layout apply` has no mod slot yet.
 
 ### Apply a layout by name
 

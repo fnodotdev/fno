@@ -229,6 +229,7 @@ pub(crate) fn mine_json(
             look_project = Some(project.clone());
         }
         let mut refused = Vec::new();
+        let view_ids: Vec<String> = doc.views.iter().map(view_fingerprint).collect();
         let views: Vec<View> = doc
             .views
             .into_iter()
@@ -241,6 +242,7 @@ pub(crate) fn mine_json(
             "project": project,
             "look": doc.look,
             "views": views,
+            "view_ids": view_ids,
             "refused": refused,
         }));
     }
@@ -255,6 +257,68 @@ pub(crate) fn mine_json(
 /// A refused look write: the HTTP status and one line the page shows.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Refused(pub(crate) u16, pub(crate) String);
+
+fn view_fingerprint(view: &View) -> String {
+    use sha2::Digest as _;
+    let bytes = serde_json::to_vec(view).expect("a view contains only JSON-serializable fields");
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// Prepare the stored view, without live-filled rows, for the feedback redactor.
+pub(crate) fn proposal_text(
+    root: &Path,
+    person: &str,
+    project: &str,
+    view_id: &str,
+    content_hash: &str,
+) -> Result<String, Refused> {
+    let dir = login_dir(root, person)
+        .ok_or_else(|| Refused(403, "personal views need a login".into()))?;
+    if !safe_project(project) {
+        return Err(Refused(400, "invalid project".into()));
+    }
+    let doc = read_doc(&dir.join(format!("{project}.json")))
+        .map_err(|e| Refused(409, format!("the store file does not parse: {e}")))?;
+    let view = doc
+        .views
+        .iter()
+        .find(|view| view_fingerprint(view) == view_id)
+        .filter(|view| view_fingerprint(view) == content_hash)
+        .ok_or_else(|| {
+            Refused(
+                409,
+                "the view changed or was removed; refresh and try again".into(),
+            )
+        })?;
+    let mut reads = Vec::new();
+    for block in &view.blocks {
+        match block {
+            fno_proto::pack::Block::List {
+                live: Some(live), ..
+            }
+            | fno_proto::pack::Block::Table {
+                live: Some(live), ..
+            } => reads.push(live.argv.join(" ")),
+            _ => {}
+        }
+    }
+    let recipe = if reads.is_empty() {
+        "No live reads.".to_string()
+    } else {
+        reads
+            .iter()
+            .map(|r| format!("- `{r}`"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let view_json = serde_json::to_string_pretty(view).map_err(|e| Refused(500, e.to_string()))?;
+    let title = view
+        .title
+        .as_deref()
+        .and_then(|s| s.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or("Untitled view");
+    Ok(format!("Share the view: {title}\n\n## View JSON\n```json\n{view_json}\n```\n\n## RECIPE.md\n\nReads used by this view:\n{recipe}"))
+}
 
 /// Store `look` for the caller's `project`. The prior version goes onto the
 /// history, which keeps the newest [`HISTORY`]. A file that does not parse
@@ -418,6 +482,65 @@ mod tests {
         let mut view = table_view("fno backlog list --json", "/rows");
         view.title = Some("my two".into());
         let doc = json!({"look": {"theme": "dark"}, "views": [view]});
+        std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
+
+        let id = view_fingerprint(&serde_json::from_value(doc["views"][0].clone()).unwrap());
+        let proposal = proposal_text(&root, "a@example.com", "fno", &id, &id).unwrap();
+        assert!(proposal.starts_with("Share the view: my two\n"));
+        assert!(proposal.contains("fno backlog list --json"));
+        assert!(proposal.contains("declared"));
+        assert!(!proposal.contains("\"two\""));
+        assert_eq!(
+            proposal_text(&root, "token", "fno", &id, &id)
+                .unwrap_err()
+                .0,
+            403
+        );
+        assert_eq!(
+            proposal_text(&root, "b@example.com", "fno", &id, &id)
+                .unwrap_err()
+                .0,
+            409
+        );
+        assert_eq!(
+            proposal_text(&root, "a@example.com", "fno", &id, "changed")
+                .unwrap_err()
+                .0,
+            409
+        );
+
+        let mut reordered = doc.clone();
+        reordered["views"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"title": "different", "blocks": []}));
+        std::fs::write(dir.join("fno.json"), reordered.to_string()).unwrap();
+        assert!(proposal_text(&root, "a@example.com", "fno", &id, &id)
+            .unwrap()
+            .contains("my two"));
+        reordered["views"][1]["title"] = json!("changed");
+        std::fs::write(dir.join("fno.json"), reordered.to_string()).unwrap();
+        assert_eq!(
+            proposal_text(&root, "a@example.com", "fno", &id, &id)
+                .unwrap_err()
+                .0,
+            409
+        );
+        std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
+
+        for (input, expected) in [
+            ("\n  Delivery overview\n", "Delivery overview"),
+            ("\n  ", "Untitled view"),
+        ] {
+            let mut changed = doc.clone();
+            changed["views"][0]["title"] = json!(input);
+            std::fs::write(dir.join("fno.json"), changed.to_string()).unwrap();
+            let changed_id =
+                view_fingerprint(&serde_json::from_value(changed["views"][0].clone()).unwrap());
+            let draft =
+                proposal_text(&root, "a@example.com", "fno", &changed_id, &changed_id).unwrap();
+            assert!(draft.starts_with(&format!("Share the view: {expected}\n")));
+        }
         std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
 
         let a = mine_json(&root, &rows, Some(&inv), "a@example.com");
