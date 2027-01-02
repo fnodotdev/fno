@@ -83,6 +83,8 @@ pub mod requests_model;
 #[cfg(feature = "app")]
 pub mod sideline_color;
 #[cfg(feature = "app")]
+pub(crate) mod skills_feed;
+#[cfg(feature = "app")]
 pub mod splash;
 #[cfg(feature = "app")]
 pub mod team_census;

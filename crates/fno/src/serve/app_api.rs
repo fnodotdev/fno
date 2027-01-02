@@ -106,3 +106,7 @@ pub use crate::serve::gateway_dial;
 pub mod harness_plugins {
     pub use crate::ui::harness_plugins::*;
 }
+
+pub mod skills_feed {
+    pub use crate::ui::skills_feed::*;
+}

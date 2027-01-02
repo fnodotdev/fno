@@ -362,7 +362,7 @@ pub(crate) fn target(h: Harness) -> Option<PathBuf> {
     }
 }
 
-fn opencode_file(home: &Path) -> PathBuf {
+pub(crate) fn opencode_file(home: &Path) -> PathBuf {
     let jsonc = home.join("opencode.jsonc");
     if jsonc.exists() {
         jsonc
@@ -451,7 +451,7 @@ fn install_codex(list: &List, path: &Path) -> Outcome {
 }
 
 /// The installed opencode's major version, when it answers within 5s.
-fn opencode_major() -> Option<u32> {
+pub(crate) fn opencode_major() -> Option<u32> {
     use std::process::{Command, Stdio};
     let mut child = Command::new("opencode")
         .arg("--version")
@@ -533,7 +533,7 @@ fn install_opencode(list: &List, path: &Path, major: fn() -> Option<u32>) -> Out
 
 /// An absent file reads as empty. A file with comments or trailing commas
 /// is refused rather than rewritten without them.
-fn read_opencode(path: &Path) -> Result<Map<String, Value>, MustEnableError> {
+pub(crate) fn read_opencode(path: &Path) -> Result<Map<String, Value>, MustEnableError> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
