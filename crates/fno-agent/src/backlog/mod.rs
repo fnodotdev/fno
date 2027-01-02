@@ -193,6 +193,7 @@ pub mod node_seed;
 pub mod outstanding;
 pub mod outstanding_cmds;
 pub(crate) mod owner_ladder;
+pub(crate) mod permission_answer;
 pub mod plan_carry;
 pub mod plan_doc;
 pub mod plan_schema;

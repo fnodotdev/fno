@@ -109,6 +109,9 @@ pub(super) fn codex_thread_on_status(
                     crate::state::InsideLegState::Working
                 }
                 crate::codex_thread::ThreadTurnPhase::Done => crate::state::InsideLegState::Done,
+                crate::codex_thread::ThreadTurnPhase::Blocked => {
+                    crate::state::InsideLegState::Blocked
+                }
             },
             seq,
             reason: None,
@@ -116,7 +119,8 @@ pub(super) fn codex_thread_on_status(
             ttl_ms: match phase {
                 // A working report ages out when the driver stops answering;
                 // a done report is a stable fact until the next turn.
-                crate::codex_thread::ThreadTurnPhase::Working => {
+                crate::codex_thread::ThreadTurnPhase::Working
+                | crate::codex_thread::ThreadTurnPhase::Blocked => {
                     Some(crate::state::THREAD_TURN_TTL_MS)
                 }
                 crate::codex_thread::ThreadTurnPhase::Done => None,

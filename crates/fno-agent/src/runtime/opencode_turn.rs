@@ -498,6 +498,24 @@ pub(crate) fn held_ids(turns: &Path, session_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `(session id, ask id)` a driver holds under `question_id`.
+pub(crate) fn held_question(turns: &Path, question_id: &str) -> Option<(String, String)> {
+    let files = std::fs::read_dir(turns).ok()?;
+    files.flatten().map(|f| f.path()).find_map(|path| {
+        let session = path
+            .file_name()?
+            .to_str()?
+            .strip_suffix(".held")?
+            .to_string();
+        let held = std::fs::read_to_string(&path).ok()?;
+        let (ask, _) = held
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .find(|(_, question)| *question == question_id)?;
+        Some((session, ask.to_string()))
+    })
+}
+
 /// What a person typed: `allow_once` or `deny`, the ask they read, and the
 /// stamp of who they proved to be.
 pub(crate) struct UserAnswer<'a> {

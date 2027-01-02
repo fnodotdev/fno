@@ -80,6 +80,10 @@ costly
 
 #[derive(Deserialize)]
 pub struct IntakeRequest {
+    /// A thread's permission hold, which may name no node: a worker on no task
+    /// has none. Never read from a request, so no typed or stdin ask sets it.
+    #[serde(skip)]
+    pub permission_hold: bool,
     pub question: String,
     /// `--template`: print the filled question file, record nothing.
     #[serde(default)]
@@ -628,6 +632,18 @@ fn run_append(req: &IntakeRequest) -> IntakeAnswer {
         answer.exit_code = 2;
         return answer;
     };
+    // Only the permission hold door writes a permission ask with no node.
+    let marked = str_field(event, "subject")
+        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    if marked && str_field(event, "node").is_none_or(|n| n.trim().is_empty()) {
+        answer.lines.push(
+            "outstanding: refused: the append door files no permission ask without a node"
+                .to_string(),
+        );
+        answer.refusal = Some("node_pointer".to_string());
+        answer.exit_code = 2;
+        return answer;
+    }
     let qid = qid.to_string();
     // Stamp once, before the serialize: the journal line and the index row
     // must stay identical.
@@ -892,7 +908,7 @@ words: {}. 'decision' is not a class.",
 
     // Node-pointer rule: a question with choices names its node.
     let node = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    if has_options && node.is_none() {
+    if has_options && node.is_none() && !req.permission_hold {
         answer.lines.push(
             "outstanding: refused: a question with options names its node (--node). \
 The ask line stays one line plus the pointer (decision d-59af3235); a question \
@@ -1225,7 +1241,10 @@ the alternative path, and the cost of each side under ## Evidence, ## Options an
         }
     }
     let mut amend: Option<(String, Value)> = None;
-    if let Some(s) = subject.as_deref().filter(|_| node.is_some() || leads_only) {
+    if let Some(s) = subject
+        .as_deref()
+        .filter(|_| node.is_some() || leads_only || req.permission_hold)
+    {
         let n = node.unwrap_or("none");
         let dup = open.iter().find(|row| {
             row.subject.as_deref().map(str::trim) == Some(s) && row.node.as_deref() == node

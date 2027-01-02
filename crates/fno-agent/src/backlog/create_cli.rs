@@ -2045,6 +2045,7 @@ pub(crate) fn create_node(
         );
         match crate::outstanding_cmds::file_ask(
             crate::outstanding_cmds::AskFiling {
+                permission_hold: false,
                 text: ask_file,
                 template: false,
                 ask: Some(format!("fno backlog update {minted} audience=<audience>")),
@@ -2103,6 +2104,7 @@ pub(crate) fn create_node(
         );
         match crate::outstanding_cmds::file_ask(
             crate::outstanding_cmds::AskFiling {
+                permission_hold: false,
                 text: ask_file,
                 template: false,
                 ask: Some(format!("fno backlog update {minted} project=<name>")),

@@ -165,4 +165,8 @@ fn a_user_rule_holds_for_the_user_and_a_failed_filing_refuses() {
         &events,
     );
     assert_eq!(held, Answer::HoldForUser { question_id: None });
+
+    // With no node, an OpenCode ask (unlisted) files nothing; a listed one does.
+    assert!(!hold_filing(&ask(true), None).permission_hold);
+    assert!(hold_filing(&listed, None).permission_hold);
 }

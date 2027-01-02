@@ -653,6 +653,8 @@ pub(crate) fn pending(home: &AgentsHome) -> Vec<Record> {
 
 struct Held {
     approval: Approval,
+    /// The ladder gave this call to a person, with or without a question.
+    asked_user: bool,
     /// When the wait ends in a denial; none without a lane to decide it.
     deadline: Option<Instant>,
 }
@@ -752,7 +754,12 @@ impl Desk {
         if approval.question_id.is_none() && approval.kind != ApprovalKind::Other {
             self.start_deciding(&approval);
         }
-        self.held.push(Held { approval, deadline });
+        let asked_user = approval.question_id.is_some();
+        self.held.push(Held {
+            approval,
+            asked_user,
+            deadline,
+        });
         self.write_record();
     }
 
@@ -779,6 +786,7 @@ impl Desk {
         match self.held.iter_mut().find(|h| h.approval.request_id == *id) {
             Some(held) => {
                 held.approval.question_id = question_id;
+                held.asked_user = true;
                 self.write_record();
             }
             None => {
@@ -787,6 +795,14 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// A held approval waits on a person: the ladder gave it to one, or nothing
+    /// judges it. One still being judged does not count.
+    pub(crate) fn user_waits(&self) -> bool {
+        self.held
+            .iter()
+            .any(|h| h.asked_user || h.approval.kind == ApprovalKind::Other)
     }
 
     pub(crate) fn find(&self, id: &Value) -> Option<&Approval> {

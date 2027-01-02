@@ -524,6 +524,26 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let home = crate::paths::AgentsHome::from_env();
+    // While a call waits on a permission ask, it is answered at its approval or
+    // stays open: no answer to a mailbox and no withdrawal closes it.
+    let mut unanswered = 0;
+    let text = answer_text.as_deref().filter(|_| ground.is_none());
+    ids.retain(|id| {
+        let Some(outcome) = super::permission_answer::answer(&home, id, text, proven) else {
+            return true;
+        };
+        match outcome {
+            Ok(receipt) => println!("outstanding: {id}: {receipt}"),
+            Err(refusal) => {
+                eprintln!("outstanding: {id} stays open: {refusal}");
+                unanswered = 1;
+            }
+        }
+        false
+    });
+    if ids.is_empty() {
+        return unanswered;
+    }
     let request = crate::question_clear::ClearRequest {
         ids,
         answer: answer_text.clone(),
@@ -551,7 +571,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     for delivery in &result.deliveries {
         eprintln!("{}", deliver(delivery, &raw_answer));
     }
-    result.exit_code
+    result.exit_code.max(unanswered)
 }
 
 /// Mail one close to its asker: the answer, or the notice a close with no
@@ -1617,6 +1637,7 @@ fn run_ask(args: &[String]) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let filing = AskFiling {
+        permission_hold: false,
         text,
         template,
         ask,
@@ -1700,6 +1721,8 @@ pub(crate) fn question_file_text(f: QuestionFile) -> String {
 }
 
 pub(crate) struct AskFiling {
+    /// Set by the permission hold alone; see `IntakeRequest::permission_hold`.
+    pub permission_hold: bool,
     pub text: String,
     pub template: bool,
     pub ask: Option<String>,
@@ -1718,6 +1741,7 @@ pub(crate) struct AskFiling {
 /// Returns the exit code and the question id.
 pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let AskFiling {
+        permission_hold,
         text,
         template,
         ask,
@@ -1802,6 +1826,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     // records nothing and skips the checks the way it skips the law gates.
     if template {
         let request = crate::question_intake::IntakeRequest {
+            permission_hold: false,
             question: text,
             template: true,
             ask,
@@ -1880,6 +1905,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         }
     }
     let request = crate::question_intake::IntakeRequest {
+        permission_hold,
         question: text,
         template: false,
         ask,

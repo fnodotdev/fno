@@ -35,6 +35,7 @@ fn tmp_root(tag: &str) -> PathBuf {
 
 fn req(question: &str, root: &Path) -> IntakeRequest {
     IntakeRequest {
+        permission_hold: false,
         question: question.to_string(),
         template: false,
         ask: None,
@@ -749,6 +750,7 @@ fn the_append_door_writes_the_envelope_to_both_sinks() {
     });
     // The refuse arm first: the same door takes no incomplete question.
     let bare = IntakeRequest {
+        permission_hold: false,
         op: Some("append".to_string()),
         event: Some(json!({
             "ts": "2026-10-24T12:00:00Z",
@@ -770,6 +772,7 @@ fn the_append_door_writes_the_envelope_to_both_sinks() {
     );
     assert!(!crate::events::committed_journal_text(&journal).contains("q-ap0"));
     let req = IntakeRequest {
+        permission_hold: false,
         op: Some("append".to_string()),
         event: Some(event),
         journal_path: Some(journal.clone()),
@@ -815,6 +818,7 @@ fn a_failed_journal_append_is_fatal_and_reported() {
     // the store and the journal need that parent to be a directory.
     std::fs::write(root.join("no-such-dir"), b"not a directory").unwrap();
     let req = IntakeRequest {
+        permission_hold: false,
         op: Some("append".to_string()),
         event: Some(event),
         journal_path: Some(root.join("no-such-dir").join("events.jsonl")),
@@ -1034,4 +1038,44 @@ fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
             assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
         }
     }
+}
+
+#[test]
+fn only_the_permission_hold_files_a_permission_ask_without_a_node() {
+    let home = tmp_home("hold");
+    let root = tmp_root("hold");
+    let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+        question: "Thread worker w1 (codex) asks to run a command. Allow it once or deny it?",
+        options: &[("allow_once", "it runs once"), ("deny", "it is refused")],
+        blocked_because: "the session holds until a person answers",
+        rationale: "the worker cannot run it before a person allows it",
+        downside: "the session waits",
+        recommend: 1,
+        recommend_why: "the narrowest grant",
+        not_thought_through: "a longer grant",
+        tried: "the worker cannot approve itself",
+        evidence: "codex",
+        reversible: "no",
+        meanwhile: "the worker holds",
+    });
+    let mut ask = req(&text, &root);
+    ask.subject = Some(format!("w1{}7", crate::thread_permission::SUBJECT_MARK));
+
+    // An agent's own ask carrying the mark is refused like any other.
+    let typed = run_intake(&ask, &home);
+    assert_eq!(typed.refusal.as_deref(), Some("node_pointer"));
+
+    // So is a raw envelope through the append door.
+    let mut append = req("", &root);
+    append.op = Some("append".to_string());
+    append.event = Some(serde_json::json!({"type": "operator_question",
+        "data": {"question_id": "q-raw", "subject": ask.subject}}));
+    assert_eq!(
+        run_intake(&append, &home).refusal.as_deref(),
+        Some("node_pointer")
+    );
+
+    ask.permission_hold = true;
+    let held = run_intake(&ask, &home);
+    assert_eq!(held.exit_code, 0, "{:?}", held.lines);
 }

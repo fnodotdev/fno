@@ -293,7 +293,13 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
             item.class.as_deref().unwrap_or(""),
             !item.options.is_empty(),
         );
-        if !leads_only && item.node.as_ref().is_none_or(|n| n.trim().is_empty()) {
+        // A permission ask holds a live call whether or not the worker is on
+        // a task; the intake lets only the hold door file one without a node.
+        let held_call = item
+            .subject
+            .as_deref()
+            .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+        if !leads_only && !held_call && item.node.as_ref().is_none_or(|n| n.trim().is_empty()) {
             out.push("missing node".to_string());
         }
         if item

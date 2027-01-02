@@ -34,6 +34,7 @@ fn tmp_root(tag: &str) -> PathBuf {
 
 fn req(question: &str, root: &Path) -> IntakeRequest {
     IntakeRequest {
+        permission_hold: false,
         question: question.to_string(),
         template: false,
         ask: None,
