@@ -1088,6 +1088,9 @@ pub(crate) struct View {
     /// close/reopen: a reopened popup shows the pending or resolved attempt
     /// and can never silently re-spawn (AC2-EDGE).
     launch_attempt: Option<agent_launcher::AgentAttempt>,
+    /// The next launch request id. One counter per view: the server replays
+    /// its stored answer for an id it has already seen from this client.
+    next_request_id: u64,
     /// The harness catalog read (`fno agent harnesses`), last outcome
     /// wins; `None` until the first launcher open kicks the probe.
     launcher_catalog: Option<agent_launcher::CatalogOutcome>,
@@ -1618,6 +1621,7 @@ impl View {
             card_cursor: Default::default(),
             launcher_esc: Default::default(),
             launch_attempt: None,
+            next_request_id: 1,
             launcher_catalog: None,
             last_portal: None,
             // Prefetch at attach: the whole session serves the first list.

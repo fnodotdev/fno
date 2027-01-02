@@ -1065,6 +1065,10 @@ fn pill_view(_guard: &std::sync::MutexGuard<'static, ()>) -> (View, WireVersionF
 }
 
 fn launch_argv(v: &mut View, keys: &[u8]) -> Vec<String> {
+    launch_request(v, keys).extra_flags
+}
+
+fn launch_request(v: &mut View, keys: &[u8]) -> crate::proto::agent_launch::AgentLaunchRequest {
     let mut sock: Vec<u8> = Vec::new();
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
@@ -1075,9 +1079,35 @@ fn launch_argv(v: &mut View, keys: &[u8]) -> Vec<String> {
     }
     let mut wire = std::io::Cursor::new(sock);
     match crate::proto::read_msg_sync(&mut wire).unwrap() {
-        crate::proto::ClientMsg::AgentLaunch(request) => request.extra_flags,
+        crate::proto::ClientMsg::AgentLaunch(request) => request,
         other => panic!("composer wrote a different client message: {other:?}"),
     }
+}
+
+#[test]
+fn every_start_from_one_window_asks_with_a_fresh_request_id() {
+    let (mut v, _lock, _fx) = pill_harness_view();
+    let first = launch_request(&mut v, b"one\r").request_id;
+    apply_launch_update(
+        &mut v,
+        AgentLaunchUpdate {
+            request_id: first,
+            state: LaunchState::Launched {
+                name: "w".into(),
+                pane: None,
+                seed_delivered: Some(true),
+            },
+        },
+    );
+    assert!(v.launcher.is_none(), "the started card gives way");
+    open(&mut v);
+    sync_catalog(&mut v);
+    let second = launch_request(&mut v, b"two\r").request_id;
+    open_in(&mut v, 2);
+    sync_catalog(&mut v);
+    v.launcher.as_mut().unwrap().draft.worktree = Some(false);
+    let third = launch_request(&mut v, b"three\r").request_id;
+    assert_eq!([first, second, third], [1, 2, 3]);
 }
 
 #[test]
