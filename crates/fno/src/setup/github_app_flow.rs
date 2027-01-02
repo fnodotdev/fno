@@ -117,7 +117,7 @@ pub(crate) fn write_launcher(path: &Path, state: &str, name: &str) -> Result<(),
         .replace('\n', "\\n");
     let page = format!(
         "<!doctype html><html><body>\
-<p>fno is creating the fleet's GitHub App (state {state}).</p>\
+<p>F[no] is creating the fleet's GitHub App (state {state}).</p>\
 <p>Organization (leave empty for your personal account): \
 <input id=\"org\"></p>\
 <button onclick=\"go()\">Create the GitHub App on GitHub</button>\

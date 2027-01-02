@@ -84,7 +84,7 @@ impl Refusal {
             Refusal::Percent => "link holds a percent escape".into(),
             Refusal::Fragment => "link holds a fragment".into(),
             Refusal::Pairing => "a pairing offer is not a node link".into(),
-            Refusal::Scheme => "link is not an fno link".into(),
+            Refusal::Scheme => "link is not an F[no] link".into(),
             Refusal::Userinfo => "link holds user info".into(),
             Refusal::Port => "link holds a port".into(),
             Refusal::Host => "link names no known destination".into(),

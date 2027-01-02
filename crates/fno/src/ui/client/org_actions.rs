@@ -73,7 +73,7 @@ pub(crate) fn action_argv(
 ) -> Result<Vec<String>, String> {
     if !m.fresh {
         return Err(format!(
-            "{} last beat {} ago, so its fno may be down: nothing ran",
+            "{} last beat {} ago, so its F[no] may be down: nothing ran",
             m.host,
             super::super::org_tabs::dur(m.age_s)
         ));
@@ -84,7 +84,7 @@ pub(crate) fn action_argv(
             if owner != local {
                 return Err(format!(
                     "{} belongs to {owner}: work on another person's machine needs team mode, \
-                     which fno does not have yet. The owner is a stated name, not proof, so \
+                     which F[no] does not have yet. The owner is a stated name, not proof, so \
                      this refusal protects nothing",
                     m.host
                 ));

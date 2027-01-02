@@ -91,7 +91,7 @@ pub(super) fn snapshot_seam(view: &mut View, gallery: bool, confirm: bool) {
     let listing = br#"{"packs": [
         {"pack_id": "fno-panels", "mods": [
             {"id": "backlog-board", "title": "Backlog board", "kind": "native", "enabled": true,
-             "summary": "The board view, shipped with fno", "preview": "/demo/fno-panels/backlog-board.png"},
+             "summary": "The board view, shipped with F[no]", "preview": "/demo/fno-panels/backlog-board.png"},
             {"id": "review-ledger", "title": "Review ledger", "kind": "feed", "enabled": true,
              "summary": "Review rounds per branch", "preview": "/demo/fno-panels/review-ledger.png",
              "recipe": "/demo/fno-panels/RECIPE.md"},
@@ -326,7 +326,7 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
                 let hint = if p.reviewed {
                     ""
                 } else {
-                    "Not reviewed by fno"
+                    "Not reviewed by F[no]"
                 };
                 rows.push(entry(
                     "·",

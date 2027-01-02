@@ -34,7 +34,7 @@
       "tier": "always",
       "question": "What should fno call you?",
       "default_source": "git-user-name",
-      "doc": "What fno calls you. Empty falls back to `git config user.name`."
+      "doc": "What F[no] calls you. Empty falls back to `git config user.name`."
     },
     {
       "path": "backlog.id_prefix",

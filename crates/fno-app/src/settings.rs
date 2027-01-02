@@ -523,7 +523,7 @@ fn updates_rows(bundled: bool) -> Vec<Row> {
     };
     vec![Row {
         id: "version",
-        label: "fno-app".into(),
+        label: "F[no]".into(),
         value: env!("CARGO_PKG_VERSION").to_string(),
         mode: Mode::Locked {
             reason: reason.into(),

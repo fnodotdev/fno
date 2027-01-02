@@ -109,12 +109,12 @@ impl std::fmt::Display for ServerTooOld {
         if self.session.is_empty() {
             write!(
                 f,
-                "The mux on this Mac is too old for this app. Update fno, then restart it."
+                "The mux on this Mac is too old for this app. Update F[no], then restart it."
             )?;
         } else {
             write!(
                 f,
-                "fno on {} is too old for this app. Update fno there, then restart it.",
+                "F[no] on {} is too old for this app. Update F[no] there, then restart it.",
                 self.session
             )?;
         }

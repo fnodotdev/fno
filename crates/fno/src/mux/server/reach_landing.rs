@@ -9,7 +9,7 @@ use crate::proto::{RemoteRow, ThreadOrigin};
 #[derive(Debug, thiserror::Error)]
 pub(super) enum LandingRefusal {
     #[cfg(not(feature = "web"))]
-    #[error("{0} cannot be shown here: remote links need the full fno build (the web feature)")]
+    #[error("{0} cannot be shown here: remote links need the full F[no] build (the web feature)")]
     NoLinks(String),
     #[cfg(feature = "web")]
     #[error("{0}")]

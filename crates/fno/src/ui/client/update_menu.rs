@@ -454,7 +454,7 @@ pub(crate) fn build_update_modal(probe: Option<&UpdateProbe>) -> AuxPopup {
             floor,
         }) => {
             rows.push(PopupRow::Header(format!(
-                "release: unsupported - fno {installed} is below the supported floor {floor} ({})",
+                "release: unsupported - F[no] {installed} is below the supported floor {floor} ({})",
                 channel.name()
             )));
             rows.push(PopupRow::Entry {
@@ -491,7 +491,7 @@ pub(crate) fn build_update_modal(probe: Option<&UpdateProbe>) -> AuxPopup {
                 let ahead = r.source_prs_ahead.filter(|n| *n > 0);
                 match (r.installed_version.as_deref(), ahead) {
                     (Some(version), Some(ahead)) => rows.push(PopupRow::Header(format!(
-                        "fno {version} at {}, main is {ahead} PR{} ahead",
+                        "F[no] {version} at {}, main is {ahead} PR{} ahead",
                         short(r.installed_rev.as_deref()),
                         if ahead == 1 { "" } else { "s" }
                     ))),

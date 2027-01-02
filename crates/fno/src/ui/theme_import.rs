@@ -239,7 +239,7 @@ pub(crate) async fn preview_with_theme_dir(
             Ok(parsed) => parsed,
             Err(reason)
                 if matches!(source, Source::Folder(_))
-                    && reason == "not an fno or Ghostty theme file" =>
+                    && reason == "not an F[no] or Ghostty theme file" =>
             {
                 skipped.push(format!(
                     "{}: not a theme file",
@@ -415,7 +415,7 @@ pub(crate) fn parse_theme_text(
             return Ok(vec![(stem.to_string(), spec)]);
         }
     }
-    parse_ghostty(text, stem).ok_or_else(|| "not an fno or Ghostty theme file".to_string())
+    parse_ghostty(text, stem).ok_or_else(|| "not an F[no] or Ghostty theme file".to_string())
 }
 
 fn parse_ghostty(text: &str, stem: &str) -> Option<Vec<(String, Vec<(String, String)>)>> {

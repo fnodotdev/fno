@@ -391,7 +391,7 @@ fn submit_refusal_rows() {
     match &l.phase {
         Phase::Refused { reason, .. } => {
             assert!(
-                reason.contains("no native fno spawn") || reason.contains("not installed"),
+                reason.contains("no native F[no] spawn") || reason.contains("not installed"),
                 "reason: {reason}"
             );
         }
@@ -2483,7 +2483,7 @@ fn composer_keys_refusals_help_and_flag_parsing_contract() {
     use super::agent_launcher::first_sentence;
     assert_eq!(
         first_sentence("process admission refused: count=unknown, ceiling=29, reason=measurement-unavailable"),
-        "process limit: fno cannot read the machine's load (count=unknown); wait a beat or run it in a terminal",
+        "process limit: F[no] cannot read the machine's load (count=unknown); wait a beat or run it in a terminal",
     );
     assert_eq!(
         first_sentence("process admission refused: machine runaway brake holds (900s left): hot; largest group cargo x40"),
@@ -2503,7 +2503,7 @@ fn composer_keys_refusals_help_and_flag_parsing_contract() {
     };
     assert_eq!(
         l.footer(),
-        "refused: process limit: fno cannot read the machine's load (count=unknown); wait a beat or run it in a terminal (^o raw)",
+        "refused: process limit: F[no] cannot read the machine's load (count=unknown); wait a beat or run it in a terminal (^o raw)",
     );
     l.show_detail = true;
     assert_eq!(

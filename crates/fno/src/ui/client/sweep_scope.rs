@@ -32,7 +32,9 @@ pub(super) struct SweepCounts {
 pub(super) fn parse_sweep_receipt(action: SweepAction, receipt: &serde_json::Value) -> SweepMsg {
     let n = |key: &str| receipt[key].as_u64().map(|v| v as usize);
     let stale = || {
-        SweepMsg::Failed("prune output missing count fields - stale fno CLI? run fno update".into())
+        SweepMsg::Failed(
+            "prune output missing count fields - stale F[no] CLI? run fno update".into(),
+        )
     };
     match action {
         SweepAction::Counts => {

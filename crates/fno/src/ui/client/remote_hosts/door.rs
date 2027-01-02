@@ -232,7 +232,7 @@ pub async fn probe(host: &str) -> HostState {
             HostState::Unreachable(match out.status.code() {
                 Some(255) => format!("could not reach {host}: {}", last.trim()),
                 _ => format!(
-                    "{host} answers ssh, but fno did not run there: {}",
+                    "{host} answers ssh, but F[no] did not run there: {}",
                     last.trim()
                 ),
             })
@@ -262,7 +262,7 @@ pub fn state_word(band: Option<(bool, i64)>, state: &HostState) -> (String, Stri
         (None, HostState::Reachable(v)) => (
             "no sessions here".into(),
             format!(
-                "fno runs there ({v}), but none of its sessions show up on this machine; set store.remote_url on that host"
+                "F[no] runs there ({v}), but none of its sessions show up on this machine; set store.remote_url on that host"
             ),
         ),
         (None, HostState::Unreachable(why)) => ("couldn't connect".into(), why.clone()),
