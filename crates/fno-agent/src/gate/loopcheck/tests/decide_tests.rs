@@ -115,7 +115,7 @@ fn block_reason_stops_demanding_a_push_for_a_shipped_head() {
     // The wedge, end to end. Positive marker AND absence: a panicking
     // renderer would also fail to print the push message.
     let pr = shipped_pr("23480a0e", PrState::Merged);
-    let reason = build_block_reason(&pr, "fe407c3b", true, true);
+    let reason = build_block_reason(&pr, "fe407c3b", true, true, None);
     assert!(
         !reason.contains("push the latest commits"),
         "shipped head must not be told to push: {reason}"
@@ -129,7 +129,7 @@ fn block_reason_stops_demanding_a_push_for_a_shipped_head() {
     pr.number = 7;
     pr.ci_conclusion = CiConclusion::Success;
     pr.human_approval_owed = true;
-    let reason = build_block_reason(&pr, "23480a0e", true, true);
+    let reason = build_block_reason(&pr, "23480a0e", true, true, None);
     assert!(
         reason.contains("review.human"),
         "the block must name the person gate: {reason}"
@@ -138,6 +138,9 @@ fn block_reason_stops_demanding_a_push_for_a_shipped_head() {
         !reason.contains("arm a watcher"),
         "the person gate teaches no arm-and-tag ritual: {reason}"
     );
+    // A refused review record ends every review remedy: only its text prints.
+    let held = build_block_reason(&pr, "23480a0e", true, true, Some("refused"));
+    assert_eq!(held, "refused");
 }
 
 #[test]

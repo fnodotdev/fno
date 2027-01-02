@@ -547,6 +547,7 @@ While the refusal stands:
 - The refused session can record a fail. After a refused record, it can pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
 - The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears a refused record. CI keeps running.
 - A refused merge holds the merge doors the same way. A pass lifts nothing there: only the user's answer does.
+- The Stop text names a refused record or review. It says that only the user can lift it. It names no command and asks for a park with `on="user"`. A reason that asked for the review is replaced. A failed read of the refusals prints what failed. No review is recorded until that read works. That text asks for no park. The normal text stays behind it, without the review remedies.
 
 A refused `fno do review read` and a refused review skill call both count as a refused review. If the skill call names an open PR, the row is for that PR's branch. A command that reads and records in one call is a refused record. So read first, and record in a second call.
 

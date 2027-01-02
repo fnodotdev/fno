@@ -72,6 +72,30 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     assert_eq!(refusal("me", true, Some(100_001)), None);
     assert_eq!(refusal("me", false, None), None);
 
+    // The Stop text names the refusal and the user, never the record command.
+    let hold = stop_text(state(Some("h2"), None), "b").unwrap();
+    // A run that ends green and unreviewed prints the refusal and no more.
+    let done = unreviewed_message(7, Some(&hold), "1 more reviewer");
+    assert_eq!(done, hold.text());
+    let done = unreviewed_message(7, None, "none");
+    assert!(
+        done.ends_with("; merge by hand or after a review."),
+        "{done}"
+    );
+    assert_eq!(arm_withheld_reason(Some(&hold)), hold.text());
+    assert!(arm_withheld_reason(None).ends_with("or merge by hand"));
+    let stop = no_signal_text(Some(hold), "continue working");
+    assert!(stop.contains("refused a review record on b."), "{stop}");
+    assert!(stop.contains("Only the user can lift this"), "{stop}");
+    assert!(stop.contains("on=\"user\""), "{stop}");
+    for banned in ["emit-attestation", "fno do review", "fno:review", "lead"] {
+        assert!(!stop.contains(banned), "{banned}: {stop}");
+    }
+    assert_eq!(over_stop_reason(Some(&stop), stop.clone()), stop);
+    let red = over_stop_reason(Some(&stop), "CI red".into());
+    assert_eq!(red, format!("{stop} CI red"));
+    assert_eq!(stop_text(state(Some("h1"), None), "b"), None);
+
     // The merge waits at a head with no record, not at one recorded before.
     assert_eq!(state(Some("h2"), None).unwrap().len(), 1);
     assert!(state(Some("h1"), None).unwrap().is_empty());
@@ -110,6 +134,25 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
         read_at_ms: Some(i64::MAX),
     };
     assert!(emit_refusal(Err(Unread::Row), &emit, REPO, "b").is_some());
+    // A failed read asks for nobody and parks nothing, and the advice stays.
+    let failed = stop_text(Err(Unread::Row), "b").unwrap();
+    let why = arm_withheld_reason(Some(&failed));
+    assert!(why.ends_with(failed.text()), "{why}");
+    assert!(
+        !why.contains("merge by hand") && !why.contains("re-run"),
+        "{why}"
+    );
+    let done = unreviewed_message(7, Some(&failed), failed.text());
+    assert!(
+        done.ends_with("works. Not mergeable by the autonomous path (DoneUnreviewed)."),
+        "{done}"
+    );
+    let unread = no_signal_text(stop_text(Err(Unread::Row), "b"), "continue working");
+    assert!(unread.contains("could not be read"), "{unread}");
+    assert!(unread.ends_with(" continue working"), "{unread}");
+    for banned in ["Only the user", "on=\"user\""] {
+        assert!(!unread.contains(banned), "{banned}: {unread}");
+    }
 }
 
 /// A refusal in another machine's log is known here only by its line on the

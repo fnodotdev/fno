@@ -515,7 +515,7 @@ fn refused_unread(what: &str, target: &str) {
 }
 
 /// The checkout's branch, repo identity and HEAD: what a bare merge call binds to.
-fn checkout_identity(dir: &Path) -> Option<(String, String, String)> {
+pub(crate) fn checkout_identity(dir: &Path) -> Option<(String, String, String)> {
     let git = |args: &[&str]| output(dir, &[&["git"][..], args].concat(), 5);
     let head = git(&["rev-parse", "HEAD"]).unwrap_or_default();
     let base = || {

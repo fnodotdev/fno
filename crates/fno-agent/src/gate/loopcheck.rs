@@ -118,6 +118,7 @@ pub(crate) mod review_inputs;
 pub(crate) mod self_review_floor;
 pub(crate) mod settings;
 pub(crate) mod watch_lease;
+use crate::review_refusal::{refusal_stop_text, StopHold};
 pub(crate) use args::{parse_args, try_flag_value, LoopCheckArgs};
 use async_wait::{arm_watch_hint, async_wait_class, conflicting_reason, merge_slot_reason};
 use authorship::carry_author_session_forward;
@@ -827,6 +828,11 @@ pub(crate) fn decide_with_payload(
         match stop {
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
+                let hold = refusal_stop_text(&cwd);
+                let reason = crate::review_refusal::over_stop_reason(
+                    hold.as_ref().map(StopHold::text),
+                    reason,
+                );
                 return (0, allow_output("block", None, &reason, 0, None));
             }
             holds::QuestionGateStop::Park { message } => {
@@ -1550,6 +1556,9 @@ pub(crate) fn decide_with_payload(
                 ),
                 None => build_findings_block_reason(&open_findings),
             };
+            let hold = refusal_stop_text(&cwd);
+            let reason =
+                crate::review_refusal::over_stop_reason(hold.as_ref().map(StopHold::text), reason);
             fire_row(
                 "block",
                 if intent == Intent::Promise {
@@ -2064,16 +2073,21 @@ pub(crate) fn decide_with_payload(
                         // terminal act instead. The max here is the same
                         // resolve read_pr_info judged the tiling against.
                         if waiver.is_none() {
-                            let mut cov_line = coverage_receipt_line(
-                                &pr_info.coverage,
-                                sized_self_review_hint(&cwd, author_harness.as_deref()).as_deref(),
-                                pr_info.range_tiling.rounds_exhausted.then(|| {
-                                    (
-                                        pr_info.range_tiling.rounds_used,
-                                        settings.max_rounds.unwrap_or(2).max(1),
-                                    )
-                                }),
-                            );
+                            let hold = refusal_stop_text(&cwd);
+                            let held = hold.as_ref().map(|h| h.text().to_string());
+                            let mut cov_line = held.unwrap_or_else(|| {
+                                coverage_receipt_line(
+                                    &pr_info.coverage,
+                                    sized_self_review_hint(&cwd, author_harness.as_deref())
+                                        .as_deref(),
+                                    pr_info.range_tiling.rounds_exhausted.then(|| {
+                                        (
+                                            pr_info.range_tiling.rounds_used,
+                                            settings.max_rounds.unwrap_or(2).max(1),
+                                        )
+                                    }),
+                                )
+                            });
                             if _authority_unknown {
                                 cov_line = format!(
                                     "{cov_line}; operator waiver authority unknown (decision probe)"
@@ -2084,10 +2098,15 @@ pub(crate) fn decide_with_payload(
                             if let Some(shortfall) = &floor_shortfall {
                                 cov_line = format!("{cov_line}; {shortfall}");
                             }
-                            let done_msg = with_half_fails(footnotes.on_reason(format!(
-                                "PR #{} is green but UNREVIEWED - {}. Not mergeable by the autonomous path (DoneUnreviewed); merge by hand or after a review.",
-                                pr_info.number, cov_line
-                            )));
+                            let message = crate::review_refusal::unreviewed_message(
+                                pr_info.number,
+                                hold.as_ref(),
+                                &cov_line,
+                            );
+                            let done_msg = match hold {
+                                Some(StopHold::Refused(_)) => message,
+                                _ => with_half_fails(footnotes.on_reason(message)),
+                            };
                             term_row("DoneUnreviewed", &done_msg);
                             fire_row(
                                 "allow",
@@ -2594,6 +2613,8 @@ pub(crate) fn decide_with_payload(
                 // A failed probe OR a fidelity refusal IS the blocker when
                 // everything else is green; build_block_reason would otherwise
                 // report a healthy PR.
+                let hold = refusal_stop_text(&cwd);
+                let refusal = hold.as_ref().map(StopHold::text);
                 let block_reason = probe_block
                     .clone()
                     .or(fidelity_block.clone())
@@ -2603,6 +2624,7 @@ pub(crate) fn decide_with_payload(
                             &head_sha,
                             open_findings.is_empty() && findings_read_error.is_none(),
                             head_shipped,
+                            refusal,
                         )
                     });
                 let block_reason = match &watching_refusal {
@@ -2619,6 +2641,7 @@ pub(crate) fn decide_with_payload(
                     Some((text, _)) => format!("{text}; {block_reason}"),
                     None => block_reason,
                 };
+                let block_reason = crate::review_refusal::over_stop_reason(refusal, block_reason);
                 let reason = crate::nudge::append_inbox_nudge(&block_reason, &cwd, &session_id);
                 let mut watch_extra = serde_json::json!({
                     "done_probes": probe_results
@@ -2997,7 +3020,9 @@ pub(crate) fn decide_with_payload(
 
     // P2: the dominant loop-yield boundary. Enrich the continue
     // message with a one-line inbox nudge so an autonomous loop surfaces mail.
-    let continue_msg = crate::nudge::append_inbox_nudge(CONTINUE_WORKING, &cwd, &session_id);
+    let continue_msg =
+        crate::review_refusal::no_signal_text(refusal_stop_text(&cwd), CONTINUE_WORKING);
+    let continue_msg = crate::nudge::append_inbox_nudge(&continue_msg, &cwd, &session_id);
     (
         0,
         allow_output("block", None, &continue_msg, this_fire, Some(fingerprint)),

@@ -133,6 +133,7 @@ pub(super) fn build_block_reason(
     local_head: &str,
     open_findings_empty: bool,
     head_shipped: bool,
+    refusal: Option<&str>,
 ) -> String {
     // The ONE predicate. A message that prescribes the arm-and-tag ritual for a
     // blocker `async_wait_class` refuses to idle is the code contradicting
@@ -341,6 +342,11 @@ pub(super) fn build_block_reason(
                 "PR #{}: {} {} at {}:{} unaddressed (reply in-thread{} or wontfix:){}",
                 pr.number, f.author, f.severity, f.path, f.line, reply_to, more
             );
+        }
+        // Every arm below asks for a review, another reader or a person's
+        // approval. None of them may follow a refusal or a failed read of one.
+        if let Some(refusal) = refusal {
+            return refusal.to_string();
         }
         if !pr.unattested_reviewers.is_empty() {
             // The branch that was missing. Without it a local-only
@@ -566,7 +572,10 @@ pub(super) fn build_block_reason(
     // And the reviewed-but-Unknown case (a satisfied gate beside an unread
     // axis) keeps the read remedy here, outside the block.
     if matches!(pr.coverage.coverage, Coverage::Unknown) {
-        return coverage_unavailable_description(&pr.head_oid);
+        return refusal.map_or_else(
+            || coverage_unavailable_description(&pr.head_oid),
+            str::to_string,
+        );
     }
 
     // A merge-slot hold renders beside the other hold remedies
