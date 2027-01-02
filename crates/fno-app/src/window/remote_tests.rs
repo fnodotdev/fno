@@ -48,19 +48,22 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         root
     });
     root.update(cx, |root, cx| {
-        for action in [
-            Action::OpenLaunch(None),
-            Action::NewWorker(1),
-            Action::OpenDiff,
-            Action::Show(MainView::Mods),
-            Action::Show(MainView::Inbox),
-            Action::Mail("hello".into()),
-            Action::SubmitLaunch,
-            Action::SendChat,
+        for (action, name) in [
+            (Action::OpenLaunch(None), "Starting a worker"),
+            (Action::NewWorker(1), "Starting a worker"),
+            (Action::OpenDiff, "The diff"),
+            (Action::Show(MainView::Mods), "Mods"),
+            (Action::Show(MainView::Inbox), "Inbox"),
+            (Action::Mail("hello".into()), "Mailing a lead"),
+            (Action::SubmitLaunch, "Starting a worker"),
+            (Action::SendChat, "Sending a message"),
         ] {
             root.notice = None;
             root.act(action, cx);
-            assert!(root.notice.as_deref().unwrap().contains("only watches"));
+            assert_eq!(
+                root.notice.as_deref().unwrap(),
+                format!("{name} is not available: this window only watches demo-host.")
+            );
             assert!(root.corner_toast().is_some());
         }
         let mut menu = mux_modes::RowMenu::of(None);
@@ -92,6 +95,11 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         assert!(root.corner_toast().is_some());
     });
     root.update(cx, |root, cx| {
+        // Only a removed host swaps Reconnect for Use This Mac.
+        root.closed = Some("demo-host disconnected. Reconnecting…".into());
+        assert!(!root.host_removed());
+        root.closed = Some(removed_elsewhere("demo-host"));
+        assert!(root.host_removed());
         let watched = root.target.clone();
         root.rename = Some(mux_modes::Rename::for_agent("old-agent".into()));
         root.switch_target(watched, cx);

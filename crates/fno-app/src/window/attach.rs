@@ -122,7 +122,7 @@ impl Root {
             && !matches!(msg, ClientMsg::Observe(_) | ClientMsg::Detach)
         {
             if !matches!(msg, ClientMsg::Resize { .. } | ClientMsg::PaneInset { .. }) {
-                self.notice = Some("This app only watches the remote host.".into());
+                self.notice = Some(WATCHING.into());
             }
             return;
         }
@@ -133,6 +133,49 @@ impl Root {
             }
         }
     }
+}
+
+/// The one sentence a remote window says when it refuses input.
+pub(super) const WATCHING: &str = "This window only watches the remote host.";
+
+/// Why a watching window stops redialing a host another window removed.
+pub(crate) fn removed_elsewhere(host: &str) -> String {
+    format!("{host} was removed from this Mac.")
+}
+
+/// What a refused click says: the action by name where it has one.
+pub(crate) fn refusal(action: &Action, host: &str) -> String {
+    let name = match action {
+        Action::Show(MainView::Orchestration) | Action::Hq(_) => "HQ",
+        Action::Show(MainView::Inbox) => "Inbox",
+        Action::Show(MainView::Mods) => "Mods",
+        Action::Show(MainView::Diff) | Action::OpenDiff => "The diff",
+        Action::OpenLaunch(_) | Action::NewWorker(_) | Action::SubmitLaunch => "Starting a worker",
+        Action::NewShell(_) | Action::NewTabIn(_) => "Opening a shell",
+        Action::NewWorkspace
+        | Action::OpenWorkspaceMenu(_)
+        | Action::OpenAddMenu(_)
+        | Action::RenameWorkspace(_)
+        | Action::MoveWorkspace(_, _)
+        | Action::RemoveWorkspace(_)
+        | Action::ConfirmCloseWorkspace(_)
+        | Action::KeepWorkspace => "Changing workspaces",
+        Action::OpenAnswer(_)
+        | Action::CloseAnswer
+        | Action::PickAnswer(_)
+        | Action::SubmitAnswer
+        | Action::PickChoice(_)
+        | Action::AnswerChoice => "Answering",
+        Action::SendChat => "Sending a message",
+        Action::AttachChat | Action::RemoveChatFile(_) | Action::RemoveChatImage => {
+            "Attaching files"
+        }
+        Action::Mail(_) => "Mailing a lead",
+        Action::CommentLine(_, _, _) | Action::SendFeedback => "Commenting on a diff",
+        Action::RestartForUpdate => "Restarting to update",
+        _ => return format!("This window only watches {host}."),
+    };
+    format!("{name} is not available: this window only watches {host}.")
 }
 
 pub(super) fn remote_action_allowed(action: &Action) -> bool {
@@ -188,7 +231,7 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
 impl Root {
     pub(crate) fn refuse_remote_action(&mut self, cx: &mut Context<Self>) -> bool {
         if self.watching_host().is_some() {
-            self.say("This app only watches the remote host.".into(), cx);
+            self.say(WATCHING.into(), cx);
             true
         } else {
             false
@@ -197,6 +240,20 @@ impl Root {
 
     pub(crate) fn watching_host(&self) -> Option<&str> {
         self.target.remote_name()
+    }
+
+    /// The window stopped because its host was removed, not because the
+    /// link dropped: there is nothing to reconnect to.
+    pub(crate) fn host_removed(&self) -> bool {
+        self.watching_host()
+            .is_some_and(|host| self.closed.as_deref() == Some(removed_elsewhere(host).as_str()))
+    }
+
+    pub(crate) fn use_this_mac(&mut self, cx: &mut Context<Self>) {
+        let local = crate::link::Target::Local {
+            session: "default".into(),
+        };
+        self.switch_target(local, cx);
     }
 
     pub(crate) fn switch_target(&mut self, target: crate::link::Target, cx: &mut Context<Self>) {
@@ -311,9 +368,22 @@ impl Root {
         self._retry = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |root, cx| {
-                if root.target_generation == generation {
-                    root.dial_target(cx);
+                if root.target_generation != generation {
+                    return;
                 }
+                // Another window can remove the host: never redial with its old key.
+                let gone = root.watching_host().filter(|name| {
+                    crate::hosts::host_store()
+                        .load()
+                        .is_ok_and(|saved| !saved.iter().any(|h| h.name == *name))
+                });
+                if let Some(said) = gone.map(removed_elsewhere) {
+                    root.closed = Some(said);
+                    root._retry = None;
+                    cx.notify();
+                    return;
+                }
+                root.dial_target(cx);
             })
             .ok();
         }));

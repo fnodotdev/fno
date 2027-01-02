@@ -853,7 +853,7 @@ fn status(root: &Root) -> Option<Div> {
 /// the corner toast for it is suppressed while this bar stands (window
 /// render).
 fn closed_bar(root: &Root, p: Palette, cx: &mut Context<Root>) -> Option<Div> {
-    let closed = root.chat.closed.as_ref()?;
+    let closed = root.chat.closed.as_ref().filter(|_| !root.host_removed())?;
     let (text, color) = match closed {
         Closed::Ended => match &root.closed {
             Some(reason) => (format!("The chat stream ended: {reason}."), p.error),

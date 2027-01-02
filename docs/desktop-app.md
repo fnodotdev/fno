@@ -57,13 +57,15 @@ The app never reads that version to judge compatibility. It reads the wire versi
 
 Both Macs must be on the same tailnet. On the Mac that runs the mux, run `fno config remote enable`, then `fno config remote pair`. Keep that terminal open.
 
-On the second Mac, open Connect a host from the globe in the footer. Paste the pairing link and press Enter. Compare the six-digit code with the first Mac, then answer `y` there. The app saves the host only after the gateway accepts it. Escape cancels pairing. A door link without a gateway path does not work here.
+On the second Mac, open Connect a host from the globe in the footer. Paste the pairing link and press Enter. Compare the six-digit code with the first Mac, then answer `y` there. Once you answer `y`, the app saves the host. If the gateway then refuses the connection, the host stays saved. The panel says `<host> is paired.` with the reason. Escape cancels pairing. A door link without a gateway path does not work here.
 
 Connect a host lists This Mac and your paired hosts. Select a paired host to watch its default mux session. You can also run `fno-app --remote <host>` or `fno-app --remote <host> --session <name>`. A plain launch restores the saved target. An explicit `--session <name>` without `--remote` opens this Mac.
 
-A remote window says `Watching <host>` in the footer and chat. It shows terminal frames and chat, but does not send typing, messages, answers, focus changes or window sizes to the other Mac. Selecting an agent changes the pane you watch. HQ, Inbox and Mods are unavailable in that window. The app skips local board, theme and diff reads for remote rows.
+A remote window says `Watching <host>` in the footer and chat. It shows terminal frames and chat, but does not send typing, messages, answers, focus changes or window sizes to the other Mac. Selecting an agent changes the pane you watch. HQ, Inbox, Mods and the diff are unavailable in that window. A refused click says which action it refused and which host the window watches. The app skips local board, theme and diff reads for remote rows.
 
 The app keeps each paired host and its device key in `~/Library/Application Support/fno-app/remote-hosts.json`. This file must have mode 0600. The app refuses a file other users can read. Do not share or copy it. Each new pairing creates a fresh device key.
+
+To forget a host, press Remove beside it in Connect a host, then confirm. The app deletes the saved host and its device key. A window watching it returns to This Mac. Another window already watching it stays connected until its link drops. It then stops, says the host was removed, and offers Use This Mac. The other Mac still lists the device until you run `fno config remote revoke <id>` there.
 
 A dropped link retries with a growing delay and keeps the remote target selected. A refusal, revoked key, bad certificate or unsupported server stops the retry. The app never opens the local mux as a fallback. Choose This Mac explicitly to return to it. On the first Mac, `fno config remote devices` lists devices, and `fno config remote revoke <id>` ends a device's open sessions within 5 seconds. Pair again with a new offer to restore access.
 

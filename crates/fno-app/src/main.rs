@@ -251,6 +251,10 @@ fn parse_size(s: &str) -> Result<(f32, f32), std::num::ParseFloatError> {
 #[derive(clap::ValueEnum, Clone)]
 enum ShotUi {
     RemoteHosts,
+    RemoteRemove,
+    RemoteRemoved,
+    RemoteRefused,
+    RemoteGone,
     RemoteCode,
     RemoteChat,
     RemoteTerminal,
@@ -343,6 +347,10 @@ fn main() {
             tap: args.shot_tap.as_deref().and_then(parse_point),
             ui: args.shot_ui.map(|u| match u {
                 ShotUi::RemoteHosts => fno_app::UiShot::RemoteHosts,
+                ShotUi::RemoteRemove => fno_app::UiShot::RemoteRemove,
+                ShotUi::RemoteRemoved => fno_app::UiShot::RemoteRemoved,
+                ShotUi::RemoteRefused => fno_app::UiShot::RemoteRefused,
+                ShotUi::RemoteGone => fno_app::UiShot::RemoteGone,
                 ShotUi::RemoteCode => fno_app::UiShot::RemoteCode,
                 ShotUi::RemoteChat => fno_app::UiShot::RemoteChat,
                 ShotUi::RemoteTerminal => fno_app::UiShot::RemoteTerminal,
