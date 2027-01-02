@@ -113,7 +113,8 @@ priority = 986
 region = "bottom_non_empty_lines(20)"
 gate = { all = [
   { line_regex = '^\s*\x{203a}\s*[0-9]\.\s' },
-  { contains = "Press enter to confirm or esc to cancel" },
+  # A narrow pane wraps the footer.
+  { regex = 'Press\s+enter\s+to\s+confirm\s+or\s+esc\s+to\s+cancel' },
 ] }
 context_region = "whole_recent"
 context_gate = { any = [

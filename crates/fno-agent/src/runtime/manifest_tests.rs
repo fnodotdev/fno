@@ -358,6 +358,50 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         "permission prompt must beat the idle box"
     );
     assert_eq!(v.rule_id, "permission_prompt");
+    // Another question counts only with a selected option line.
+    let edit = "Do you want to make this edit to a.rs?\n \u{276f} 1. Yes\n   2. No";
+    let v = m.evaluate(&view(edit)).expect("a rule matches");
+    assert_eq!(v.rule_id, "permission_prompt");
+    let rule = "\u{2500}".repeat(20);
+    let prose = format!("Do you want to merge?\n  1. Yes\n  2. No\n{rule}\n\u{276f} \n{rule}");
+    let v = m.evaluate(&view(&prose)).expect("a rule matches");
+    assert_eq!(
+        v.state, "idle",
+        "prose over an empty composer is not a prompt"
+    );
+    // Menus read as such whatever their footer says; a permission box
+    // with the same "esc to cancel" keeps its own id.
+    for (screen, id) in [
+        ("\u{276f} 1. Postgres\n  2. SQLite\n  enter to select \u{b7} esc to cancel", "live_blocked_form"),
+        ("  2. SQLite\n\u{276f} 3. half a thought\n  enter to submit \u{b7} esc to cancel", "live_blocked_form"),
+        ("Exit plan mode?\n\u{276f} 1. Yes\n  2. No\n  enter to confirm \u{b7} esc to cancel", "live_blocked_form"),
+        ("Do you want to proceed?\n\u{276f} 1. Yes\n  2. No\n  tab to amend \u{b7} esc to cancel", "permission_prompt"),
+    ] {
+        let v = m.evaluate(&view(screen)).expect("a rule matches");
+        assert_eq!(v.rule_id, id, "{screen}");
+    }
+    // Measured screens: the plan approval, and a long menu at 61 columns.
+    let plan = "   Would you like to proceed?\n   \u{276f} 1. Yes, and use auto mode\n     \
+                2. Yes, manually approve edits\n     3. Tell Claude what to change\n        \
+                shift+tab to approve with this feedback\n\n   ctrl+g to edit in Vim \u{b7} \
+                \u{2026}quiet-grove.md \u{b7} esc to cancel\n\u{2500}\u{2500}\u{2500} zpo156 \u{2500}";
+    let long_menu = "  Ask \u{b7} Database\n\n  \u{2502} Which database should the shop use for orders and\n  \
+        \u{2502} payments?\n  \u{276f} 1. Postgres\n       A server of its own. It handles many people at once\n       \
+        and needs somebody to look after backups and\n       updates.\n    2. SQLite\n       \
+        One file next to the program. Nothing to run, but\n       only one writer at a time, so busy hours can be\n       \
+        slow.\n    3. MySQL\n       A server of its own. Many hosts offer it ready made,\n       \
+        and the shop software we looked at supports it.\n    4. Keep the files\n       \
+        No database for now. Orders stay in plain files and\n       we decide again when there are more than a hundred a\n       \
+        day.\n    5. Type something else\n\n  \u{2191}/\u{2193} to navigate \u{b7} enter to select \u{b7} esc to cancel\n\
+        \u{2500}\u{2500}\u{2500} zml130 \u{2500}";
+    let narrow = plan.replace("esc to cancel", "esc to\n   cancel");
+    for screen in [plan, long_menu, narrow.as_str()] {
+        let v = m.evaluate(&view(screen)).expect("a rule matches");
+        assert_eq!(v.rule_id, "live_blocked_form", "{screen}");
+    }
+    let quoted = format!("{long_menu}\n{rule}\n\u{276f} \n{rule}");
+    let v = m.evaluate(&view(&quoted)).expect("a rule matches");
+    assert_eq!(v.state, "idle", "a menu in scrollback is not a menu");
 }
 
 // AC2-ERR: an adaptation that leaves a unknown source key in the TOML

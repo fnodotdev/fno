@@ -16,8 +16,8 @@
 #   1100 osc_title_working   - braille/quarter-circle spinner in the title => working
 #   1050 composer_working    - the pinned interrupt/queued line above the composer => working
 #   1000 transcript_viewer   - ctrl+o pager open => hold state (skip update)
-#    980 live_blocked_form    - a selection menu is up => blocked
 #    960 permission_prompt    - "do you want to proceed?" box => blocked
+#    955 live_blocked_form    - a selection menu is up => blocked
 #    950 live_prompt_box      - idle composer box, no select hint => idle
 #    250 osc_title_idle       - "✳ " idle title, last-resort idle signal
 #
@@ -86,21 +86,29 @@ region = "bottom_non_empty_lines(3)"
 skip_state_update = true
 gate = { contains = "(END)" }
 
-# A live selection menu ("enter to select" + "esc to cancel") that is NOT the
-# mid-turn interrupt line. Scoped to the bottom status region so a menu quoted
-# up in scrollback does not match.
+# A live selection menu that is NOT the mid-turn interrupt line. Below
+# permission_prompt: a permission box matches this too and keeps its own id.
+# Two arms, both with the footer on one of the last 3 lines: a menu quoted in
+# scrollback has the composer below it. Either "enter to select" + "esc to
+# cancel", or a selected numbered option anywhere above "esc to cancel": a long
+# menu keeps its option far above the footer.
 [[rule]]
 id = "live_blocked_form"
 state = "blocked"
-priority = 980
-region = "bottom_non_empty_lines(8)"
+priority = 955
+region = "bottom_non_empty_lines(40)"
 # Case-tolerant: claude's exact casing is unpinned (header carveout) and a missed
 # match here would let an idle rule win while a menu is up - a false-ready. Both
 # cases is the safe direction (it can only make `blocked` fire more readily).
 gate = { all = [
-  { any = [ { contains = "enter to select" }, { contains = "Enter to select" } ] },
-  { any = [ { contains = "esc to cancel" }, { contains = "Esc to cancel" } ] },
-  { not = { any = [ { contains = "esc to interrupt" }, { contains = "Esc to interrupt" } ] } },
+  { any = [
+    { all = [
+      { regex = '[Ee]nter\s+to\s+select[^\n]*(\n[^\n]*){0,2}\z' },
+      { regex = '[Ee]sc\s+to\s+cancel[^\n]*(\n[^\n]*){0,2}\z' },
+    ] },
+    { regex = '(?ms)^\s*\x{276f}\s*[0-9]\..*[Ee]sc\s+to\s+cancel[^\n]*(?-s:(\n.*){0,2})\z' },
+  ] },
+  { not = { regex = '[Ee]sc to interrupt[^\n]*(\n[^\n]*){0,7}\z' } },
 ] }
 
 # A footer that offers esc or a single key: the screen takes keys, not text.
@@ -126,7 +134,8 @@ gate = { all = [
   { not = { any = [ { contains = "enter to select" }, { contains = "Enter to select" } ] } },
 ] }
 
-# Permission prompt ("do you want to proceed?" + a 1. Yes / 2. No menu). Scoped
+# Permission prompt ("Do you want to proceed / make this edit / create ...?" +
+# a 1. Yes / 2. No menu). Scoped
 # to the live bottom region so a "yes" or the question in scrollback cannot fake
 # it (AC-E6-5). Priority 960 (above live_prompt_box 950) so a permission prompt
 # beats an idle composer box drawn beneath it - never false-ready into the box.
@@ -140,7 +149,15 @@ region = "bottom_non_empty_lines(8)"
 # live permission prompt and let the idle box win - the false-ready Open Q #9
 # forbids. Both cases only makes `blocked` fire more readily (the safe direction).
 gate = { all = [
-  { any = [ { contains = "do you want to proceed?" }, { contains = "Do you want to proceed?" } ] },
+  { any = [
+    { contains = "do you want to proceed?" },
+    { contains = "Do you want to proceed?" },
+    # Any other question needs the selected option line: prose asks too.
+    { all = [
+      { any = [ { contains = "do you want to " }, { contains = "Do you want to " } ] },
+      { line_regex = '^\s*\x{276f}\s*[0-9]\.' },
+    ] },
+  ] },
   { any = [ { contains = "1. Yes" }, { contains = "1. yes" } ] },
 ] }
 
