@@ -11,6 +11,7 @@
 //! new top-level root, and keeps the writer out of the Python tree the file
 //! budget caps.
 
+use crate::authorized_merge::ProbeOutcome;
 use crate::backlog::row_facts::RowFacts;
 use crate::backlog_ready::{
     dispatch_hold, dispatch_hold_verdict, read_frontmatter, resolve_plan_probe, HoldState,
@@ -91,7 +92,10 @@ pub fn run(op: &str, payload: &Value) -> String {
         .unwrap_or(node)
         .to_string();
     match op.strip_prefix("hold-").unwrap_or(op) {
-        "set" => set_hold(&entry, &node_id, payload, &graph),
+        "set" => {
+            let out = set_hold(&entry, &node_id, payload, &graph);
+            with_merge_visibility_on_receipt(out, &node_id, &graph)
+        }
         "release" => {
             let decisions = crate::decision_index::default_state_path("decisions.jsonl");
             release_hold(&entry, &node_id, payload, &entries, &graph, &decisions)
@@ -462,6 +466,135 @@ fn queued_ci_refusal(entry: &Value, payload: &Value) -> Option<Value> {
     ))
 }
 
+/// Whether the merge read of each PR the node binds would see its hold. A
+/// ref with a full url is read as the weakest PR a node can have: its number
+/// and url only, no branch and no closure line, so a hold seen here is seen by
+/// every richer read, and `false` can over-warn but never under-warn. The url
+/// backref ignores the root, so the node's cwd matters only for rows the
+/// probe scopes by checkout. A node with no absolute cwd answers `None` with
+/// a warning, never a read rooted at a guess. A ref with no url is never
+/// `true`: the merge runs in the PR's own repo, which hold-set cannot see, so
+/// it answers `None` and names `pr_url`. An `additional_prs` entry given as a bare number or a url
+/// string reads `false`, because the binding index skips that shape. A node
+/// with no PR ref answers `None`: its target branch will name it.
+fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Option<String>)> {
+    let refs = crate::merge_gates::pr_refs_of(entry);
+    if refs.is_empty() {
+        return None;
+    }
+    let Some(root) = entry
+        .pointer("/cwd")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        return Some((
+            None,
+            Some("merge visibility unknown: the node has no absolute cwd to root the read".into()),
+        ));
+    };
+    let mut visible = Some(true);
+    let mut warning: Option<String> = None;
+    for pr in refs {
+        let url = pr.url.clone().unwrap_or_default();
+        if url.is_empty() {
+            if visible == Some(true) {
+                visible = None;
+            }
+            warning.get_or_insert_with(|| {
+                format!(
+                    "PR {} has no pr_url, so the merge read cannot be shown to see this hold; set pr_url",
+                    pr.number
+                )
+            });
+            continue;
+        }
+        let facts = crate::authorized_merge::PrFacts {
+            number: pr.number,
+            head_ref: String::new(),
+            url,
+            body: Some(String::new()),
+            ..Default::default()
+        };
+        match crate::gate_probes::dispatch_hold_rows_read(&root, &facts, rows) {
+            ProbeOutcome::Refused(_) => {}
+            ProbeOutcome::Clear => {
+                visible = Some(false);
+                warning.get_or_insert_with(|| {
+                    format!(
+                        "merge read of PR {} would not see this hold; set pr_url or put a Fixes line in the PR body",
+                        pr.number
+                    )
+                });
+            }
+            ProbeOutcome::Inconclusive(text) => {
+                if visible == Some(true) {
+                    visible = None;
+                }
+                warning.get_or_insert(text);
+            }
+        }
+    }
+    Some((visible, warning))
+}
+
+/// The refusal of a hold-set on a node that already holds, with the
+/// structured `already_held` field the visibility wrapper reads.
+fn already_held_refusal(detail: String) -> String {
+    let mut refusal = receipt("refused", 3, detail);
+    if let Some(obj) = refusal.as_object_mut() {
+        obj.insert("already_held".into(), Value::Bool(true));
+    }
+    refusal.to_string()
+}
+
+/// Adds `merge_visible` (and a `warning` when the hold may go unseen) to a
+/// `held` or already-held hold-set receipt, the warning also on stderr. The
+/// rows are read after the write, so the node's own hold is in them. A read
+/// that fails after the write answers `merge_visible` null with the cause.
+/// Changes no exit code, and any other receipt passes through unchanged.
+fn with_merge_visibility_on_receipt(out: String, node_id: &str, graph: &Path) -> String {
+    let Ok(mut receipt) = serde_json::from_str::<Value>(&out) else {
+        return out;
+    };
+    let held = receipt.pointer("/outcome").and_then(Value::as_str) == Some("held")
+        || receipt.pointer("/already_held") == Some(&Value::Bool(true));
+    if !held {
+        return out;
+    }
+    let answer = match graph_store::read_rows(graph) {
+        Err(e) => Some((
+            None,
+            Some(format!(
+                "merge visibility unknown: the graph read after the write failed: {e}"
+            )),
+        )),
+        Ok(rows) => match find_entry(&rows, node_id) {
+            None => Some((
+                None,
+                Some(format!(
+                    "merge visibility unknown: node {node_id} is missing from the graph after the write"
+                )),
+            )),
+            Some(entry) => merge_visibility(entry, &rows),
+        },
+    };
+    let Some((visible, warning)) = answer else {
+        return out;
+    };
+    if let Some(obj) = receipt.as_object_mut() {
+        obj.insert(
+            "merge_visible".into(),
+            visible.map(Value::Bool).unwrap_or(Value::Null),
+        );
+        if let Some(text) = warning {
+            eprintln!("hold-set: {text}");
+            obj.insert("warning".into(), Value::String(text));
+        }
+    }
+    receipt.to_string()
+}
+
 fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> String {
     let reason = payload_str(payload, "reason").unwrap_or("");
     let release_when = payload_str(payload, "release_when").unwrap_or("");
@@ -527,15 +660,10 @@ fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> Stri
     };
     if !matches!(dispatch_hold(entry), HoldState::Absent) {
         let (r, w) = existing_hold(&probe);
-        return receipt(
-            "refused",
-            3,
-            format!(
-                "node {node_id} is already held: reason={r} release_when={w}; lift it with `{}`",
-                release_hint(node_id)
-            ),
-        )
-        .to_string();
+        return already_held_refusal(format!(
+            "node {node_id} is already held: reason={r} release_when={w}; lift it with `{}`",
+            release_hint(node_id)
+        ));
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));
@@ -619,18 +747,13 @@ fn set_node_hold(
                 .and_then(Value::as_str)
                 .unwrap_or("")
         };
-        return receipt(
-            "refused",
-            3,
-            format!(
-                "node {node_id} is already held: reason={} release_when={}; \
-                 lift it with `{}`",
-                say("reason"),
-                say("release_when"),
-                release_hint(node_id)
-            ),
-        )
-        .to_string();
+        return already_held_refusal(format!(
+            "node {node_id} is already held: reason={} release_when={}; \
+             lift it with `{}`",
+            say("reason"),
+            say("release_when"),
+            release_hint(node_id)
+        ));
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));

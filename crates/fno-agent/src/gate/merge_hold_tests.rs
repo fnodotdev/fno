@@ -339,3 +339,57 @@ fn release_with_both_homes_set_lifts_the_plan_block_and_the_node_field() {
     assert_eq!(entry.pointer("/dispatch_hold"), None);
     assert!(matches!(dispatch_hold(&entry), HoldState::Absent));
 }
+
+#[test]
+fn hold_set_reports_merge_visibility() {
+    let fx = fixture(json!({"pr_number": 9, "pr_url": "https://github.com/o/r/pull/9"}));
+    let out = run("hold-set", &set_payload(fx.graph.display().to_string()));
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(receipt["outcome"], "held", "{out}");
+    assert_eq!(
+        receipt.pointer("/merge_visible"),
+        Some(&json!(true)),
+        "{out}"
+    );
+    assert_eq!(receipt.pointer("/warning"), None, "{out}");
+
+    let again = run("hold-set", &set_payload(fx.graph.display().to_string()));
+    let refusal: Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(
+        refusal.pointer("/already_held"),
+        Some(&json!(true)),
+        "{again}"
+    );
+    assert_eq!(
+        refusal.pointer("/merge_visible"),
+        Some(&json!(true)),
+        "{again}"
+    );
+
+    let blocker = fx.plan.with_file_name("not-a-dir");
+    std::fs::write(&blocker, "").unwrap();
+    let gone = blocker.join("graph.json");
+    let failed = with_merge_visibility_on_receipt(out.clone(), "t-0001", &gone);
+    let failed: Value = serde_json::from_str(&failed).unwrap();
+    assert_eq!(
+        failed.pointer("/merge_visible"),
+        Some(&Value::Null),
+        "{failed}"
+    );
+    assert!(failed.pointer("/warning").is_some(), "{failed}");
+
+    let no_cwd = json!({"id": "t-0002", "pr_number": 9, "pr_url": "https://github.com/o/r/pull/9"});
+    let (visible, warning) = merge_visibility(&no_cwd, &[]).unwrap();
+    assert_eq!(visible, None);
+    assert!(warning.unwrap().contains("cwd"));
+
+    let hold =
+        json!({"reason": "r", "release_when": "w", "set_by": "s", "review_on": "2026-10-06"});
+    let rows = [
+        json!({"id": "t-0000", "project": "fno", "cwd": "/repo"}),
+        json!({"id": "t-0009", "project": "books", "cwd": "/repo", "pr_number": 9, "dispatch_hold": hold}),
+    ];
+    let (visible, warning) = merge_visibility(&rows[1], &rows).unwrap();
+    assert_eq!(visible, None);
+    assert!(warning.unwrap().contains("set pr_url"));
+}
