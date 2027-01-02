@@ -22,7 +22,7 @@ Each pass reads the world and names the furthest stage it can prove.
 
 The fno worker row appears at session adopt, so a live worker can run for minutes with none. Before it names a claude launch stuck, the watch reads the harness roster (`claude agents --json --all`, every account root, at most once per pass). A live row that carries the launch's name gives the watch its session id. The watch then reads that session's transcript, so a working spawn reaches its first turn instead of an alarm. An unnamed launch has nothing to match on and stays as before.
 
-A refusal closes the watch on both doors. The spawn gate and the node dispatch guard each call `settle_refused`, so a spawn refused with `already-running` or `live-claim` never mails a stuck notice.
+Every exit that launched nothing closes the watch through `settle_unlaunched`. It sits at the client's choke points: admission, the preflights, the relay pin checks, the gate, the node guard and a failed pane. A spawn refused with `already-running` or `live-claim` never mails a stuck notice. A pane that falls back to a thread keeps its watch. If the far side answers a relayed spawn, with its receipt or with a refusal, the watch closes. An ssh failure or a timeout stays watched, because nobody knows. A launch that never returns stays watched.
 
 The watch finds the worker row by its harness session id once one is known. Before that, it takes the first row the caller spawned on the same harness after the call. If the record has a name, the row must carry it too. A row one launch took is never matched to a second launch.
 
@@ -38,7 +38,7 @@ Four minutes after the call, a launch with no first turn mails its caller once, 
 
 The watch finds the transcript under the ambient config root, then under every isolated account root. A worker on an isolated account writes only under its own root, so an ambient-only scan reads it as "no transcript yet". When the first turn is stamped before the stuck notice went out, the follow-up names both times and says the worker was running.
 
-The gate answers inside the same bound. Its queue gives up after 240 seconds with the spawn's place and reason. When the gate refuses a spawn, the caller holds the refusal, so the gate closes that launch's watch and removes its pending record. The watch sends no second word about it.
+The gate answers inside the same bound. Its queue gives up after 240 seconds with the spawn's place and reason. When the gate refuses a spawn, the caller holds the refusal, so the client closes that launch's watch and removes its pending record. A named record from the native lane never folds into a settled watch. It takes the nearest earlier open one. The watch sends no second word about it.
 
 ## The measurement
 

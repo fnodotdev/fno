@@ -131,7 +131,7 @@ fn spawn_tokens(toks: &[String]) -> Vec<(usize, String)> {
 
 /// Value of the first of `flags` found as `--flag value`, `--flag=value`, or
 /// the glued two-char short form (`-Pvalue`).
-pub(crate) fn flag_value(toks: &[String], flags: &[&str]) -> Option<String> {
+pub fn flag_value(toks: &[String], flags: &[&str]) -> Option<String> {
     for (i, t) in spawn_tokens(toks) {
         for f in flags {
             if &t == f {

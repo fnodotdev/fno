@@ -194,9 +194,15 @@ pub fn main() {
             fno_agent::usage_events::exit_cli(code);
         }
     }
+    let typed_name =
+        fno_agent::spawn_admission::flag_value(args.get(1..).unwrap_or(&[]), &["--name"])
+            .unwrap_or_default();
     let admitted = match fno_agent::spawn_seam::admit_spawn(args) {
         Ok(admitted) => admitted,
-        Err(code) => fno_agent::usage_events::exit_cli(code),
+        Err(code) => {
+            fno_agent::spawn_watch::settle_unlaunched(&AgentsHome::from_env(), &typed_name, code);
+            fno_agent::usage_events::exit_cli(code)
+        }
     };
     let args = admitted.argv;
     if let Some(timing) = spawn_timing.as_mut() {
@@ -775,7 +781,10 @@ impl DaemonRequest {
                 spawn_timing.as_deref_mut(),
             ) {
                 Ok(guard) => Some(guard),
-                Err(code) => return Err(code),
+                Err(code) => {
+                    fno_agent::spawn_watch::settle_unlaunched(home, agent_name, code);
+                    return Err(code);
+                }
             }
         } else {
             None
@@ -947,7 +956,10 @@ fn run_client_spawn(
 ) -> Option<i32> {
     let substrate = match admit_client_spawn(args, params, agent_name, lease) {
         Ok(substrate) => substrate,
-        Err(code) => return Some(code),
+        Err(code) => {
+            fno_agent::spawn_watch::settle_unlaunched(home, agent_name, code);
+            return Some(code);
+        }
     };
     let substrate = substrate.as_str();
     let agent_name: &str = agent_name;
@@ -979,6 +991,7 @@ fn run_client_spawn(
             // and let the succession launch as a plain spawn. Typed
             // placements keep today's refusal.
             if let Some(code) = demote_derived_or_fail(params, agent_name, None, &refusal) {
+                fno_agent::spawn_watch::settle_unlaunched(home, agent_name, code);
                 return Some(code);
             }
         }
@@ -1067,15 +1080,6 @@ fn admit_client_spawn(
     if let Some(map) = params.as_object_mut() {
         if let Err((line, code)) = fno_agent::spawn_bare::admit(map) {
             eprintln!("{line}");
-            // The caller holds this refusal, so the first-turn watch owes it
-            // no "stuck at gate" notice for the same launch.
-            let home = fno_agent::paths::AgentsHome::from_env();
-            fno_agent::spawn_watch::settle_refused(
-                &home,
-                fno_agent::spawn_promote::caller_session_id(&home).as_deref(),
-                agent_name,
-                &line,
-            );
             return Err(code);
         }
     }
@@ -1155,6 +1159,7 @@ fn relay_client_spawn(
         Ok(p) => p,
         Err(line) => {
             eprintln!("{line}");
+            fno_agent::spawn_watch::settle_unlaunched(home, agent_name, 2);
             return Some(2);
         }
     };
@@ -1171,6 +1176,7 @@ fn relay_client_spawn(
         eprintln!(
             "fno agent spawn: --machine {host} cannot re-place a relayed leg; drop the pin or run the spawn on that host"
         );
+        fno_agent::spawn_watch::settle_unlaunched(home, agent_name, 2);
         return Some(2);
     }
     // Cross-host placement, skipped on a relay leg. A --machine pin
@@ -1219,6 +1225,7 @@ fn relay_client_spawn(
             // placement demotes here too, re-checking each rung there.
             if let Some(code) = demote_derived_or_fail(params, agent_name, Some(&t.host), &refusal)
             {
+                fno_agent::spawn_watch::settle_unlaunched(home, agent_name, code);
                 return Some(code);
             }
         }
@@ -1251,6 +1258,8 @@ fn relay_client_spawn(
         // 4-minute deadline on every healthy remote worker.
         let caller = fno_agent::spawn_promote::caller_session_id(home);
         fno_agent::spawn_watch::settle_relayed(home, caller.as_deref(), agent_name, &t.host);
+    } else if fno_agent::spawn_watch::far_side_refused(code) {
+        fno_agent::spawn_watch::settle_unlaunched(home, agent_name, code);
     }
     fno_agent::spawn_promote::settle(lease.promotion.as_ref(), code, agent_name);
     if code == 0 && substrate == "bg" {
@@ -1390,14 +1399,6 @@ fn hold_daemon_spawn_gate(
     }
     drop(lease.roster_scope.take());
     gate_result.map_err(|refusal| {
-        // The caller holds this refusal, so the first-turn watch owes it no
-        // "stuck at gate" notice for the same launch.
-        fno_agent::spawn_watch::settle_gate_refusal(
-            home,
-            fno_agent::spawn_promote::caller_session_id(home).as_deref(),
-            agent_name,
-            &refusal,
-        );
         if let Some(receipt) = &refusal.receipt {
             println!("{receipt}");
         }
@@ -1616,7 +1617,10 @@ fn maybe_run_spawn(
     promotion: Option<&fno_agent::spawn_promote::Promotion>,
     spawn_timing: Option<&mut fno_agent::spawn_seam::SpawnTiming>,
 ) -> Option<i32> {
-    client_spawn(home, params, name, hold, promotion, spawn_timing).unwrap_or_else(Some)
+    client_spawn(home, params, name, hold, promotion, spawn_timing).unwrap_or_else(|code| {
+        fno_agent::spawn_watch::settle_unlaunched(home, name, code);
+        Some(code)
+    })
 }
 
 /// The client-side spawn, step by step. `Ok(None)` hands the spawn to the
@@ -2126,12 +2130,6 @@ fn run_spawn_gate(
     }) {
         Ok(g) => Ok(g),
         Err(refusal) => {
-            fno_agent::spawn_watch::settle_gate_refusal(
-                home,
-                fno_agent::spawn_promote::caller_session_id(home).as_deref(),
-                name,
-                &refusal,
-            );
             // One line by default; the receipt rides --json.
             if params.get("json_out").and_then(Value::as_bool) == Some(true) {
                 if let Some(receipt) = &refusal.receipt {

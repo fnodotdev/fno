@@ -1053,10 +1053,21 @@ pub fn run_guarded_pane(
     };
     let mut hold = match guard_client_spawn(params, name, &cwd, caller_session) {
         Ok(hold) => hold,
-        Err(code) => return code,
+        Err(code) => {
+            crate::spawn_watch::settle_unlaunched(
+                &crate::paths::AgentsHome::from_env(),
+                name,
+                code,
+            );
+            return code;
+        }
     };
     let code = launch();
     settle(&mut hold, code, name);
+    // A tab-cap refusal falls back to a thread in the same call, so its watch stays open.
+    if code != 0 && code != crate::pane_spawn::EXIT_PANE_TAB_FULL {
+        crate::spawn_watch::settle_unlaunched(&crate::paths::AgentsHome::from_env(), name, code);
+    }
     code
 }
 
@@ -1258,18 +1269,6 @@ pub fn guard_client_spawn(
         if let Some(remedy) = verdict.get("remedy").and_then(Value::as_str) {
             eprintln!("{remedy}");
         }
-        // The caller holds this refusal, so the first-turn watch owes it no
-        // gate notice for the same launch.
-        let reason = verdict
-            .pointer("/reason")
-            .and_then(Value::as_str)
-            .unwrap_or("refused");
-        crate::spawn_watch::settle_refused(
-            &crate::paths::AgentsHome::from_env(),
-            caller_session,
-            name,
-            reason,
-        );
         return Err(if exit == 0 { 2 } else { exit });
     }
     let text = |k: &str| verdict.get(k).and_then(Value::as_str).map(str::to_string);

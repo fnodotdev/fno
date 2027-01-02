@@ -357,12 +357,7 @@ fn a_head_with_no_adopt_and_no_live_worker_reads_as_a_missing_adopt() {
     assert_eq!(name, "first prompt");
 }
 
-#[test]
-fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = AgentsHome::at(temp.path().join("agents"));
-    let cwd = temp.path().to_string_lossy().into_owned();
-    let t0 = crate::claims::now_ms();
+fn unnamed_call(home: &AgentsHome, caller: &str, cwd: &str, at: i64) {
     let launch = Launch {
         harness: "claude".into(),
         resume: None,
@@ -371,35 +366,102 @@ fn a_brake_refusal_settles_its_watch_with_no_stuck_notice() {
         slot: None,
         provider: None,
         model: None,
-        cwd: cwd.clone(),
+        cwd: cwd.into(),
     };
-    crate::launch_record::write_record(home.root(), launch, "lead-1", Some("claude"), &cwd, t0)
+    crate::launch_record::write_record(home.root(), launch, caller, Some("claude"), cwd, at)
         .unwrap();
-    // The brake carries its reason in the event, never in a receipt.
-    let refusal = crate::spawn_gate::Refusal::code(crate::spawn_gate::EXIT_FLEET_STOP)
-        .ev("reason", json!("machine-runaway"));
-    settle_gate_refusal(&home, Some("lead-1"), "x", &refusal);
+}
 
-    let mut sent = 0;
-    let mut deliver = |_: &[String], _: &str| {
-        sent += 1;
+#[test]
+fn a_refused_unnamed_retry_closes_its_watch_and_the_launch_keeps_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    let mut notices: Vec<String> = Vec::new();
+    let mut deliver = |argv: &[String], _: &str| {
+        notices.push(argv.get(7).cloned().unwrap_or_default());
         (0, "accepted-new-turn".to_string(), String::new())
     };
+
+    // The refused call and its retry: each is settled as it returns.
+    unnamed_call(&home, "lead-1", &cwd, t0);
+    settle_refused(&home, Some("lead-1"), "", "no_wait");
+    unnamed_call(&home, "lead-1", &cwd, t0 + 7_000);
+    settle_refused(&home, Some("lead-1"), "", "no_wait");
+    // The real launch, and a hung call from another caller.
+    unnamed_call(&home, "lead-1", &cwd, t0 + 25_000);
+    unnamed_call(&home, "lead-2", &cwd, t0 + 26_000);
+    run_pass_with(&home, t0 + 30_000, &mut deliver, &no_roster).unwrap();
+
+    // The native lane's named record of the launch folds into its own watch.
+    let launch = Launch {
+        harness: "claude".into(),
+        resume: None,
+        name: Some("w".into()),
+        node: None,
+        slot: None,
+        provider: None,
+        model: None,
+        cwd: cwd.clone(),
+    };
+    crate::launch_record::write_record(
+        home.root(),
+        launch,
+        "lead-1",
+        Some("claude"),
+        &cwd,
+        t0 + 40_000,
+    )
+    .unwrap();
+    let transcript = temp.path().join("w.jsonl");
+    std::fs::write(
+        &transcript,
+        format!(
+            "{}\n{}\n",
+            json!({"type": "user", "timestamp": stamp(t0 + 50_000)}),
+            json!({"type": "assistant", "timestamp": stamp(t0 + 60_000)}),
+        ),
+    )
+    .unwrap();
+    let mut row = RegistryEntry::new(
+        Some("w-session".into()),
+        Lineage::captured((
+            Some("lead-1".into()),
+            Some("claude".into()),
+            Some(cwd.clone()),
+        )),
+    );
+    row.name = "w".into();
+    row.harness = Some("claude".into());
+    row.substrate = Some("thread".into());
+    row.created_at = stamp(t0 + 45_000);
+    row.transcript_path = Some(transcript.to_string_lossy().into_owned());
+    state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
+    run_pass_with(&home, t0 + 90_000, &mut deliver, &no_roster).unwrap();
     run_pass_with(&home, t0 + DEADLINE_MS + 60_000, &mut deliver, &no_roster).unwrap();
-    assert_eq!(sent, 0, "a refused call raises no stuck notice");
+
+    assert_eq!(notices, ["lead-2"], "only the hung call alerts");
     let watches: Vec<Watch> = std::fs::read_dir(watch_dir(&home))
         .unwrap()
         .flatten()
         .filter_map(|e| read(&e.path()).ok().flatten())
         .collect();
-    let [watch] = watches.as_slice() else {
-        panic!("one watch expected, got {}", watches.len());
-    };
-    assert!(watch.closed);
-    assert_eq!(
-        watch.answered.as_deref(),
-        Some("refused at the gate (machine-runaway)")
+    let refused: Vec<_> = watches
+        .iter()
+        .filter(|w| w.closed && w.name.is_none())
+        .collect();
+    assert!(
+        refused
+            .iter()
+            .all(|w| w.answered.as_deref() == Some("refused at the gate (no_wait)")),
+        "{refused:?}"
     );
+    let launched = watches
+        .iter()
+        .find(|w| w.name.as_deref() == Some("w"))
+        .unwrap();
+    assert_eq!(launched.called_at_ms, t0 + 25_000);
 }
 
 #[test]
@@ -503,4 +565,76 @@ fn a_pre_adopt_exit_names_the_roster_reading_and_the_logs_command() {
     let (name, evidence) = stage(&watch, None, None, Some(&gone));
     assert_eq!(name, "adopt");
     assert!(evidence.contains("holds no row"), "{evidence}");
+}
+
+fn open_watch_callers(home: &AgentsHome) -> usize {
+    crate::launch_record::records(home.root(), 0).len()
+}
+
+#[test]
+fn a_refused_relay_then_a_good_one_each_close_their_own_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    unnamed_call(&home, "lead-1", &cwd, t0);
+    unnamed_call(&home, "lead-1", &cwd, t0 + 37_000);
+    // The refused start ran at t0+1s, while only its own record existed.
+    settle_pending(
+        &home,
+        Some("lead-1"),
+        "",
+        Some(t0 + 1_000),
+        "refused".into(),
+    );
+    assert_eq!(open_watch_callers(&home), 1);
+    settle_pending(
+        &home,
+        Some("lead-1"),
+        "",
+        Some(t0 + 38_000),
+        "relayed".into(),
+    );
+    assert_eq!(
+        open_watch_callers(&home),
+        0,
+        "the good start closes its own"
+    );
+}
+
+#[test]
+fn two_parallel_relays_close_one_record_each_whatever_order_they_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    unnamed_call(&home, "lead-1", &cwd, t0);
+    unnamed_call(&home, "lead-1", &cwd, t0 + 1_000);
+    // The later call finishes first: it closes the newer record, not the older.
+    settle_pending(
+        &home,
+        Some("lead-1"),
+        "",
+        Some(t0 + 1_500),
+        "relayed".into(),
+    );
+    let left = crate::launch_record::records(home.root(), 0);
+    let [(_, older)] = left.as_slice() else {
+        panic!("one record expected, got {}", left.len());
+    };
+    assert_eq!(older.launched_at_ms, t0);
+    settle_pending(&home, Some("lead-1"), "", Some(t0 + 500), "relayed".into());
+    assert_eq!(open_watch_callers(&home), 0);
+}
+
+#[test]
+fn only_a_far_side_refusal_closes_a_relay_watch() {
+    assert!(far_side_refused(2));
+    assert!(far_side_refused(96));
+    for unknown in [0, 1, 124, 137, 255] {
+        assert!(
+            !far_side_refused(unknown),
+            "exit {unknown} leaves the launch unknown"
+        );
+    }
 }
