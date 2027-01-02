@@ -111,7 +111,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_CODEX_BIN` | rs | Overrides the codex CLI the readiness and upgrade paths resolve, for private roots and tests; PATH order otherwise. |
 | `FNO_CODEX_INTERRUPT_BOUND_MS` | rs | unclear: crates/fno-agent/src/runtime/codex_thread.rs:80 |
 | `FNO_CODEX_SESSIONS_DIR` | rs | Overrides the codex sessions root the announce status scan reads. |
-| `FNO_CODEX_VERSION` | rs | Pins the codex version the hook-trust gate reads, so tests and private roots skip the `codex --version` probe. |
+| `FNO_CODEX_VERSION` | rs | Pins the codex version the sandbox profile and socket checks read, so tests and private roots skip the `codex --version` probe. |
 | `FNO_CONFIG` | rs | Names the one config file the accounts records loader reads, in place of the layered walk: crates/fno-agent/src/spawn/accounts/records.rs:779 |
 | `FNO_CONFIG_LOCK_TIMEOUT` | rs | Seconds `fno config set` waits for the config file lock before it refuses; unset waits without bound. The a2a first-use persist sets it. |
 | `FNO_CONFIG_SEARCH_ROOT` | rs | Test-only bound on config discovery, read by the Rust readers (`within_search_ceiling`); the test env sets it to the scratch roots. |

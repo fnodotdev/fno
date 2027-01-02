@@ -18,6 +18,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
+* A Codex worker that fno starts runs only hooks you approved, as a thread, a pane or a one-time worker. Until you approve the fno hooks, a Codex worker does not start. The refusal names the command: `fno doctor --codex-hooks --fix`. If a hook in the project waits for review, a Codex pane does not start or resume there. A project you marked untrusted gets the same refusal. It names what to review. A thread or a one-time worker starts there with those hooks off. A pane start keeps your trust mark.
+
 * After fno update, run fno restart once, not fno restart --mux, which ends live mux sessions. Your agents keep running.
 
 * Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.

@@ -38,10 +38,7 @@ The verified payload preserves one loaded set of:
 - commands from `commands/`
 - plugin-bundled Codex lifecycle hooks through `hooks/codex-hooks.json`
 
-Codex treats plugin hooks as untrusted until you approve them. Approve the footnote
-hooks when prompted. `SessionStart` injects project vision, `fno whoami`, worktree
-hygiene, and setup nudges through `hookSpecificOutput.additionalContext`; the other
-packaged hooks provide the supported target-loop and safety lifecycle described below.
+Codex treats every hook as untrusted until you approve it, and a worker that fno starts runs only approved hooks. When Codex prompts you, approve the footnote hooks. A pane start refuses in a project whose hooks wait for review, or that you marked untrusted, and names what to review. A thread or a one-time worker starts there with those hooks off. `SessionStart` injects project vision, `fno whoami`, worktree hygiene, and setup nudges through `hookSpecificOutput.additionalContext`. The other packaged hooks provide the supported target-loop and safety lifecycle described below.
 
 At start, a Codex session pins its hooks to one plugin version folder. An fno update deletes the old folder, so each hook in a session that was already open then exits 127. Each command in `hooks/codex-hooks.json` carries a tail that turns exit 127 into a warning. The warning names the hook and the path it tried to run. That tells a deleted plugin folder from any other missing command. That hook did not run, so a gate among them is off until you start a new session. Every other exit code passes through unchanged.
 
@@ -108,9 +105,9 @@ A Claude session that started on the Codex cache keeps loading it. Claude Code w
 
 Every 5 minutes the daemon compares the installed bundle and its trust rows with what it last saw. If they changed, it asks the running Codex whether it still trusts the hooks. A refusal that still stands on the next pass sends one mail to the head lead from `fno/codex-trust`. The daemon never refreshes the trust itself, because that approves a change nobody read. If Codex does not answer, it asks again on the next pass.
 
-A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config gives the thread the hook-trust bypass, codex memory off, and every plugin but one fno off. Whichever fno client loads the thread, its fno hooks run and its turn reports reach the daemon. A session a person joined by hand carries origin operator, and keeps its own hook review. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
+A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config turns codex memory off, and every plugin but one fno. Whichever fno client loads the thread, its approved fno hooks run and its turn reports reach the daemon. A session a person joined by hand carries origin operator, and keeps its own hook review. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
 
-fno launches Codex workers with the hook-trust bypass. A spawn that runs without it refuses while Codex refuses any fno hook in the installed copy, and names `fno doctor --codex-hooks --fix`. That is codex under 0.148.0 or of unknown version, or `bypass_hook_trust=false`. A status read such as `fno doctor` never starts the Codex daemon.
+While Codex refuses any fno hook in the installed copy, every Codex spawn refuses too, and names `fno doctor --codex-hooks --fix`. A status read such as `fno doctor` never starts the Codex daemon.
 
 The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 

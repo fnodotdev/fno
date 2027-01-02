@@ -44,6 +44,56 @@ pub(crate) enum MuseRevival {
     AlreadyLive,
 }
 
+/// A member to ask the resume door about, see `Core::members_to_ask`.
+type AskedMember = (String, String, String, String, bool);
+
+/// The members the resume door refuses, and what it says about those that go
+/// on. For a crashed row no answer refuses too. All are asked at once: one
+/// silent codex takes most of the time the command waits for a reply.
+async fn ask_resume_door(
+    asked: Vec<AskedMember>,
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    use agent_actions::ResumeArgvError;
+    let unchecked = |why: &str| format!("{why}, so its hooks were not checked");
+    let (mut refused, mut notes) = (HashMap::new(), HashMap::new());
+    let mut set = tokio::task::JoinSet::new();
+    for (name, harness, session, cwd, crashed) in asked {
+        // What counts until its answer is in.
+        let none = "the resume check did not finish";
+        if crashed {
+            refused.insert(name.clone(), none.to_string());
+        } else {
+            notes.insert(name.clone(), unchecked(none));
+        }
+        set.spawn(async move {
+            let run = agent_actions::run_resume_argv(&harness, &session, &cwd, false);
+            (name, crashed, run.await)
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        let Ok((name, crashed, answer)) = joined else {
+            continue;
+        };
+        match answer {
+            Err(ResumeArgvError::Refused(why)) => {
+                refused.insert(name, why);
+            }
+            Err(ResumeArgvError::Unavailable(why)) if crashed => {
+                refused.insert(name, why);
+            }
+            Err(ResumeArgvError::Unavailable(why)) => {
+                notes.insert(name, unchecked(&why));
+            }
+            Ok((_, note)) => {
+                refused.remove(&name);
+                notes.remove(&name);
+                notes.extend(note.map(|note| (name, note)));
+            }
+        }
+    }
+    (refused, notes)
+}
+
 impl super::Core {
     /// The seat a resume takes: the placeholder shell a restart left for this
     /// worker, with its workspace, or a new tab of `sid`.
@@ -208,16 +258,17 @@ impl super::Core {
         // Every member re-seats a row that already held a seat, so no spawn
         // gate is asked: with no off-loop resolution owed (claude plans,
         // portal plans, muse revives), the apply runs now.
-        let crashed = self.crashed_non_claude(harness.as_deref(), member_session.as_deref());
+        let asked = self.members_to_ask(dry_run, harness.as_deref(), member_session.as_deref());
         if claude_names.is_empty()
             && portal_names.is_empty()
             && muse_names.is_empty()
-            && crashed.is_empty()
+            && asked.is_empty()
         {
             self.workspace_restore_apply(
                 dry_run,
                 harness,
                 member_session,
+                HashMap::new(),
                 HashMap::new(),
                 HashMap::new(),
                 reply,
@@ -227,17 +278,8 @@ impl super::Core {
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
             let mut plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
-            // A crashed non-claude row restores only when the resume door
-            // does not refuse it; no answer refuses too.
-            for (name, harness, session, cwd) in crashed {
-                use agent_actions::ResumeArgvError;
-                match agent_actions::run_resume_argv(&harness, &session, &cwd, false).await {
-                    Ok(_) => {}
-                    Err(ResumeArgvError::Refused(why) | ResumeArgvError::Unavailable(why)) => {
-                        plans.insert(name, Err(why));
-                    }
-                }
-            }
+            let (refused, notes) = ask_resume_door(asked).await;
+            plans.extend(refused.into_iter().map(|(name, why)| (name, Err(why))));
             // The muse revives shell in the same off-loop batch: each shells
             // `fno-agent resume` bounded, and the apply reads the verdicts
             // like the claude plans. A dry run owes no shells.
@@ -261,6 +303,7 @@ impl super::Core {
                     harness,
                     member_session,
                     plans,
+                    notes,
                     muse_results,
                     reply,
                 })
@@ -268,28 +311,71 @@ impl super::Core {
         });
     }
 
-    /// The non-claude candidates whose row a crash left behind, as (member,
-    /// harness, session, cwd).
-    fn crashed_non_claude(
+    /// The non-claude candidates the resume door answers for before a pane
+    /// opens, as (member, harness, session, cwd, crashed): each row a crash left
+    /// behind, and each codex member that gets a new pane, because its screen can
+    /// stop for a person. The cwd is the one [`super::Core::resume_one`] opens in.
+    /// A dry run asks about none: the door can start codex.
+    fn members_to_ask(
         &self,
+        dry_run: bool,
         harness: Option<&str>,
         member_session: Option<&str>,
-    ) -> Vec<(String, String, String, String)> {
+    ) -> Vec<AskedMember> {
+        if dry_run {
+            return Vec::new();
+        }
+        let receipts = crate::spawn_journal::scan_spawn_journal().receipts;
         self.targeted_restore_candidates(harness, member_session)
             .into_iter()
             .filter_map(|(name, member)| {
                 let harness = member
                     .harness
+                    .clone()
                     .filter(|h| h.as_harness() != Harness::Claude)?;
-                let session = member.harness_session_id?;
-                self.agents
+                let session = member.harness_session_id.clone()?;
+                let crashed = self.agents.iter().any(|a| {
+                    agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
+                });
+                let codex = harness.as_harness() == Harness::Codex
+                    && rebind_runtime_ready()
+                    && !self.member_has_pane(&name, &member);
+                if !crashed && !codex {
+                    return None;
+                }
+                let row = self
+                    .agents
                     .iter()
-                    .any(|a| {
-                        agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
-                    })
-                    .then(|| (name, harness, session, member.cwd.unwrap_or_default()))
+                    .find(|a| worker_registry_match(&member, a, &name));
+                let recorded = row
+                    .and_then(Self::worker_facts)
+                    .or_else(|| receipt_for_member(&receipts, &member).cloned())
+                    .map(|facts| facts.cwd)
+                    .filter(|cwd| !cwd.is_empty());
+                let sid = row
+                    .and_then(|row| self.thread_workspace(row))
+                    .or_else(|| self.session.find_by_cwd(recorded.as_deref()?))
+                    .unwrap_or(0);
+                let (cwd, _) = self.member_resume_cwd(sid, recorded.as_deref());
+                Some((name, harness, session, cwd, crashed))
             })
             .collect()
+    }
+
+    /// Whether a restore shows a pane the member already has, open or detached,
+    /// and so starts nothing.
+    fn member_has_pane(&self, name: &str, member: &crate::squad_store::StoredMember) -> bool {
+        let open = self
+            .unique_worker_pane_by_name(name)
+            .ok()
+            .flatten()
+            .is_some_and(|pane| {
+                self.panes.contains_key(&pane) && self.session.find_pane(pane).is_some()
+            });
+        open || matches!(
+            self.detached_pane_for_resume(name, Some(member)),
+            Ok(Some(_))
+        )
     }
 
     /// Registry muse thread rows the restore's muse pass owns: harness
@@ -322,12 +408,14 @@ impl super::Core {
     /// resolver's own reason - never a bare claude resume - and
     /// `reentry_verdict` is cleared around every attempt so one member's
     /// verdict can never leak into the next one's argv.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn workspace_restore_apply(
         &mut self,
         dry_run: bool,
         harness: Option<String>,
         member_session: Option<String>,
         mut plans: HashMap<String, Result<ReentryVerdict, String>>,
+        mut notes: HashMap<String, String>,
         muse_results: HashMap<String, Result<MuseRevival, String>>,
         reply: ControlReply,
     ) {
@@ -469,6 +557,7 @@ impl super::Core {
                 self.resume_one(&name, Some(member), RESTORE_CLIENT, (0, 0), dims, dry_run);
             self.staged_resume_argv = None;
             self.reentry_verdict = None;
+            let note = notes.remove(&name);
             let row = match outcome {
                 ResumeOutcome::Resumed {
                     pane,
@@ -476,17 +565,26 @@ impl super::Core {
                     tab,
                     notice,
                     ..
-                } => RestoreRow {
-                    member: name,
-                    harness: harness_name,
-                    squad,
-                    portal: None,
-                    outcome: "resumed".into(),
-                    pane: Some(pane),
-                    tab: Some(tab),
-                    reason: None,
-                    notice,
-                },
+                } => {
+                    // A restore at startup has no caller that reads the rows.
+                    if let Some(note) = &note {
+                        self.notice_all(format!("workspace restore: {name}: {note}"));
+                    }
+                    RestoreRow {
+                        member: name,
+                        harness: harness_name,
+                        squad,
+                        portal: None,
+                        outcome: "resumed".into(),
+                        pane: Some(pane),
+                        tab: Some(tab),
+                        reason: None,
+                        notice: note
+                            .into_iter()
+                            .chain(notice)
+                            .reduce(|all, line| format!("{all}; {line}")),
+                    }
+                }
                 ResumeOutcome::Focused { pane, squad, tab } => RestoreRow {
                     member: name,
                     harness: harness_name,

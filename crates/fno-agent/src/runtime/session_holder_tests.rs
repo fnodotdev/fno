@@ -40,6 +40,7 @@ fn ask(
             codex_loaded: &|| loaded.clone(),
             codex_holder: &|_| SessionHolder::NotHeld("none".into()),
             files_readable: &|_| true,
+            process_gone: &|_| false,
         },
     )
 }
@@ -58,6 +59,7 @@ fn ask_rollout(table: &[ProcRow], rollout: SessionHolder, readable: bool) -> Opt
             codex_loaded: &|| Ok(Vec::new()),
             codex_holder: &|_| rollout.clone(),
             files_readable: &|_| readable,
+            process_gone: &process_gone,
         },
     )
 }
@@ -99,11 +101,15 @@ fn every_way_of_not_knowing_refuses_and_only_an_empty_machine_allows() {
     assert!(ask("codex", false, &known, false, Err("rpc-error")).is_some());
     assert!(ask("codex", false, &known, false, Ok(vec![SID.into()])).is_some());
     // A server we cannot ask is left out only when the rollout read proves it.
-    let unknown = [me.clone(), row(21, "codex app-server --listen stdio://")];
+    let alive = std::process::id();
+    let unknown = [me.clone(), row(alive, "codex app-server --listen stdio://")];
     let free = || SessionHolder::NotHeld("none".into());
     assert_eq!(ask_rollout(&unknown, free(), true), None);
     assert!(ask_rollout(&unknown, free(), false).is_some());
     assert!(ask_rollout(&unknown, SessionHolder::Unmeasured("no lsof".into()), true).is_some());
+    // One that ended after the table was read holds nothing. No pid is this high.
+    let ended = [me.clone(), row(i32::MAX as u32, "codex app-server -c a=b")];
+    assert_eq!(ask_rollout(&ended, free(), false), None);
     let held = || SessionHolder::Held {
         pid: Some(21),
         proven: false,

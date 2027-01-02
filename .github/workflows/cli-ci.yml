@@ -141,7 +141,10 @@ jobs:
           npm install -g @openai/codex@0.180.0
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - name: A bounded codex worker runs a command
+      - name: Install tmux, the terminal of the pane worker
+        run: bash scripts/ci/apt-install.sh tmux
+
+      - name: A codex worker runs a command and only approved hooks
         env:
           FNO_REAL_CODEX_SANDBOX_TEST: "1"
         run: cargo test --locked --manifest-path crates/fno-agent/Cargo.toml --test codex_sandbox_real -- --nocapture --test-threads=1

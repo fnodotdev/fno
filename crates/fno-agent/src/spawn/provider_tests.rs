@@ -239,13 +239,8 @@ fn codex_sandbox_rows() {
     let argv = CodexProvider.create_argv(&ctx);
     assert!(argv.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
     assert!(!argv.iter().any(|a| a == "--sandbox"));
-    // Hook trust rides every posture, but only on a codex that ships the
-    // flag.
-    let trust = ["--dangerously-bypass-hook-trust".to_string()];
-    assert_eq!(crate::codex_ask::hook_trust_tokens(Some("0.162.0")), trust);
-    assert_eq!(crate::codex_ask::hook_trust_tokens(Some("0.148.0")), trust);
-    assert!(crate::codex_ask::hook_trust_tokens(Some("0.147.9")).is_empty());
-    assert!(crate::codex_ask::hook_trust_tokens(None).is_empty());
+    // No posture turns Codex's hook review off.
+    assert!(!argv.iter().any(|a| a.contains("hook")));
     // The env pin parses like the Python twin's regex.
     let pin = crate::codex_ask::pinned_version;
     assert_eq!(pin("0.148.0").as_deref(), Some("0.148.0"));

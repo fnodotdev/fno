@@ -2569,20 +2569,40 @@ async fn saved_thread_config_and_record(
     Ok((saved, record))
 }
 
-/// [`saved_thread_config_and_record`] without the record, for a caller that
-/// wants only the profile's pure definition.
+/// What a load for a provider action carries: the profile's definition and the
+/// worker's typed hook choice, which the server forgets with the thread.
 pub(crate) async fn saved_thread_config(
     thread_id: &str,
     cwd: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, &'static str> {
-    saved_thread_config_and_record(thread_id, cwd)
-        .await
-        .map(|(saved, _)| saved)
+    let (saved, record) = saved_thread_config_and_record(thread_id, cwd).await?;
+    let record = match record {
+        Some(record) => Some(record),
+        None => recorded_thread(thread_id).await?,
+    };
+    Ok(with_typed_hook_choice(record.as_ref(), saved))
+}
+
+/// `config` with the `bypass_hook_trust` that someone typed at the start of a
+/// spawned worker. Codex reviews the hooks of any other thread.
+fn with_typed_hook_choice(
+    record: Option<&ThreadRecord>,
+    config: Option<serde_json::Map<String, serde_json::Value>>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let typed = record
+        .filter(|record| record.settled.row.origin.as_deref() == Some("spawn"))
+        .and_then(|record| record.bypass_hook_trust.clone());
+    let Some(typed) = typed else {
+        return config;
+    };
+    let mut config = config.unwrap_or_default();
+    config.insert("bypass_hook_trust".to_string(), typed);
+    Some(config)
 }
 
 /// The config a mail or wake load carries. A spawn row's load is the row's
 /// bypass choice over the saved profile, under
-/// [`crate::codex_thread::worker_config`], so the loaded thread trusts fno's
+/// [`crate::codex_thread::worker_config`], so the loaded thread runs the
 /// hooks like one the driver started. A row alone is not a worker: a session
 /// a person joined by hand (origin operator) or one the healer adopted keeps
 /// today's frame, the saved profile and no more. A thread with neither a
@@ -2600,10 +2620,7 @@ async fn worker_load_config(
     }
     match record {
         Some(record) if is_spawn => {
-            let mut base = saved.cloned().unwrap_or_default();
-            if let Some(bypass) = record.bypass_hook_trust.clone() {
-                base.insert("bypass_hook_trust".to_string(), bypass);
-            }
+            let base = with_typed_hook_choice(Some(record), saved.cloned()).unwrap_or_default();
             let cwd = cwd.to_path_buf();
             tokio::task::spawn_blocking(move || {
                 Ok::<_, &'static str>(crate::codex_thread::worker_config(Some(&base), &cwd))

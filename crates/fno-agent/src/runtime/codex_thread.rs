@@ -250,33 +250,20 @@ pub fn thread_unarchive_request_json(id: u64, thread_id: &str) -> String {
 }
 
 /// Resume one exact thread for provider control without changing its model,
-/// sandbox, approval policy, or thread config. The hook-trust bypass still
-/// rides along: a resumed control thread must not lose the posture that lets
-/// its hooks run.
+/// sandbox, approval policy, or thread config. `saved` is what the server
+/// forgot with a thread that it dropped.
 pub(crate) fn thread_resume_control_request_json(
     id: u64,
     thread_id: &str,
     cwd: &Path,
     saved: Option<&serde_json::Map<String, Value>>,
 ) -> String {
-    thread_resume_control_request_json_with(id, thread_id, cwd, saved, thread_hook_trust_bypass())
-}
-
-/// The explicit form: tests pass the posture directly, since the version
-/// probe answers empty under test cfg by design.
-fn thread_resume_control_request_json_with(
-    id: u64,
-    thread_id: &str,
-    cwd: &Path,
-    saved: Option<&serde_json::Map<String, Value>>,
-    bypass: bool,
-) -> String {
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,
         "cwd": cwd,
     });
-    if let Some(config) = config_with_hook_trust_bypass(saved, bypass) {
+    if let Some(config) = saved.cloned() {
         params["config"] = Value::Object(config);
     }
     json!({
@@ -3197,33 +3184,6 @@ fn config_defines_mcp_server(text: &str, name: &str) -> bool {
     })
 }
 
-/// The hook-trust bypass posture the thread lane carries in its `config` map.
-///
-/// CLI lanes pass `--dangerously-bypass-hook-trust`; a daemon-hosted thread
-/// cannot take a flag, so the lane forwards the same `bypass_hook_trust`
-/// override codex exec itself forwards for a bypassed config. Without it a
-/// plugin update flips every fno hook to modified and an unattended worker
-/// runs with no fno hooks at all. Gated on the same codex version the CLI
-/// flag needs, so an older codex gets the byte-identical frame it parses.
-fn thread_hook_trust_bypass() -> bool {
-    !crate::codex_ask::hook_trust_flag().is_empty()
-}
-
-/// Merge the bypass into the caller's config. A caller-supplied
-/// `-c bypass_hook_trust=false` wins. `bypass: false` returns the input
-/// untouched, keeping absent and empty configs absent and empty.
-fn config_with_hook_trust_bypass(
-    config: Option<&serde_json::Map<String, Value>>,
-    bypass: bool,
-) -> Option<serde_json::Map<String, Value>> {
-    if !bypass || config.is_some_and(|config| config.contains_key("bypass_hook_trust")) {
-        return config.cloned();
-    }
-    let mut merged = config.cloned().unwrap_or_default();
-    merged.insert("bypass_hook_trust".to_string(), Value::Bool(true));
-    Some(merged)
-}
-
 /// A worker thread starts with codex memory off and every plugin but one fno
 /// off; a caller-supplied key wins.
 fn config_with_memories_off(
@@ -3240,16 +3200,14 @@ fn config_with_memories_off(
 }
 
 /// The config any fno client loads a worker thread with: the caller's base,
-/// the hook-trust bypass, memories and other plugins off, the MCP merge.
-/// `None` when nothing survives the empty filter, so a frame keeps no
-/// `config` key. Read off the async loop: it reads two config files, and the
-/// first call in a process runs `codex --version`.
+/// memories and other plugins off, the MCP merge. `None` when nothing survives
+/// the empty filter, so a frame keeps no `config` key. Read off the async loop:
+/// it reads two config files.
 pub(crate) fn worker_config(
     base: Option<&serde_json::Map<String, Value>>,
     cwd: &Path,
 ) -> Option<serde_json::Map<String, Value>> {
-    let config = config_with_hook_trust_bypass(base, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = config_with_memories_off(base.cloned());
     merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
         .filter(|config| !config.is_empty())
 }

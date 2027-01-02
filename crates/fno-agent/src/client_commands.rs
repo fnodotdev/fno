@@ -2179,6 +2179,12 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
     if !Path::new(cwd).is_dir() {
         return crate::resume_gate::gone_cwd_refusal(cwd, &name);
     }
+    if codex_terminal_exec {
+        if let Some(why) = crate::spawn::codex_folder_trust::resume_refusal(Path::new(cwd)) {
+            eprintln!("fno agent session resume: {why}");
+            return 2;
+        }
+    }
 
     // No resume route may wake a subject while its loop door is held.
     if let Some(code) =

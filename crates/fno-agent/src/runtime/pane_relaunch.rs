@@ -228,13 +228,11 @@ pub(crate) fn build_resume_argv_tokens_split(
             // codex's own session-directory offer is the one a human can take.
             if pin_cd {
                 let at = (1 + grant_len).min(argv.len());
-                argv.splice(at..at, ["--cd".to_string(), cwd.to_string()]);
+                let folder = crate::spawn::codex_folder_trust::real_folder(Path::new(cwd));
+                let folder = folder.to_string_lossy().into_owned();
+                argv.splice(at..at, ["--cd".to_string(), folder]);
             }
         }
-        // Hook trust is posture-free, so it rides every resume. It is a global,
-        // so it goes right after the binary, ahead of the grant, as in the
-        // Python twin.
-        argv.splice(1..1, crate::codex_ask::hook_trust_flag());
         argv.splice(1..1, crate::spawn::codex_blank_slate::plugin_off_for_user());
     }
     Some(argv)
@@ -299,6 +297,25 @@ fn pinned_folder(
         crate::reentry::REENTRY_REFUSED_EXIT
     })?;
     Ok(Some(folder))
+}
+
+/// `cwd`, or the refusal when Codex's screen would stop there for a person.
+/// The refused exit, and no other: the mux resumes on any other failure with a
+/// command of its own.
+fn reviewed_folder(harness: &str, cwd: Option<String>) -> Result<Option<String>, i32> {
+    let folder = cwd
+        .as_deref()
+        .filter(|cwd| !cwd.is_empty() && harness.as_harness() == Harness::Codex);
+    let refusal = folder
+        .map(Path::new)
+        .and_then(crate::spawn::codex_folder_trust::resume_refusal);
+    match refusal {
+        Some(why) => {
+            eprintln!("resume-argv: {why}");
+            Err(crate::reentry::REENTRY_REFUSED_EXIT)
+        }
+        None => Ok(cwd),
+    }
 }
 
 /// Say why a crashed pane row's session may not be resumed yet.
@@ -420,7 +437,8 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
             }
         }
     }
-    let cwd = match pinned_folder(harness, session_id, cwd, pin_cd) {
+    let cwd = pinned_folder(harness, session_id, cwd, pin_cd);
+    let cwd = match cwd.and_then(|cwd| reviewed_folder(harness, cwd)) {
         Ok(cwd) => cwd,
         Err(code) => return code,
     };

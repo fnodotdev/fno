@@ -1293,6 +1293,7 @@ fn run_workspace_restore_muse(
         harness: harness.map(str::to_string),
         member_session: None,
         plans: HashMap::new(),
+        notes: HashMap::new(),
         muse_results: muse,
         reply: tx,
     });
@@ -1521,6 +1522,7 @@ fn run_workspace_restore(core: &mut Core, dry_run: bool) -> Vec<RestoreRow> {
         harness: None,
         member_session: None,
         plans: HashMap::new(),
+        notes: [("t-codex-one".to_string(), "hooks not checked".to_string())].into(),
         muse_results: HashMap::new(),
         reply: tx,
     });
@@ -1624,6 +1626,16 @@ fn workspace_restore_member_rows() {
     assert_eq!(rows.len(), 1, "exactly the live worker is a candidate");
     assert_eq!(rows[0].member, "t-codex-one");
     assert_eq!(rows[0].outcome, "resumed", "{:?}", rows[0]);
+    // What the resume door said about the member reaches the person.
+    let shown = rows.iter().find_map(|row| row.notice.as_deref());
+    assert_eq!(shown, Some("hooks not checked"));
+    // Only the lines for the person do, and no other line takes their place.
+    let internal = "fno-agent: debug log: /x\nschema_version=9 min_writer_version=9\n";
+    assert_eq!(agent_actions::resume_notice(None, internal), None);
+    let said = agent_actions::resume_notice(None, &format!("{internal}hook check: none\n"));
+    assert_eq!(said.as_deref(), Some("hook check: none"));
+    let why = agent_actions::resume_failure(&format!("{internal}resume-argv: a hook\n"), "?");
+    assert_eq!(why, "resume-argv: a hook");
     let resumed_pane = rows[0].pane.expect("resumed row names its pane");
     let new_panes: Vec<u64> = core
         .panes
@@ -1656,6 +1668,7 @@ fn workspace_restore_member_rows() {
         harness: None,
         member_session: Some("different-session".into()),
         plans: HashMap::new(),
+        notes: HashMap::new(),
         muse_results: HashMap::new(),
         reply: tx,
     });
@@ -1765,6 +1778,27 @@ fn workspace_restore_member_rows() {
         1,
         "the dry run spawned nothing beyond the seed shell"
     );
+    // The whole command asks no resume door either, even for a crashed row: a
+    // question needs a runtime, and this test has none.
+    let _registry = RestoreRegistryRowsGuard;
+    let mut crashed = core.agents.clone();
+    for row in &mut crashed {
+        row.mux = Some(("main".into(), 900));
+    }
+    set_restore_registry_rows(crashed);
+    core.restored = true;
+    let (tx, rx) = tokio::sync::oneshot::channel::<ServerMsg>();
+    core.handle(CoreMsg::WorkspaceRestore {
+        dry_run: true,
+        harness: None,
+        member_session: None,
+        reply: tx,
+    });
+    let ServerMsg::WorkspaceRestored { rows } = rx.blocking_recv().unwrap() else {
+        panic!("restore receipt")
+    };
+    let outcomes: Vec<&str> = rows.iter().map(|row| row.outcome.as_str()).collect();
+    assert_eq!(outcomes, ["planned"], "{rows:?}");
     core.reap_pane(shell);
     let _ = std::fs::remove_dir_all(&cwd);
 
@@ -2056,6 +2090,7 @@ fn workspace_restore_portal_rows() {
         dry_run: false,
         harness: None,
         plans,
+        notes: HashMap::new(),
         member_session: None,
         muse_results: HashMap::new(),
         reply: tx,

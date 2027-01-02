@@ -751,6 +751,10 @@ fn a_codex_pane_comes_back_in_the_folder_of_its_session() {
         .env("PATH", &fixture.bins)
         .output()
         .unwrap();
+    // No codex answers here. The mux finds the line for the person by its mark.
+    let said = String::from_utf8_lossy(&mux.stderr);
+    let mark = "hook check: Codex gave no answer";
+    assert!(said.lines().any(|line| line.starts_with(mark)), "{said}");
     for line in [
         print(&["--print-command"]),
         String::from_utf8_lossy(&mux.stdout).into_owned(),

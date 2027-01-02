@@ -329,112 +329,35 @@ fn an_explicit_mcp_override_survives_the_default_disable() {
     );
 }
 
-/// AC1: a codex that ships hook trust gets `bypass_hook_trust` in the
-/// start frame's config map, and a caller-supplied key wins over the
-/// lane's posture (`-c bypass_hook_trust=false` stays false).
+/// Codex reviews the hooks of every thread fno starts or resumes: no frame says
+/// otherwise unless the operator typed it, and then it rides as typed.
 #[test]
-fn thread_start_frame_carries_hook_trust_bypass() {
-    let frame: Value = serde_json::from_str(&thread_start_request_with_options(
-        1,
-        std::path::Path::new("/tmp/w"),
-        None,
-        &CodexPosture::bounded(),
-        None,
-        config_with_hook_trust_bypass(None, true).as_ref(),
-        None,
-    ))
-    .unwrap();
-    assert_eq!(frame["params"]["config"]["bypass_hook_trust"], true);
-
-    let caller_false: serde_json::Map<String, Value> =
-        [("bypass_hook_trust".to_string(), Value::Bool(false))]
+fn a_thread_frame_leaves_hook_review_to_codex_unless_the_operator_typed_it() {
+    let cwd = std::path::Path::new("/tmp/w");
+    let posture = CodexPosture::bounded();
+    let typed: serde_json::Map<String, Value> =
+        [("bypass_hook_trust".to_string(), Value::Bool(true))]
             .into_iter()
             .collect();
-    let merged = config_with_hook_trust_bypass(Some(&caller_false), true).unwrap();
-    assert_eq!(merged["bypass_hook_trust"], Value::Bool(false));
-}
-
-/// AC1: the resume and provider-control resume frames carry the same
-/// bypass, so a plugin update never demotes an existing worker.
-#[test]
-fn resume_and_control_frames_carry_hook_trust_bypass() {
-    let frame: Value = serde_json::from_str(&thread_resume_request_with_options(
-        1,
-        "thread-b",
-        std::path::Path::new("/tmp/w"),
-        None,
-        &CodexPosture::bounded(),
-        config_with_hook_trust_bypass(None, true).as_ref(),
-        None,
-    ))
-    .unwrap();
-    assert_eq!(frame["params"]["config"]["bypass_hook_trust"], true);
-    let control: Value = serde_json::from_str(&thread_resume_control_request_json_with(
-        2,
-        "thread-b",
-        std::path::Path::new("/tmp/w"),
-        None,
-        true,
-    ))
-    .unwrap();
-    assert_eq!(control["params"]["config"]["bypass_hook_trust"], true);
-}
-
-/// AC2: an unknown codex version bypasses nothing, so no frame carries
-/// the bypass key and a caller's own config rides through untouched. The
-/// worker MCP disable still fills the absent names: the config param
-/// predates the supported codex floor, so the map is not a skew surface.
-#[test]
-fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
-    let caller_config = {
-        let mut map = serde_json::Map::new();
-        map.insert("model_reasoning_effort".to_string(), json!("high"));
-        map
-    };
-    let frame: Value = serde_json::from_str(&thread_start_request_with_options(
-        1,
-        std::path::Path::new("/tmp/w"),
-        None,
-        &CodexPosture::bounded(),
-        None,
-        config_with_hook_trust_bypass(None, false).as_ref(),
-        None,
-    ))
-    .unwrap();
-    // The bypass key is the protocol-skew surface, not the config map
-    // itself: the worker MCP disable fills the absent names on every
-    // frame, and the config param predates the supported codex floor.
-    assert!(frame["params"]["config"].get("bypass_hook_trust").is_none());
-    let resumed: Value = serde_json::from_str(&thread_resume_request_with_options(
-        1,
-        "thread-b",
-        std::path::Path::new("/tmp/w"),
-        None,
-        &CodexPosture::bounded(),
-        config_with_hook_trust_bypass(Some(&caller_config), false).as_ref(),
-        None,
-    ))
-    .unwrap();
-    assert_eq!(
-        resumed["params"]["config"]["model_reasoning_effort"],
-        "high"
-    );
-    assert!(resumed["params"]["config"]
-        .get("bypass_hook_trust")
-        .is_none());
-    let control =
-        thread_resume_control_request_json(2, "thread-b", std::path::Path::new("/tmp/w"), None);
+    for (config, wanted) in [(None, None), (Some(&typed), Some(true))] {
+        for request in [
+            thread_start_request_with_options(1, cwd, None, &posture, None, config, None),
+            thread_resume_request_with_options(1, "thread-b", cwd, None, &posture, config, None),
+            thread_resume_control_request_json(1, "thread-b", cwd, config),
+        ] {
+            let frame: Value = serde_json::from_str(&request).unwrap();
+            let said = frame.pointer("/params/config/bypass_hook_trust");
+            let said = said.and_then(Value::as_bool);
+            assert_eq!(said, wanted, "{request}");
+        }
+    }
+    let control = thread_resume_control_request_json(2, "thread-b", cwd, None);
     let expected = json!({
         "id": 2,
         "method": "thread/resume",
-        "params": {
-            "threadId": "thread-b",
-            "excludeTurns": true,
-            "cwd": "/tmp/w",
-        }
-    })
-    .to_string();
-    assert_eq!(control, expected);
+        "params": {"threadId": "thread-b", "excludeTurns": true, "cwd": "/tmp/w"},
+    });
+    assert_eq!(serde_json::from_str::<Value>(&control).unwrap(), expected);
 }
 
 #[test]

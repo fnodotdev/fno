@@ -149,38 +149,23 @@ pub fn lean_worker_flags() -> Vec<String> {
     vec!["-c".to_string(), format!("{WORKER_MEMORIES_KEY}=false")]
 }
 
-/// First codex that ships `--dangerously-bypass-hook-trust`; an older clap
-/// parser rejects the unknown flag and aborts the spawn.
-const HOOK_TRUST_FLAG_MIN_VERSION: &str = "0.148.0";
-
-/// `--dangerously-bypass-hook-trust` for every fno-launched codex worker:
-/// codex 0.148+ skips a new or changed hook until a human trusts it, and a
-/// plugin install never trusts, so a worker would run without fno's guards and
-/// Stop hook. Only hook review is skipped; sandbox and approval stay as the
-/// posture set them. Valid on `codex`, `exec`, `exec resume` and `resume`.
-/// The thread lane carries the same posture as the `bypass_hook_trust`
-/// config override (`codex_thread::config_with_hook_trust_bypass`).
-pub fn hook_trust_flag() -> Vec<String> {
-    hook_trust_tokens(installed_codex_version().as_deref())
-}
-
 /// The version of the codex every argv here launches; `None` when unknown.
 pub(crate) fn installed_codex_version() -> Option<String> {
     // `FNO_CODEX_VERSION` pins the answer, and the Python twin reads the same
     // key, so a run that sets it gets one argv from both runtimes. Empty
-    // means unknown, so a version-gated flag is omitted.
+    // means unknown.
     if let Ok(pinned) = std::env::var("FNO_CODEX_VERSION") {
         return pinned_version(&pinned);
     }
     // Unit tests swap fake codex binaries onto PATH, and the probe below is
     // cached once per process, so a probe here would make exact-argv tests
-    // depend on test order. `hook_trust_tokens` carries the logic under test.
+    // depend on test order.
     if cfg!(test) {
         return None;
     }
     // The bare PATH `codex` is what every argv here launches, not
     // `FNO_CODEX_BIN`. Only an answer is cached: a probe that timed out on a
-    // loaded machine must not strip the flag for the life of the daemon.
+    // loaded machine must not read as unknown for the life of the daemon.
     static INSTALLED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     match INSTALLED.get() {
         Some(version) => Some(version.clone()),
@@ -198,19 +183,6 @@ pub(crate) fn pinned_version(raw: &str) -> Option<String> {
             (parts.len() >= 3 && parts[..3].iter().all(|p| !p.is_empty()))
                 .then(|| parts[..3].join("."))
         })
-}
-
-pub(crate) fn hook_trust_tokens(installed: Option<&str>) -> Vec<String> {
-    let supported = installed
-        .and_then(|v| {
-            crate::codex_daemon_readiness::compare_versions(v, HOOK_TRUST_FLAG_MIN_VERSION)
-        })
-        .is_some_and(|order| order != std::cmp::Ordering::Less);
-    if supported {
-        vec!["--dangerously-bypass-hook-trust".to_string()]
-    } else {
-        vec![]
-    }
 }
 
 /// Build the create argv: `codex exec --json -C <cwd> --skip-git-repo-check <sandbox> <full_prompt>`.
@@ -278,7 +250,6 @@ pub fn build_argv_create(
         argv.push(format!("model_reasoning_effort={effort}"));
     }
     argv.extend(sandbox_flag(yolo));
-    argv.extend(hook_trust_flag());
     argv.extend(lean_worker_flags());
     // Fenced `--` tokens the operator typed (codex maps -c/--config and
     // --add-dir here), before the prompt fence like every other flag.
@@ -315,7 +286,6 @@ pub fn build_argv_resume(
         "--skip-git-repo-check".to_string(),
     ]);
     argv.extend(sandbox_flag_resume(yolo));
-    argv.extend(hook_trust_flag());
     argv.extend(lean_worker_flags());
     if !yolo {
         argv.extend(crate::provider::codex_sandbox_config_args_resume(cwd));
