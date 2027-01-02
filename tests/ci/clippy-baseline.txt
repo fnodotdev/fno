@@ -9682,7 +9682,6 @@ crates/fno-agent/src/spawn/harness_commands_tests.rs	clippy::indexing_slicing	ag
 crates/fno-agent/src/spawn/harness_commands_tests.rs	clippy::indexing_slicing	assert!(caps.native_verb_meta["/clear"].risk.is_guarded());
 crates/fno-agent/src/spawn/harness_matrix.rs	clippy::indexing_slicing	["absent", "unmeasured", "capable", "native"][state].to_string()
 crates/fno-agent/src/spawn/harness_matrix.rs	clippy::let_underscore_must_use	let _ = std::fs::create_dir_all(parent);
-crates/fno-agent/src/spawn/harness_matrix.rs	clippy::too_many_lines	pub fn render_matrix(contract: &HarnessContract, roster: &[String]) -> String {
 crates/fno-agent/src/spawn/harness_roster_tests.rs	clippy::indexing_slicing	let derived = payload["spawn"].as_array().expect("spawn is a list");
 crates/fno-agent/src/spawn/harness_roster_tests.rs	clippy::indexing_slicing	let rendered: Vec<&str> = payload["spawn"]
 crates/fno-agent/src/spawn/keeper_spawn_tests.rs	clippy::indexing_slicing	Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -13306,7 +13305,6 @@ crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	assert_eq!(written[
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	assert_eq!(written["model"], "opus");
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	claimed.then(|| Claim::Home(args[1..].to_vec()))
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	for a in &args[2..] {
-crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	for a in &args[3..] {
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	let claimed = args[1..].iter().any(|a| match a.to_str() {
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	let context_audit = args[1..]
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	let forbidden = args[1..].iter().any(|a| {

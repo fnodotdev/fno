@@ -230,6 +230,16 @@ An undeclared harness gets a mux pane, a registry row, a name and mail by pane-s
 
 Capability lookups answer "undeclared" by name (`harness_map.capabilities_or_undeclared`). The strict reader `capabilities()` still raises for the same name, so nothing silently inherits claude's defaults. The one value that is a default rather than a measurement is `submit_keys=enter`: a harness that submits on something else produces a visibly unsubmitted pane, which mux reports, never a wrong answer attributed to the worker.
 
+## Running the acceptance cells
+
+`fno doctor harness <name> --live --home <dir>` runs one harness in a prepared test home. The home holds one harness, one login, a clone of a throwaway repository and a `probe-home.toml` marker. The marker names `project`, `repo`, `task` (a node id in that home) and `stand_in`, with optional `spend_limit_usd`, `time_limit_min` and `compact_command`. The last one is what the run mails the lead to compact it, `/compact` by default. The command refuses your own home, a folder without the marker and a home whose graph holds another project.
+
+It writes `<dir>/receipt.json`. Copy that file to `docs/harnesses/runs/<name>.json` and regenerate the pages with `fno doctor harness-matrix --write`. A receipt holds versions, a date, a model name and fixed words, never a host, path or account.
+
+With `stand_in = true` the run does the load cells and the scripted lead steps. With a real model it does the task and the lead steps only.
+
+Each cell passes on a fact read after the run starts. A load fact is the skill body in the session's transcript. A work fact comes from a store or GitHub: a session row, a `termination` event, a review attestation at the pull request head, a lead check-in. The agent's own words never count. The [command matrix](harnesses/command-matrix.md) prints `loads`, `works`, `fails: <reason>` or `no run`. A stand-in model never prints `works`.
+
 ## Correcting a row, and probing it
 
 The table is measured at release time, and a harness newer than its fno drifts it. A row can be corrected by config alone, no code change. Declare a `[harness.<name>]` block in your own `~/.fno/config.toml`. A project file does not change a row. The merge covers the whole row per field, config winning. Every key the override carries must already exist on the bundled row. An unknown key is refused, the bundled row is kept, and the refusal is named. So a typo in one harness's block never un-configures another. The shallow lane keys `[harness.<name>.attach]` and `[harness.<name>.resume]` keep working and land on the nested resume forms. Pane attach and resume read the merged row. Dispatch reads the bundled row.

@@ -143,6 +143,44 @@ fn a_need_with_no_receipt_renders_unmeasured_not_native() {
     )
     .unwrap();
     let roster = vec!["claude".to_string()];
-    let page = render_command_matrix(&contract, &roster, skills.path()).unwrap();
-    assert!(page.contains("| lead | spawn | unmeasured |"), "{page}");
+    let runs = skills.path().join("runs");
+    let page = render_command_matrix(&contract, &roster, skills.path(), &runs).unwrap();
+    assert!(
+        page.contains("| lead | spawn | unmeasured, no run |"),
+        "{page}"
+    );
+    assert!(page.contains("| role: lead | loop | no run |"), "{page}");
+
+    // A stand-in receipt proves a load and never work.
+    std::fs::create_dir(&runs).unwrap();
+    std::fs::write(
+        runs.join("claude.json"),
+        r#"{"harness":"claude","harness_version":"2.1.0","fno_version":"0.0.25","platform":"linux-arm64","date":"day-one","model":"stand","stand_in":true,"cells":[{"cell":"lead","verdict":"pass"}]}"#,
+    )
+    .unwrap();
+    let page = render_command_matrix(&contract, &roster, skills.path(), &runs).unwrap();
+    assert!(
+        page.contains("| lead | spawn | unmeasured, loads (2.1.0, day-one) |"),
+        "{page}"
+    );
+    assert!(!page.contains("works ("), "{page}");
+}
+
+#[test]
+fn a_receipt_with_an_unknown_field_or_reason_refuses_and_names_both() {
+    let runs = tempfile::tempdir().unwrap();
+    let base = r#""harness":"pi","harness_version":"1.0","fno_version":"0.0.25","platform":"linux-arm64","date":"day-one","model":"m","stand_in":true"#;
+    for (body, field) in [
+        (format!(r#"{{{base},"cells":[],"host":"x"}}"#), "host"),
+        (
+            format!(r#"{{{base},"cells":[{{"cell":"think","verdict":"fail","reason":"tired"}}]}}"#),
+            "reason",
+        ),
+    ] {
+        std::fs::write(runs.path().join("pi.json"), body).unwrap();
+        let why = fno_agent::harness_runs::load_runs(runs.path())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("pi.json") && why.contains(field), "{why}");
+    }
 }

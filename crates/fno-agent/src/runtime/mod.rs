@@ -116,6 +116,8 @@ pub mod grok_store;
 pub mod harness_beat;
 pub mod harness_daemon;
 pub mod harness_reader;
+pub mod harness_runs;
+pub mod harness_runs_lead;
 pub mod headless_exit_notice;
 pub mod headless_exit_watch;
 pub mod headless_row;

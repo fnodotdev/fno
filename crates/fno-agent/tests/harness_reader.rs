@@ -8,6 +8,8 @@ use fno_agent::harness_reader::{
     isolated_provider_config, isolation_line, probe_route_args, probe_substrate, retry_marker,
     rubric_failure, wait_for_ci_cell, LineVerdict,
 };
+use fno_agent::harness_runs::{budget_stop, check_home, target_load, Reason, TaskFacts};
+use fno_agent::harness_runs_lead::compaction_step;
 use std::time::Duration;
 
 fn decl(kind: &str, authority: &str, pattern: &str, control: &str) -> ProbeDecl {
@@ -303,4 +305,53 @@ fn a_refused_leaked_or_all_skip_live_run_fails_and_a_dry_run_does_not() {
     assert_eq!(rubric_failure(&report(false, vec![skip])), None);
     let clean = report(true, vec![isolation_line(true, Some(true))]);
     assert_eq!(rubric_failure(&clean), None);
+}
+
+#[test]
+fn a_run_refuses_the_callers_home_and_an_unprepared_folder() {
+    let own = tempfile::tempdir().unwrap();
+    let why = check_home(own.path(), own.path()).unwrap_err().to_string();
+    assert!(why.contains("your own home"), "{why}");
+    let bare = tempfile::tempdir().unwrap();
+    let why = check_home(bare.path(), own.path()).unwrap_err().to_string();
+    assert!(why.contains("marker"), "{why}");
+    assert!(std::fs::read_dir(bare.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn a_home_without_plugin_files_fails_target_at_its_start() {
+    assert_eq!(target_load(false, false, false), Some(Reason::TargetStart));
+    assert_eq!(target_load(true, true, true), None);
+}
+
+#[test]
+fn a_worker_with_no_pull_request_fails_target_ship_and_worker() {
+    let facts = TaskFacts::default();
+    assert!(facts.target().is_some());
+    assert!(facts.ship().is_some());
+    assert!(facts.worker().is_some());
+}
+
+#[test]
+fn only_a_real_compaction_passes_the_compaction_step() {
+    let role = "You still hold the role; compaction dropped the rules.";
+    let resumed = format!("{{\"type\":\"user\"}}\n{role}\n");
+    assert!(!compaction_step(&resumed, 1, 2));
+    let compacted = format!("{{\"subtype\":\"compact_boundary\"}}\n{role}\n");
+    assert!(compaction_step(&compacted, 1, 2));
+    assert!(!compaction_step(&compacted, 1, 1), "no second check-in");
+}
+
+#[test]
+fn a_spent_or_unreadable_budget_stops_the_next_cell() {
+    let (now, limit) = (Duration::from_secs(1), Duration::from_secs(60));
+    assert_eq!(
+        budget_stop(Some(3.0), false, 3.0, now, limit),
+        Some(Reason::SpendLimit)
+    );
+    assert_eq!(budget_stop(None, false, 3.0, now, limit), None);
+    assert_eq!(
+        budget_stop(None, true, 3.0, now, limit),
+        Some(Reason::SpendUnreadable)
+    );
 }

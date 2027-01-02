@@ -12,37 +12,41 @@ A cell is a projection, never a fresh measurement. The rule, in order:
 2. `command_surface = "refused"`: `absent`. Dispatch refuses to render any command there.
 3. Otherwise start at `native` and take the worst declared need, ordered absent < unmeasured < capable < native. The loop need reads the refusal: loop_participation `extension` with an empty loop_extension renders `absent` with the refusal quoted below, because dispatch refuses to loop there - measured absence, not capable.
 
+A cell of one of the seven main skills carries a second part, read from the harness's receipt under [runs/](runs/): `loads` (the skill reached the session, with a stand-in model), `works` (a real model finished the step), `fails: <reason>`, or `no run`. Both `loads` and `works` carry the harness version and the date. Every other row is declared only.
+
 | command | needs | claude | codex | gemini | agy | opencode | pi | omp | hermes | openclaw | cursor-agent | grok | zcode | footnote | muse |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| agent | spawn | unmeasured | unmeasured | `absent` | native | unmeasured | native | unmeasured | `unmeasured` | `unmeasured` | unmeasured | native | native | unmeasured | unmeasured |
-| blueprint | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| decide | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| design-critic | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| dnd | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| execute | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| fix | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| fno-app | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| fno-me | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| groom | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| growth-launch | subagent_dispatch | unmeasured | unmeasured | `absent` | unmeasured | unmeasured | unmeasured | unmeasured | `unmeasured` | `unmeasured` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
-| harness-commands | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| lead | loop, spawn | unmeasured | unmeasured | `absent` | native | unmeasured | native | unmeasured | `unmeasured` | `unmeasured` | absent | absent | absent | unmeasured | absent |
-| mail | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| persona-review | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| review | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| setup | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| ship | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| ship-docs | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| talk | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| target | loop | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | absent | absent | absent | native | absent |
-| tdd | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| test-audit | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| think | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| triage | subagent_dispatch | unmeasured | unmeasured | `absent` | unmeasured | unmeasured | unmeasured | unmeasured | `unmeasured` | `unmeasured` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
-| using-fno | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| verify-footnotes | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| vision | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| visual-log-reader | claude | native | absent | `absent` | absent | absent | absent | absent | `unmeasured` | `unmeasured` | absent | absent | absent | absent | absent |
+| agent (declared only) | spawn | unmeasured | unmeasured | `absent` | native | unmeasured | native | unmeasured | `unmeasured` | `unmeasured` | unmeasured | native | native | unmeasured | unmeasured |
+| blueprint | - | native, no run | native, no run | `absent` | native, no run | native, no run | native, no run | native, no run | `unmeasured`, no run | `unmeasured`, no run | native, no run | native, no run | native, no run | native, no run | native, no run |
+| decide (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| design-critic (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| dnd (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| execute (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| fix (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| fno-app (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| fno-me (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| groom (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| growth-launch (declared only) | subagent_dispatch | unmeasured | unmeasured | `absent` | unmeasured | unmeasured | unmeasured | unmeasured | `unmeasured` | `unmeasured` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
+| harness-commands (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| lead | loop, spawn | unmeasured, no run | unmeasured, no run | `absent` | native, no run | unmeasured, no run | native, no run | unmeasured, no run | `unmeasured`, no run | `unmeasured`, no run | absent | absent | absent | unmeasured, no run | absent |
+| mail (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| persona-review (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| review | - | native, no run | native, no run | `absent` | native, no run | native, no run | native, no run | native, no run | `unmeasured`, no run | `unmeasured`, no run | native, no run | native, no run | native, no run | native, no run | native, no run |
+| setup (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| ship | - | native, no run | native, no run | `absent` | native, no run | native, no run | native, no run | native, no run | `unmeasured`, no run | `unmeasured`, no run | native, no run | native, no run | native, no run | native, no run | native, no run |
+| ship-docs (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| talk (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| target | loop | native, no run | native, no run | `absent` | native, no run | native, no run | native, no run | native, no run | `unmeasured`, no run | `unmeasured`, no run | absent | absent | absent | native, no run | absent |
+| tdd (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| test-audit (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| think | - | native, no run | native, no run | `absent` | native, no run | native, no run | native, no run | native, no run | `unmeasured`, no run | `unmeasured`, no run | native, no run | native, no run | native, no run | native, no run | native, no run |
+| triage (declared only) | subagent_dispatch | unmeasured | unmeasured | `absent` | unmeasured | unmeasured | unmeasured | unmeasured | `unmeasured` | `unmeasured` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
+| using-fno (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| verify-footnotes | - | native, no run | native, no run | `absent` | native, no run | native, no run | native, no run | native, no run | `unmeasured`, no run | `unmeasured`, no run | native, no run | native, no run | native, no run | native, no run | native, no run |
+| vision (declared only) | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| visual-log-reader (declared only) | claude | native | absent | `absent` | absent | absent | absent | absent | `unmeasured` | `unmeasured` | absent | absent | absent | absent | absent |
+| role: worker | loop | no run | no run | not offered | no run | no run | no run | no run | not offered | not offered | not offered | not offered | not offered | no run | not offered |
+| role: lead | loop | no run | no run | not offered | no run | no run | no run | no run | not offered | not offered | not offered | not offered | not offered | no run | not offered |
 
 The loop refusals the matrix quotes:
 

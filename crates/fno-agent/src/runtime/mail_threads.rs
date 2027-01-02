@@ -1563,7 +1563,7 @@ fn transcript_activity(
 /// A claude session's dollars through the daemon's own fold: the main
 /// transcript plus its subagents, with 1h cache writes at their own rate.
 /// The row and this modal then read one number.
-fn transcript_cost(sid: &str, harness: &str) -> Option<f64> {
+pub(crate) fn transcript_cost(sid: &str, harness: &str) -> Option<f64> {
     if harness.as_harness() != Harness::Claude && !harness.is_empty() {
         return None;
     }
@@ -1580,7 +1580,7 @@ fn transcript_cost(sid: &str, harness: &str) -> Option<f64> {
 
 /// The session's cost from the graph's node_costs rows; null when the
 /// session has no rows (SUM over none is NULL) or any read fails.
-fn ledger_cost(sid: &str) -> Option<f64> {
+pub(crate) fn ledger_cost(sid: &str) -> Option<f64> {
     let db = crate::state_layout::place(&crate::backlog::settings::state_dir()?, "graph.db");
     let conn = crate::store_conn::open_read(&db).ok()?;
     conn.busy_timeout(std::time::Duration::from_secs(2)).ok()?;

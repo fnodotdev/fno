@@ -141,7 +141,7 @@ fn basic_help(words: &[&str]) -> Option<String> {
             return Some(crate::cli_args::render_path_help(&[*command]));
         }
         ["doctor", "harness", "--help" | "-h"] => {
-            return Some("Usage: fno doctor harness <harness> [options]\n\nProbe a harness and report its readiness.\n".into());
+            return Some("Usage: fno doctor harness <harness> [options]\n\nProbe a harness and report its readiness.\n\nOptions:\n  --live        Run the journey against the real harness.\n  --home <dir>  With --live: run the skill and role cells in a prepared test home.\n  --json        Print the report as JSON.\n".into());
         }
         ["doctor", "intel", "--help" | "-h"] => {
             return Some(
