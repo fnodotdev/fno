@@ -1370,6 +1370,7 @@ fn a_merge_hold_stands_quiet_recovery_down() {
     // (settled, red) is the stored status; None is no stored status.
     let read = |row: &Value, stored: Option<(bool, bool)>, label: bool| {
         let rows = PassRows(std::slice::from_ref(row));
+        let rested = true;
         let facts = |_| {
             stored.map(|(settled, red)| CachedFacts {
                 head: "h".into(),
@@ -1378,7 +1379,7 @@ fn a_merge_hold_stands_quiet_recovery_down() {
                 world: String::new(),
             })
         };
-        merge_hold(row, &rows, facts, |_| label)
+        merge_hold(row, &rows, rested, facts, |_| label)
     };
     let green = Some((true, false));
     let held = node(json!({"dispatch_hold": hold}));
@@ -1402,6 +1403,39 @@ fn a_merge_hold_stands_quiet_recovery_down() {
     assert_eq!(read(&held, Some((false, false)), true), None, "unsettled");
     assert_eq!(read(&node(json!({"status": "done"})), green, true), None);
     assert_eq!(read(&node(json!({"pr_number": null})), green, true), None);
+    // Only a turn the worker ended by itself reads as nothing left to do.
+    let rested = |rows: &[&str]| {
+        let path = plan_dir.path().join("transcript.jsonl");
+        std::fs::write(&path, rows.join("\n")).unwrap();
+        tail(&path, None).unwrap().rested()
+    };
+    let stamp = r#""timestamp":"2026-12-27T00:00:00Z""#;
+    let ended = format!(
+        r#"{{"type":"assistant",{stamp},"message":{{"stop_reason":"end_turn","content":[]}}}}"#
+    );
+    let cut_off = format!(r#"{{"type":"assistant",{stamp},"message":{{"content":[]}}}}"#);
+    let open_call = format!(
+        r#"{{"type":"assistant",{stamp},"message":{{"stop_reason":"end_turn","content":[{{"type":"tool_use","id":"t1"}}]}}}}"#
+    );
+    let revived = format!(r#"{{"type":"user",{stamp},"message":{{"content":[]}}}}"#);
+    assert!(rested(&[&ended]), "the specimen: an ended turn");
+    let trailer = format!(r#"{{"type":"system","subtype":"turn_duration",{stamp}}}"#);
+    let attached = format!(r#"{{"type":"attachment",{stamp}}}"#);
+    assert!(
+        rested(&[&ended, &attached, &trailer]),
+        "the rows a real turn leaves after its end keep it ended"
+    );
+    assert!(!rested(&[&cut_off]), "a turn cut off mid-way");
+    assert!(!rested(&[&open_call]), "a call still open");
+    assert!(!rested(&[&ended, &revived]), "work resumed after the turn");
+    let done = format!(r#"{{"type":"event_msg",{stamp},"payload":{{"type":"task_complete"}}}}"#);
+    let begun = format!(r#"{{"type":"event_msg",{stamp},"payload":{{"type":"task_started"}}}}"#);
+    let errored = format!(
+        r#"{{"type":"event_msg",{stamp},"payload":{{"type":"task_complete","error":"x"}}}}"#
+    );
+    assert!(rested(&[&begun, &done]), "a completed codex turn");
+    assert!(!rested(&[&done, &begun]), "a codex turn begun again");
+    assert!(!rested(&[&begun, &errored]), "a failed codex turn");
     // The ladder holds once per hold, then acts again once it lifts.
     let mut skip = None;
     let (decision, emit_now) = stand_down(Action::Recover, Some("dispatch-hold:x-h"), &mut skip);
@@ -1451,10 +1485,11 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     // re-reads the listing: the memo resets with every seam change.
     let mut pass = QuietPass::new(&home, &[]).unwrap();
     let mut episode = Episode::default();
+    let tail = Tail::default();
     // The wait holds the ladder: no nudge, resume or help, one skip row.
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(held, Action::Wait, "a prompt a person owns holds the seat");
     assert_eq!(skips(&home), 1, "one quiet_worker_skip names the wait");
@@ -1466,7 +1501,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     // The same wait on the next pass is silent: the skip is persisted.
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(held, Action::Wait);
     assert_eq!(skips(&home), 1, "an unchanged wait emits no second skip");
@@ -1474,7 +1509,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(None));
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(
         held,
@@ -1489,7 +1524,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(held, Action::Wait);
     assert_eq!(skips(&home), 2, "each new wait emits once");
@@ -1499,7 +1534,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     });
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(
         held,

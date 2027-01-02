@@ -105,9 +105,20 @@ pub(super) struct Tail {
     read: bool,
     pub(super) touched: i64,
     open_calls: Vec<OpenCall>,
+    /// The newest turn closed by itself: a Claude assistant row stopped on
+    /// `end_turn`, or a Codex `task_complete`. Any later row, or a row of
+    /// any other shape, reads false.
+    ended: bool,
 }
 
 impl Tail {
+    /// The worker's last turn ended by itself with no call open and no
+    /// failure: it has nothing left to do, so a merge hold may stand its
+    /// recovery down. A worker cut off mid-turn reads false.
+    fn rested(&self) -> bool {
+        self.ended && !self.failed && self.open_calls.is_empty()
+    }
+
     /// True while an open tool call has not yet passed its own timeout. The
     /// call's timeout is its bound: past it, the call is stale, and the
     /// ladder reads the worker quiet again.
@@ -150,6 +161,8 @@ struct ToolItem {
 #[derive(Deserialize)]
 struct ToolMessage {
     content: Option<Vec<ToolItem>>,
+    #[serde(default, deserialize_with = "crate::lenient_de::opt_string")]
+    stop_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +242,23 @@ fn fold_tool_calls(
     }
 }
 
+/// Fold one transcript row into `ended`: the newest turn-closing row wins.
+fn fold_turn_end(row: &Value, kind: &str, event: &str, ended: &mut bool) {
+    if kind == "assistant" {
+        let stop = ToolRow::deserialize(row)
+            .ok()
+            .and_then(|r| r.message)
+            .and_then(|m| m.stop_reason);
+        *ended = stop.as_deref() == Some("end_turn");
+    } else if event == "task_complete" {
+        *ended = true;
+    } else if matches!(kind, "user" | "tool" | "response_item")
+        || matches!(event, "task_started" | "item_completed")
+    {
+        *ended = false;
+    }
+}
+
 pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
     let mut file = std::fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -264,6 +294,7 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
             .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
             .map(|t| t.timestamp());
         fold_tool_calls(&row, payload, event, timestamp, &mut out.open_calls);
+        fold_turn_end(&row, kind, event, &mut out.ended);
         if event == "task_started" {
             out.failed = false;
             out.started_at = timestamp.or(out.started_at);
@@ -479,16 +510,19 @@ impl RowLookup for PassRows<'_> {
 
 /// Why a worker with nothing left to do sits under a merge hold, or `None`.
 /// A hold counts only on an open node with a bound PR whose newest stored
-/// status is settled with no fixable red: a lead sets a node hold while the
-/// worker still builds, so the hold alone proves nothing. A failed status,
+/// status is settled with no fixable red, and whose last turn ended by
+/// itself: a lead sets a node hold while the worker still builds, and a
+/// green PR can belong to a worker that died mid-turn, so the hold alone
+/// proves nothing. A failed status,
 /// node or label read is no hold, and recovery runs as before.
 fn merge_hold(
     row: &Value,
     rows: &impl RowLookup,
+    rested: bool,
     facts: impl FnOnce(u64) -> Option<CachedFacts>,
     label: impl FnOnce(u64) -> bool,
 ) -> Option<String> {
-    if closed(row).is_some() {
+    if !rested || closed(row).is_some() {
         return None;
     }
     let pr = crate::lenient_de::parse::<BoundPr>(row).pr_number?;
@@ -1308,6 +1342,7 @@ impl<'a> QuietPass<'a> {
         let decision = self.shield(
             QuietWorker { entry, sid, node },
             &mut episode,
+            &tail,
             path.as_deref(),
             decision,
         )?;
@@ -1414,12 +1449,13 @@ impl<'a> QuietPass<'a> {
     }
     /// The merge hold on the worker's bound PR, read only on a tick the
     /// ladder wants to act. A failed read of any kind is no hold.
-    fn hold_reading(&self, entry: &RegistryEntry, node: &str) -> Option<String> {
+    fn hold_reading(&self, entry: &RegistryEntry, node: &str, tail: &Tail) -> Option<String> {
         let rows = PassRows(self.rows);
         let cwd = Path::new(&entry.cwd);
         merge_hold(
             rows.row(node)?,
             &rows,
+            tail.rested(),
             |pr| crate::pr_status::cache::cached_facts(cwd, pr, None),
             |pr| crate::pr_admission::hold_label_live("gh", cwd, pr),
         )
@@ -1450,6 +1486,7 @@ impl<'a> QuietPass<'a> {
         &mut self,
         worker: QuietWorker<'_>,
         episode: &mut Episode,
+        tail: &Tail,
         path: Option<&Path>,
         decision: Action,
     ) -> Result<Action, QuietActionError> {
@@ -1476,7 +1513,7 @@ impl<'a> QuietPass<'a> {
                 .map_err(|e| e.to_string())?;
         }
         let held = matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help)
-            .then(|| self.hold_reading(entry, node))
+            .then(|| self.hold_reading(entry, node, tail))
             .flatten();
         let (decision, skip_reason) = stand_down(decision, held.as_deref(), &mut episode.hold_skip);
         if let Some(reason) = skip_reason {
