@@ -69,3 +69,15 @@ fn operator_capture_reads_the_depth_object_past_a_preamble() {
         .unwrap()
         .contains("no depth key"));
 }
+
+#[test]
+fn a_local_window_fires_only_on_the_capacity_branch() {
+    let at = |used: u64| Probe {
+        used_pct: Some(60),
+        used_tokens: Some(used),
+        window_tokens: Some(262_144),
+        band: String::new(),
+    };
+    assert!(!at(162_144).fire(40).0, "100K free is past no trigger");
+    assert!(at(192_144).fire(40).0, "70K free is the capacity branch");
+}

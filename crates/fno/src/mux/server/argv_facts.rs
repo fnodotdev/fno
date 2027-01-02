@@ -94,7 +94,7 @@ fn claude_token_index(argv: &[String]) -> Option<usize> {
 /// them never meets the classifier on its own commands. The machine
 /// config's `allow_rules.default = false` opt-out drops the rows, as it does for
 /// every other spawn lane. Claude Code still applies deny and ask first.
-fn pane_settings_blob(theme: &str) -> String {
+fn pane_settings_blob(theme: Option<&str>, cwd: &std::path::Path) -> String {
     let opted_out = crate::config_defaults::lookup_value(
         Some(&crate::config_defaults::global_config_path()),
         None,
@@ -102,25 +102,39 @@ fn pane_settings_blob(theme: &str) -> String {
     )
     .and_then(|v| v.as_bool())
         == Some(false);
-    if opted_out {
-        return serde_json::json!({ "theme": theme }).to_string();
+    let mut root = serde_json::Map::new();
+    if let Some(theme) = theme {
+        root.insert("theme".into(), serde_json::json!(theme));
     }
-    serde_json::json!({
-        "theme": theme,
-        "permissions": { "allow": crate::must_enable::shipped().claude() },
-    })
-    .to_string()
+    let mut env = serde_json::Map::new();
+    fno_agent::spawn::auto_compact::AutoCompact::for_launch_in(None, cwd)
+        .write_into(&mut env, &mut root);
+    if !env.is_empty() {
+        root.insert("env".into(), serde_json::Value::Object(env));
+    }
+    if !opted_out {
+        root.insert(
+            "permissions".into(),
+            serde_json::json!({ "allow": crate::must_enable::shipped().claude() }),
+        );
+    }
+    serde_json::Value::Object(root).to_string()
 }
 
-/// Add the Claude Code theme and fno's allow rows to a claude launch:
-/// `--settings {"theme":..,"permissions":..}`
+/// Add the Claude Code theme (when one resolves), the auto-compact switch and
+/// fno's allow rows to a claude launch:
+/// `--settings {"theme":..,"autoCompactEnabled":..,"permissions":..}`
 /// right after the command token, so a trailing `--` seed stays the prompt.
 /// Left alone when the argv is not claude, already names a settings file (a
 /// second flag would let the theme blob win and drop the user's file), or
 /// runs `claude attach`: attach ignores `--settings` ("extra arguments
 /// ignored"), and the attached view takes the theme the background session
 /// was launched with.
-pub(super) fn with_claude_theme(argv: &mut Vec<String>, theme: &str) {
+pub(super) fn with_claude_theme(
+    argv: &mut Vec<String>,
+    theme: Option<&str>,
+    cwd: &std::path::Path,
+) {
     let Some(at) = claude_token_index(argv) else {
         return;
     };
@@ -131,7 +145,7 @@ pub(super) fn with_claude_theme(argv: &mut Vec<String>, theme: &str) {
         return;
     }
     argv.insert(at + 1, "--settings".to_string());
-    argv.insert(at + 2, pane_settings_blob(theme));
+    argv.insert(at + 2, pane_settings_blob(theme, cwd));
 }
 
 /// The argv index where the `env(1)` `NAME=VALUE` assignment run begins:

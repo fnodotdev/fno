@@ -8,7 +8,7 @@
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Flags that name the session or the way it starts. The relaunch sets its own.
 const SESSION_FLAGS: &[&str] = &[
@@ -93,10 +93,62 @@ pub(crate) fn flag_value<'a>(flags: &'a [String], flag: &str) -> Option<&'a str>
 /// flag has one value and the launch one permission mode. `keep_route` is true
 /// only when `saved` is the launch that goes back on its own route.
 pub(crate) fn with_saved_flags(
-    mut launch: Vec<String>,
+    launch: Vec<String>,
     saved: &[String],
     keep_route: bool,
 ) -> Vec<String> {
+    with_saved_flags_at(
+        launch,
+        saved,
+        keep_route,
+        &crate::claude_ask::claude_plugin_root_noted,
+    )
+}
+
+/// A saved `--plugin-dir` whose folder no longer holds a plugin (an update
+/// moved the stage, or a Codex cache path) is swapped for `root()`, or
+/// dropped when no root resolves. A live one is kept.
+fn live_plugin_dirs(saved: &[String], root: &dyn Fn() -> Option<PathBuf>) -> Vec<String> {
+    let dead = |dir: &str| {
+        !Path::new(dir)
+            .join(".claude-plugin")
+            .join("plugin.json")
+            .is_file()
+    };
+    let mut out = Vec::with_capacity(saved.len());
+    let mut tokens = saved.iter();
+    while let Some(token) = tokens.next() {
+        let inline = token.strip_prefix("--plugin-dir=");
+        if token != "--plugin-dir" && inline.is_none() {
+            out.push(token.clone());
+            continue;
+        }
+        let dir = match inline {
+            Some(dir) => dir.to_string(),
+            None => match tokens.next() {
+                Some(dir) => dir.clone(),
+                None => break,
+            },
+        };
+        if !dead(&dir) {
+            out.push("--plugin-dir".to_string());
+            out.push(dir);
+        } else if let Some(live) = root() {
+            out.push("--plugin-dir".to_string());
+            out.push(live.to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
+fn with_saved_flags_at(
+    mut launch: Vec<String>,
+    saved: &[String],
+    keep_route: bool,
+    root: &dyn Fn() -> Option<PathBuf>,
+) -> Vec<String> {
+    let saved = live_plugin_dirs(saved, root);
+    let saved = saved.as_slice();
     let own: Vec<String> = launch
         .iter()
         .filter_map(|token| flag_name(token).map(str::to_string))

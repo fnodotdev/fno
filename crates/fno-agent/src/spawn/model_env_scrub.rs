@@ -242,6 +242,7 @@ pub fn scrub_onto(cmd: &mut std::process::Command, overlay: &[(&str, &str)]) {
 pub fn write_scrub_settings(
     dropped: &[(String, String)],
     allow: &[String],
+    cwd: &std::path::Path,
 ) -> std::io::Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -251,6 +252,8 @@ pub fn write_scrub_settings(
         env.insert(key.clone(), serde_json::Value::String(String::new()));
     }
     let mut payload_doc = serde_json::Map::new();
+    crate::spawn::auto_compact::AutoCompact::for_launch_in(None, cwd)
+        .write_into(&mut env, &mut payload_doc);
     payload_doc.insert("env".to_string(), serde_json::Value::Object(env));
     payload_doc.insert("autoMemoryEnabled".to_string(), serde_json::json!(false));
     payload_doc.insert(

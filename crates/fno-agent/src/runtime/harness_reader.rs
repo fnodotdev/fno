@@ -1703,6 +1703,22 @@ pub fn transport_doors(args: &[String]) -> i32 {
     }
 }
 
+/// The auto-compact resolution for the default config dir and for each
+/// claude account's own config dir.
+fn print_auto_compact() {
+    use crate::spawn::auto_compact::{auto_compact_choice, AutoCompact};
+    for line in AutoCompact::for_launch(None).report_lines() {
+        println!("{line}");
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for dir in crate::accounts::claude_config_dirs(&cwd) {
+        let got = auto_compact_choice(Some(&dir), &cwd, &|k| std::env::var(k).ok());
+        for line in got.report_lines() {
+            println!("account {}: {line}", dir.display());
+        }
+    }
+}
+
 fn print_human(harness: &str, mode: &str, report: &serde_json::Value) {
     if mode == "fields" {
         if let Some(error) = report.get("error").and_then(|e| e.as_str()) {
@@ -1746,6 +1762,9 @@ fn print_human(harness: &str, mode: &str, report: &serde_json::Value) {
         "fno doctor harness {harness} ({})",
         if live { "live" } else { "dry run" }
     );
+    if harness == "claude" {
+        print_auto_compact();
+    }
     for line in report
         .get("lines")
         .and_then(|l| l.as_array())
