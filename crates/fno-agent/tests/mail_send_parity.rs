@@ -519,7 +519,9 @@ case "$1 $2 $3" in
     if [ "$3" = codex ]; then echo "${STUB_INJECT_CODEX:-$miss}"; else echo "${STUB_INJECT_CLAUDE:-$miss}"; fi
     exit 0 ;;
   "agent session resume"*) exit "${STUB_RESUME_EXIT:-1}" ;;
-  "mux pane read") echo '{"text": "ready"}'; exit 0 ;;
+  "mux pane read")
+    case "$*" in *--json*) echo '{"text": "ready"}' ;; *) echo ready ;; esac
+    exit 0 ;;
 esac
 exec "$STUB_REAL" "$@""#;
 

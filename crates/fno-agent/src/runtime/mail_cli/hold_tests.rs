@@ -19,7 +19,8 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         .unwrap();
         let rows = [
             json!({"id":"fmail-0123456789ab", "to":sid, "from":"lead", "kind":"send", "body":"seen"}),
-            json!({"id":"fmail-111111111111", "to":sid, "from":"lead", "kind":"send", "body":"new"}),
+            // Sent to the worker's name: the writer stores the session id in `to`.
+            json!({"id":"fmail-111111111111", "to":sid, "to_kind":"name", "from":"lead", "kind":"send", "body":"control: new"}),
         ];
         std::fs::write(
             bus.join("messages.jsonl"),
@@ -30,8 +31,86 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         struct ReleaseCount {
             held_count: usize,
         }
-        let result: ReleaseCount = serde_json::from_value(release(sid, 0)).unwrap();
+        let result: ReleaseCount = serde_json::from_value(release(sid, 0, true).0).unwrap();
         assert_eq!(result.held_count, 1);
+
+        // A try that read not-confirmed types once: no retry types its rows
+        // again. A miss that typed nothing retries.
+        let new = [rows[1].clone()];
+        settle_miss(sid, &new, Some("user-typing"));
+        settle_miss(sid, &new, Some("session-store-unreadable"));
+        assert!(crate::mail_inflight::parked(sid).is_empty());
+
+        // Only a record or the harness's queue retires a row. Bytes with
+        // neither, sent or left in the composer, are not confirmed.
+        let queued = DeliveryState::Parked {
+            where_: Parked::HarnessQueue,
+        };
+        assert_eq!(proof_of(&queued), Ok(()));
+        for unproven in [
+            DeliveryState::Injected,
+            DeliveryState::Parked {
+                where_: Parked::Composer,
+            },
+        ] {
+            let not_confirmed = Err(Some("not-confirmed".to_string()));
+            assert_eq!(proof_of(&unproven), not_confirmed);
+        }
+
+        settle_miss(sid, &new, Some("not-confirmed"));
+        for _ in 0..3 {
+            let again: ReleaseCount = serde_json::from_value(release(sid, 0, false).0).unwrap();
+            assert_eq!(again.held_count, 0);
+        }
+        let msgs = read_bus(&bus);
+        std::fs::create_dir_all(bus.join("control-pending")).unwrap();
+        std::fs::write(bus.join("control-pending").join(format!("{sid}.flag")), "").unwrap();
+        assert!(crate::mail_control_drain::drain(&bus, sid)
+            .is_none_or(|l| !l.ids.iter().any(|id| id == "fmail-111111111111")));
+
+        // With no digest on record the next prompt prints it, one time.
+        let drain = || crate::mail_notify_self::pending(&bus, &msgs, sid, &projects, &[], false);
+        let first = drain();
+        assert!(first.lines.join("\n").contains("fmail-111111111111"));
+        crate::mail_notify_self::acknowledge(&bus, &msgs, &first);
+        assert!(!drain().lines.join("\n").contains("fmail-111111111111"));
+
+        // A digest submitted late is the prompt itself: ack, print nothing.
+        settle_miss(sid, &new, Some("not-confirmed"));
+        let token = crate::numbers::mail_token_read("fmail-111111111111");
+        let late = format!("Mail: 1 held messages · sent 13:23 · held 3m\n`@lead · {token}`\nhi");
+        ack_submitted(&bus, sid, &late);
+        assert!(crate::mail_inflight::parked(sid).is_empty());
+
+        // A hold the person set keeps a parked row; one the conversation
+        // armed, as any typed line does, still prints it.
+        let prompt_under = |set_by| {
+            settle_miss(sid, &new, Some("not-confirmed"));
+            let length = chrono::Duration::minutes(10);
+            put_hold(sid, length, true, set_by, "test").unwrap();
+            let mut out = Vec::new();
+            crate::mail_notify_self::notify_to(&bus, sid, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(prompt_under(SetBy::User), "");
+        assert!(prompt_under(SetBy::Conversation).contains("fmail-111111111111"));
+
+        // A digest on record names the rows it carried, whatever the harness:
+        // a try that read not-confirmed is never typed twice.
+        let rollout = home.join("rollout.jsonl");
+        let digest = "2 held messages · sent 13:23 · held 3m\n`@lead · fmail-7`\ndid you get fmail-99?\n`w x2, newest 1m, ids fmail-8,fmail-9`";
+        let seen = json!({"type":"user", "message":"`@lead · fmail-5`\nread elsewhere"});
+        let typed = json!({"type":"response_item", "text": digest});
+        std::fs::write(&rollout, format!("{seen}\n{typed}\n")).unwrap();
+        let ids = ["fmail-5", "fmail-7", "fmail-8", "fmail-9", "fmail-99"].map(String::from);
+        let mut found: Vec<String> = typed_in_digest(&rollout, &ids).into_iter().collect();
+        found.sort();
+        assert_eq!(found, ["fmail-7", "fmail-8", "fmail-9"]);
+        // The same digest steered onto one line names the same mail.
+        let flat = digest.replace('\n', " ");
+        assert_eq!(named_in(&[&flat], &ids).len(), 3);
+        // A person's word sent right behind the closing fold line changes nothing.
+        assert_eq!(named_in(&[&format!("{digest}ok")], &ids).len(), 3);
     });
 }
 

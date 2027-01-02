@@ -865,7 +865,7 @@ fn keep_reason(full_id: &str, asker: &str, answer_to: Option<&str>) -> Option<St
     let now = chrono::Utc::now();
     if crate::mail_hold::holds_unsent_text(full_id, now) {
         return Some(format!(
-            "not delivered: {asker}'s prompt line holds unsent text, the answer is queued on the bus"
+            "not delivered: {asker}'s prompt line holds unsent text, the answer is queued on the bus and arrives only after the next message sent in its window"
         ));
     }
     // Only a hold with an end keeps an answer. A bus-only row has none, and

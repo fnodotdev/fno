@@ -84,6 +84,8 @@ fn the_arm_door_refuses_an_unknown_session_and_writes_nothing() {
     seed_registry_row("worker", SID);
     let code = run_mail_hold(&["--session".into(), OTHER.into(), "--on".into()]);
     assert_eq!(code, 3, "an unknown session refuses like --off");
+    let code = run_mail_hold(&["--session".into(), OTHER.into()]);
+    assert_eq!(code, 3, "the bare conversation arm refuses it too");
     assert!(stored_hold(tmp.path(), OTHER).is_none());
 }
 

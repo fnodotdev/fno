@@ -143,6 +143,24 @@ impl TurnText {
         }
     }
 
+    /// The hold-release digest: many headed messages under one `Mail: <n> held messages` line, so it has no single header of its own.
+    pub fn held_release(digest: &str) -> Result<TurnText, TurnError> {
+        let first = digest.lines().next().unwrap_or_default();
+        let counted = first.split_once(" held messages · ").is_some_and(|(n, _)| {
+            n.strip_prefix("Mail: ")
+                .unwrap_or(n)
+                .parse::<usize>()
+                .is_ok()
+        });
+        if !counted {
+            return Err(TurnError::Forges {
+                field: "header",
+                value: first.to_string(),
+            });
+        }
+        Ok(TurnText(digest.to_string()))
+    }
+
     /// A stored turn read back (a bus row's body, for a retry). It parses only when its first line is a header the checks accept.
     pub fn parse(stored: &str) -> Result<TurnText, TurnError> {
         let (line, body) = stored.split_once('\n').unwrap_or((stored, ""));
@@ -268,6 +286,18 @@ mod tests {
             assert!(
                 TurnText::parse(stored).is_err(),
                 "{stored:?} must not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_release_digest_is_a_turn_and_a_bare_body_is_not() {
+        let digest = "2 held messages · sent 13:23 · held 3m\n`@a · fmail-1`\nhi";
+        assert_eq!(TurnText::held_release(digest).unwrap().as_str(), digest);
+        for text in ["just a body", "some held messages · later", ""] {
+            assert!(
+                TurnText::held_release(text).is_err(),
+                "{text:?} must refuse"
             );
         }
     }

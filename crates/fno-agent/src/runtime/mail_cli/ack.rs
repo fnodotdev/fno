@@ -110,6 +110,7 @@ pub fn run_ack(args: &[String]) -> i32 {
                 .is_some_and(|p| p <= target_pos)
         })
         .collect();
+    let parked = crate::mail_inflight::parked(name);
 
     match advance_cursor(&bus, &msgs, name, msg_id) {
         Ok(true) => {
@@ -124,6 +125,12 @@ pub fn run_ack(args: &[String]) -> i32 {
         Err(error) => {
             eprintln!("error: could not write cursor for '{name}': {error}");
             return 1;
+        }
+    }
+    // An ack also settles the rows a release typed without proof.
+    for id in &parked {
+        if pos.get(id.as_str()).is_some_and(|p| *p <= target_pos) {
+            crate::mail_inflight::unpark(name, id);
         }
     }
     0

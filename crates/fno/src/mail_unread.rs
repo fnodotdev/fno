@@ -70,7 +70,14 @@ fn parse(args: &[String]) -> Parsed {
     Parsed::Read { name, json }
 }
 
-/// Run the leaf. `None` means the argv needs fno-agent (`--mine`).
+/// A session id as a name. Its inbox can hold rows a release typed without
+/// proof, which fno-agent keeps and lists past the cursor.
+fn is_session(name: &str) -> bool {
+    name.starts_with("ses_") || (name.len() == 36 && name.matches('-').count() == 4)
+}
+
+/// Run the leaf. `None` means the argv needs fno-agent (`--mine`, or a
+/// session's inbox).
 pub fn run(args: &[String]) -> Option<i32> {
     match parse(args) {
         Parsed::Mine => None,
@@ -79,6 +86,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             print!("{HELP}");
             Some(0)
         }
+        Parsed::Read { name, .. } if is_session(&name) => None,
         Parsed::Read { name, json } => Some(list(&name, json)),
     }
 }

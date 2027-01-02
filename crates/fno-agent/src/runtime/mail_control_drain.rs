@@ -126,6 +126,8 @@ pub(crate) fn unread_messages_excluding<'a>(
             .position(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()))
     });
     let withdrawn = withdrawn_ids(msgs);
+    // A row typed without proof it landed is never printed by a second lane.
+    let parked = crate::mail_inflight::parked(name);
     deduped
         .iter()
         .enumerate()
@@ -134,7 +136,10 @@ pub(crate) fn unread_messages_excluding<'a>(
                 && m.get("to").and_then(Value::as_str) == Some(name)
                 && deliverable(m)
                 && m.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    !id.is_empty() && !withdrawn.contains(id) && !superseded.contains(id)
+                    !id.is_empty()
+                        && !withdrawn.contains(id)
+                        && !superseded.contains(id)
+                        && !parked.contains(id)
                 })
                 && !excluded_sender(m, exclude_from)
         })
@@ -687,6 +692,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let mut ids: Vec<String> = Vec::new();
     for form in &forms {
         let cursor = read_cursor(bus_dir, form);
+        let parked = crate::mail_inflight::parked(form);
         let mut controls: Vec<&Value> = msgs
             .iter()
             .filter(|m| {
@@ -697,7 +703,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
                     return false;
                 }
                 let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-                if id.is_empty() || retracted.contains(id) {
+                if id.is_empty() || retracted.contains(id) || parked.contains(id) {
                     return false;
                 }
                 m.get("body")

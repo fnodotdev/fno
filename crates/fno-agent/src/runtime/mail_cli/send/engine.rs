@@ -803,7 +803,8 @@ pub(super) fn mail_inject_pane(
     else {
         return refused(reasons, "no-session-id");
     };
-    if !crate::mail_hold::gate(session, Some(wrapped), chrono::Utc::now()).deliver {
+    // The hold is keyed by the session id: the mux session name matches no row.
+    if !crate::mail_hold::gate(&sid, Some(wrapped), chrono::Utc::now()).deliver {
         return refused(reasons, BUS_ONLY_POLICY);
     }
     // A submit into a pane showing an option prompt dismisses the payload
@@ -814,9 +815,13 @@ pub(super) fn mail_inject_pane(
         "mux".to_string(),
         "pane".to_string(),
         "read".to_string(),
+        "--server".to_string(),
+        session.to_string(),
         pane.to_string(),
         "--lines".to_string(),
         "40".to_string(),
+        // `prompt_refusal` reads the JSON form; plain screen text reads as unread.
+        "--json".to_string(),
     ];
     let captured = run_captured(&read_argv, "", false, 10.0);
     if let Some(why) = prompt_refusal(captured.status, &captured.stdout, guarded) {
@@ -938,7 +943,7 @@ pub(super) fn deliver_live(
 
 /// [`deliver_live`] for a delivery nobody watches: an unread pane screen
 /// types nothing, and the raw door stays shut.
-pub(super) fn deliver_live_guarded(
+pub(crate) fn deliver_live_guarded(
     row: &Value,
     turn: &TurnText,
     from_name: &str,
@@ -1338,7 +1343,10 @@ impl Lane for ClaudeSwitchboardLane<'_> {
         // when the sender row is in hand.
         let to_identity = switchboard_identity(row);
         let from_identity = sender_entry.map(switchboard_identity);
-        a2a_first_use_gate();
+        // An unwatched delivery has no sender to relay to and no one to ask.
+        if !self.0.guarded {
+            a2a_first_use_gate();
+        }
         let exchange = switchboard_exchange(
             &str_field(row, "name"),
             from_name,

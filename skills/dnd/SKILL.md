@@ -12,7 +12,7 @@ allowed-tools: Read
 
 # DND
 
-Do-not-disturb for this session. Mail addressed to this session never pastes into the prompt line. It queues durable, and the sender gets a receipt saying so. When the hold lifts, the held mail is delivered as one digest, with no new prompt needed. Your own typing is never muted.
+Do-not-disturb for this session. Mail addressed to this session never pastes into the prompt line. It queues durable, and the sender gets a receipt saying so. When the hold lifts, the held mail is delivered as one digest, with no new prompt needed. The digest takes the same route as other mail to that session. If it cannot be typed yet, the release retries for up to 24 hours. Your own typing is never muted.
 
 ## Route
 

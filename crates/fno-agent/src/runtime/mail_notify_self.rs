@@ -43,8 +43,15 @@ pub(crate) fn notify_to(bus_dir: &Path, session: &str, out: &mut impl std::io::W
     let handle = crate::identity::canonical_handle(session);
 
     // Busy mode: the hook fires on every prompt, and a live idle hold
-    // re-arms on it. An ended record is removed by the read.
-    if crate::mail_hold::extend_hold(session) {
+    // re-arms on it. An ended record is removed by the read. Rows a release
+    // already typed still print under a hold the conversation armed; a hold
+    // the person set keeps them too.
+    let held = crate::mail_hold::extend_hold(session);
+    let armed_by_talk = || {
+        crate::mail_hold::live_hold(session, chrono::Utc::now())
+            .is_some_and(|h| h.set_by() == fno_mail::hold::SetBy::Conversation)
+    };
+    if held && !armed_by_talk() {
         return 0;
     }
 
@@ -58,13 +65,16 @@ pub(crate) fn notify_to(bus_dir: &Path, session: &str, out: &mut impl std::io::W
         session,
         &crate::claude_drive::claude_projects_dir(),
         &[],
-        true,
+        !held,
     );
+    if held {
+        pending.keep_released(bus_dir, &msgs, session);
+    }
     // The sent-unclaimed nag rides the same payload, as it did in the
     // Python body. The scan is outbox-shaped and early-returns before any
     // transcript read when nothing is unclaimed, so the no-mail path of a
     // session that only reads never pays for it.
-    if let Some(line) = crate::mail_sent_env::nag_line(bus_dir, &handle) {
+    if let Some(line) = crate::mail_sent_env::nag_line(bus_dir, &handle).filter(|_| !held) {
         pending.lines.push(line);
     }
     if pending.lines.is_empty() {
@@ -135,6 +145,33 @@ pub(crate) struct Pending<'a> {
 }
 
 impl Pending<'_> {
+    /// Keep only the parked rows. One that sits past a held row waits, since
+    /// the single cursor would take that row along with it.
+    fn keep_released(&mut self, bus_dir: &Path, msgs: &[Value], session: &str) {
+        let form = crate::spawn_context::session_identity_key(session);
+        let parked = crate::mail_inflight::parked(&form);
+        let at = |m: &Value| {
+            let id = crate::bus_read::str_field(m, "id");
+            msgs.iter()
+                .position(|row| crate::bus_read::str_field(row, "id") == id)
+        };
+        let first_held = crate::mail_control_drain::unread_messages(bus_dir, msgs, &form)
+            .first()
+            .copied()
+            .and_then(|m| at(m));
+        self.rows.retain(|(m, _)| {
+            parked.contains(crate::bus_read::str_field(m, "id"))
+                && first_held.is_none_or(|held| at(*m).is_some_and(|p| p < held))
+        });
+        let to_render: Vec<&Value> = self
+            .rows
+            .iter()
+            .filter(|(_, render)| *render)
+            .map(|(m, _)| *m)
+            .collect();
+        self.lines = render_lines(&self.handle, &to_render);
+    }
+
     /// The one line the person sees: `mail: N message(s) from a, b`.
     pub(crate) fn summary(&self) -> String {
         let mut senders: Vec<&str> = Vec::new();
@@ -147,6 +184,35 @@ impl Pending<'_> {
         let n = self.rows.iter().filter(|(_, render)| *render).count();
         format!("mail: {n} message(s) from {}", senders.join(", "))
     }
+}
+
+/// Add to `rows` the rows of `form` a release typed without proof, in log
+/// order, so the prompt prints each once. Returns those the transcript's
+/// digest already shows, which only need their ack.
+pub(crate) fn add_parked<'a>(
+    msgs: &'a [Value],
+    session: &str,
+    form: &str,
+    rows: &mut Vec<&'a Value>,
+) -> std::collections::HashSet<String> {
+    let parked = crate::mail_inflight::parked(form);
+    if parked.is_empty() {
+        return Default::default();
+    }
+    for m in crate::bus_read::unread_listing(msgs, form, None) {
+        if parked.contains(crate::bus_read::str_field(m, "id"))
+            && !rows.iter().any(|r| std::ptr::eq(*r, m))
+        {
+            rows.push(m);
+        }
+    }
+    rows.sort_by_key(|row| {
+        let id = crate::bus_read::str_field(row, "id");
+        msgs.iter()
+            .position(|m| crate::bus_read::str_field(m, "id") == id)
+    });
+    let ids: Vec<String> = parked.into_iter().collect();
+    crate::mail_cli::hold::typed_ids(session, &ids)
 }
 
 /// Scan, dedup and render one session's unread ordinary mail. `landed`
@@ -188,6 +254,13 @@ pub(crate) fn pending<'a>(
             }
         }
     }
+    let typed = add_parked(msgs, session, &forms[0], &mut collected);
+    for m in &collected {
+        let id = crate::bus_read::str_field(m, "id");
+        form_by_id
+            .entry(id.to_string())
+            .or_insert_with(|| forms[0].clone());
+    }
     if !recovery_ids.is_empty() {
         let mut positions = HashMap::new();
         for (index, row) in msgs.iter().enumerate() {
@@ -220,6 +293,7 @@ pub(crate) fn pending<'a>(
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
             let seen = (!recovery_ids.contains(id)
                 && present.as_ref().is_some_and(|p| p.contains(id)))
+                || typed.contains(id)
                 || landed.iter().any(|l| l == id);
             (m, !seen)
         })
@@ -314,6 +388,7 @@ pub(crate) fn acknowledge(bus_dir: &Path, msgs: &[Value], pending: &Pending) {
             .get(id)
             .map(String::as_str)
             .unwrap_or(&pending.handle);
+        crate::mail_inflight::unpark(form, id);
         emit_marker(form, m, reason);
     }
 }
