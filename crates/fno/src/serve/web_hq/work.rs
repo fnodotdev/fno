@@ -1,7 +1,7 @@
 //! Which nodes wait and which are in flight: the board's work rows. One row
 //! type carries both lists, so a list row and its detail never disagree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -59,16 +59,16 @@ fn filled(v: &Option<String>) -> Option<String> {
 }
 
 /// The two work lists of one backlog read.
-pub(super) struct Lists {
+pub(crate) struct Lists {
     /// The ready, unclaimed rows: what the board could dispatch next.
-    pub(super) next: Vec<WorkRow>,
+    pub(crate) next: Vec<WorkRow>,
     /// The rows whose node binds a plan and is still open. A ready row stays
     /// here, because the web page draws it nowhere else.
-    pub(super) plans: Vec<WorkRow>,
+    pub(crate) plans: Vec<WorkRow>,
 }
 
 /// Both lists in the keeper's selection order.
-pub(super) fn lists(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg) -> Lists {
+pub(crate) fn lists(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg) -> Lists {
     let by_id: HashMap<&str, &NodeRow> = backlog
         .rows
         .iter()
@@ -93,6 +93,16 @@ pub(super) fn lists(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &Obsidian
                 )
         }),
     }
+}
+
+/// The plan rows that are not in `next`, so a node shows once. A claimed
+/// ready node is not in Next and stays here.
+pub(crate) fn planning<'a>(plans: &'a [WorkRow], next: &[WorkRow]) -> Vec<&'a WorkRow> {
+    let next: HashSet<&str> = next.iter().filter_map(|r| r.id.as_deref()).collect();
+    plans
+        .iter()
+        .filter(|r| r.id.as_deref().is_none_or(|id| !next.contains(id)))
+        .collect()
 }
 
 /// The rows `keep` admits, in the keeper's selection order. A stable sort

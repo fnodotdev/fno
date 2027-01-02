@@ -181,7 +181,7 @@ pub(crate) fn scope<'a>(fleet: &'a Fleet, item: &Item) -> Vec<Row<'a>> {
     for (mi, m) in fleet.machines.iter().enumerate() {
         for (pi, p) in m.leads.iter().enumerate() {
             let keep = match item {
-                Item::Root | Item::Feed | Item::System => true,
+                Item::Root | Item::Work | Item::System => true,
                 Item::Host(h) => *h == mi,
                 Item::Lead(h, q) | Item::Seat(h, q, _) => *h == mi && *q == pi,
             };
@@ -227,19 +227,19 @@ pub(crate) struct Entry {
 }
 
 /// The explorer: the fleet tree (fleet, machines, leads, the expanded
-/// lead's seats), then feed and system.
+/// lead's seats), then work and system.
 pub(crate) fn explorer(
     fleet: Option<&Fleet>,
     entries: &[Entry],
     sel: &str,
     expanded: &str,
-    feed_count: Option<usize>,
+    work_count: Option<usize>,
     width: usize,
 ) -> Vec<Line> {
     let mut out = vec![Lb::default().s(" HQ", TextStyle::Title).done()];
     let tree: Vec<&Entry> = entries
         .iter()
-        .filter(|e| !matches!(e.item, Item::Feed | Item::System))
+        .filter(|e| !matches!(e.item, Item::Work | Item::System))
         .collect();
     let last: Vec<bool> = (0..tree.len())
         .map(|i| {
@@ -307,7 +307,7 @@ pub(crate) fn explorer(
     }
     out.push(blank());
     for (key, label, count) in [
-        ("feed", "Feed", feed_count),
+        ("work", "Work", work_count),
         ("system", "System", fleet.map(|f| f.machines.len())),
     ] {
         let on = sel == key;

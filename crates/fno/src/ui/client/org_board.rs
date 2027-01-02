@@ -1,12 +1,13 @@
 //! The org view: HQ, the fleet command surface. The explorer on the left lists
 //! the fleet, its machines, the leads on each machine and the open lead's seats;
-//! the right pane shows a tab over the selection, or a seat, feed or system
+//! the right pane shows a tab over the selection, or a seat, work or system
 //! page. Every seat comes from the fleet map, so the other machine's seats
 //! show beside this one's.
 
 use super::org_seats::{Fleet, FleetInputs, Lead, Machine, Seat};
 use super::org_tabs::{Entry, Lb, Line};
 use super::*;
+use crate::serve::web_hq::work::{self, Lists};
 use crate::text_style::{TLine, TextStyle};
 use crate::view_store::{LaunchScreen, OrgTab, SidelineView};
 
@@ -72,7 +73,7 @@ pub(crate) enum Item {
     Host(usize),
     Lead(usize, usize),
     Seat(usize, usize, usize),
-    Feed,
+    Work,
     System,
 }
 
@@ -88,10 +89,13 @@ pub(crate) fn seat_key(m: &Machine, p: &Lead, s: &Seat) -> String {
 
 pub(crate) struct OrgBoard {
     pub(crate) fleet: Option<Fleet>,
+    /// The Planning and Next rows of the last good backlog read: the same
+    /// fold the app's Work page and the web board read.
+    pub(crate) work: Option<Lists>,
     /// The last failed read and when it failed; the last good fleet stays.
     pub(crate) error: Option<(String, u64)>,
     /// The selected explorer key: `root`, `host/..`, `lead/..`, `seat/..`,
-    /// `feed` or `system`.
+    /// `work` or `system`.
     pub(crate) key: String,
     /// The one lead whose seats the explorer lists.
     pub(crate) expanded: String,
@@ -114,10 +118,10 @@ pub(crate) struct OrgBoard {
     /// The spawn prompt being typed, as raw bytes so UTF-8 survives.
     prompt: Option<Vec<u8>>,
     /// The HQ Requests rows in rank order and the last read's failure; the
-    /// feed page paints them. The read runs off the loop in maybe_kick.
+    /// Work page paints them. The read runs off the loop in maybe_kick.
     pub(crate) requests: Option<Vec<crate::requests_model::RequestRow>>,
     pub(crate) requests_error: Option<String>,
-    /// The off-loop read's single-flight and cadence, plus the feed
+    /// The off-loop read's single-flight and cadence, plus the Work
     /// page's by-topic toggle (t).
     requests_inflight: bool,
     requests_kicked_at: Option<Instant>,
@@ -158,6 +162,7 @@ impl OrgBoard {
     pub(crate) fn new(gen: u64) -> Self {
         Self {
             fleet: None,
+            work: None,
             error: None,
             key: "root".into(),
             expanded: String::new(),
@@ -185,7 +190,7 @@ impl OrgBoard {
     fn locate(&self, key: &str) -> Option<Item> {
         match key {
             "root" => return Some(Item::Root),
-            "feed" => return Some(Item::Feed),
+            "work" => return Some(Item::Work),
             "system" => return Some(Item::System),
             _ => {}
         }
@@ -241,7 +246,7 @@ impl OrgBoard {
                 }
             }
         }
-        out.push(entry("feed".into(), Item::Feed, 0));
+        out.push(entry("work".into(), Item::Work, 0));
         out.push(entry("system".into(), Item::System, 0));
         out
     }
@@ -365,11 +370,12 @@ impl OrgBoard {
             );
         }
         let item = self.current();
-        if item == Item::Feed {
+        if item == Item::Work {
             return (
-                vec![title("Feed", width)],
-                super::org_pages::feed(
+                vec![title("Work", width)],
+                super::org_pages::work(
                     questions,
+                    self.work.as_ref(),
                     self.requests.as_deref(),
                     self.requests_error.as_deref(),
                     self.requests_grouped,
@@ -505,7 +511,7 @@ impl OrgBoard {
             return "fleet".into();
         };
         match item {
-            Item::Feed => "feed".into(),
+            Item::Work => "work".into(),
             Item::System => "system \u{b7} machines".into(),
             Item::Root => "fleet".into(),
             Item::Host(m) => format!("fleet \u{2192} {}", f.machines[m].host),
@@ -732,7 +738,7 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &OrgTx) {
         }
     });
     // The HQ Requests read: own single-flight and 60s cadence, the fleet
-    // kick's shape, feeding the feed page's Requests section.
+    // kick's shape, feeding the Work page's Thoughts section.
     if b.requests_inflight
         || b.requests_kicked_at
             .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
@@ -787,7 +793,12 @@ pub(crate) fn apply_fold(view: &mut View, gen: u64, inputs: FleetInputs) {
                 Some(e) if b.fleet.is_some() => b.error = Some((e, at)),
                 _ => {
                     let agents = inputs.backlog.agents.clone();
-                    b.fleet = Some(super::org_seats::fold(&map, &inputs.backlog, &agents, at));
+                    let fleet = super::org_seats::fold(&map, &inputs.backlog, &agents, at);
+                    if inputs.backlog.rows_error.is_none() {
+                        let obsidian = crate::digest_overlay::ObsidianCfg::default();
+                        b.work = Some(work::lists(&inputs.backlog, Some(&fleet), &obsidian));
+                    }
+                    b.fleet = Some(fleet);
                     b.error = None;
                 }
             }
@@ -1107,13 +1118,13 @@ pub(crate) async fn keys(
                         None => view.set_notice(remote),
                     }
                 }
-                Item::Feed | Item::System => {}
+                Item::Work | Item::System => {}
                 _ => b.step(1),
             },
             // Refuse before the prompt opens, so nobody types a prompt for
             // a machine that cannot take it.
-            // The feed page's by-topic toggle for the Requests rows.
-            ModalKey::Byte(b't') if b.current() == Item::Feed => {
+            // The Work page's by-topic toggle for the Requests rows.
+            ModalKey::Byte(b't') if b.current() == Item::Work => {
                 b.requests_grouped = !b.requests_grouped;
             }
             ModalKey::Byte(b's') => match b.plan(Act::Spawn, "") {
