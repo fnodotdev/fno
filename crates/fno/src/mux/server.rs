@@ -11385,19 +11385,7 @@ async fn handle_control(
             anchor,
             spec,
             focus,
-        } => {
-            let mods = mod_slot::resolve(&spec).await;
-            core_tx
-                .send(CoreMsg::LayoutGraft {
-                    squad,
-                    anchor,
-                    spec,
-                    mods,
-                    focus,
-                    reply: reply_tx,
-                })
-                .await
-        }
+        } => mod_slot::resolve_and_send(&core_tx, squad, anchor, spec, focus, reply_tx).await,
     };
     if sent.is_err() {
         return; // the server is shutting down

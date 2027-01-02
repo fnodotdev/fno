@@ -916,4 +916,72 @@ mod tests {
         assert!(written.contains("[review.reviewer_registry.sigma]"));
         std::env::remove_var("FNO_CONFIG");
     }
+
+    /// `mods.switches.<target>` is the one free-form bool table the doors
+    /// address entry by entry: a project file sets a component off, flips
+    /// it, and removes the entry so the machine switch decides again.
+    /// Every other map-key leaf stays refused.
+    #[test]
+    fn a_project_switch_entry_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::model_catalog::state_env_lock();
+        std::env::set_var("FNO_CONFIG", dir.path().join("config.toml"));
+        let project = dir.path().join("checkout");
+        std::fs::create_dir_all(project.join(".fno")).expect("project dir");
+        std::env::set_var("FNO_REPO_ROOT", &project);
+        let set = |key: &str, value: &str| {
+            set_values(&[(key.to_string(), value.to_string())], "project", None)
+        };
+        let file = || std::fs::read_to_string(project.join(".fno/config.toml"));
+
+        set("mods.switches.demo/clock", "false").expect("switch set off");
+        assert!(file()
+            .expect("config written")
+            .contains("\"demo/clock\" = false"));
+        set("mods.switches.demo/clock", "true").expect("switch set on");
+        assert!(file()
+            .expect("config written")
+            .contains("\"demo/clock\" = true"));
+
+        let done = super::super::unset::unset_value("mods.switches.demo/clock", "project")
+            .expect("switch unset");
+        assert!(done.present, "the entry was there");
+        assert!(!file().expect("config written").contains("demo/clock"));
+        std::env::remove_var("FNO_CONFIG");
+        std::env::remove_var("FNO_REPO_ROOT");
+    }
+
+    /// A target holding a dot splits the storage key, so neither door
+    /// addresses it; the app shows the hand-edit line for such an id and
+    /// writes nothing.
+    #[test]
+    fn a_dotted_switch_target_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::model_catalog::state_env_lock();
+        std::env::set_var("FNO_CONFIG", dir.path().join("config.toml"));
+        let project = dir.path().join("checkout");
+        std::fs::create_dir_all(project.join(".fno")).expect("project dir");
+        std::env::set_var("FNO_REPO_ROOT", &project);
+        let set = set_values(
+            &[("mods.switches.pack.mod".to_string(), "true".to_string())],
+            "project",
+            None,
+        );
+        let Err(refusal) = set else {
+            panic!("a dotted target landed in the project file");
+        };
+        assert!(
+            refusal.message.contains("unknown config key"),
+            "{}",
+            refusal.message
+        );
+        let unset = super::super::unset::unset_value("mods.switches.pack.mod", "project");
+        assert!(unset.is_err(), "a dotted target unset");
+        assert!(
+            !project.join(".fno/config.toml").exists(),
+            "a refused write must not create the file"
+        );
+        std::env::remove_var("FNO_CONFIG");
+        std::env::remove_var("FNO_REPO_ROOT");
+    }
 }

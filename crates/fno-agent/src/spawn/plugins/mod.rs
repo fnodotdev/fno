@@ -21,6 +21,7 @@ pub mod gallery;
 pub mod install;
 pub mod manifest;
 pub mod open;
+pub mod profile;
 pub mod registry;
 pub mod ui;
 pub mod verify;
@@ -89,3 +90,5 @@ pub(crate) fn random_hex(n: usize) -> String {
 
 #[cfg(test)]
 mod mods_tests;
+#[cfg(test)]
+mod profile_tests;

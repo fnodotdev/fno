@@ -34,7 +34,7 @@ pub(super) enum SpecProblem {
     Template(crate::templates::TemplateError),
     SpecFile(String),
     LayoutRead(crate::plugins_feed::ReadFailed),
-    LayoutOff(String),
+    LayoutOff { target: String, by_project: bool },
 }
 
 impl std::fmt::Display for SpecProblem {
@@ -49,10 +49,26 @@ impl std::fmt::Display for SpecProblem {
             Self::Template(e) => write!(f, "{e}"),
             Self::SpecFile(e) => write!(f, "{e}"),
             Self::LayoutRead(e) => write!(f, "{e}"),
-            Self::LayoutOff(target) => write!(
-                f,
-                "{target} is off; turn it on with `fno config plugin enable {target}`"
-            ),
+            Self::LayoutOff { target, by_project } => {
+                // The config doors split a key on `.`, so a dotted id has no
+                // unset command.
+                if *by_project && target.contains('.') {
+                    write!(
+                        f,
+                        "{target} is off in this project; delete its line under [mods.switches] in the project's .fno/config.toml"
+                    )
+                } else if *by_project {
+                    write!(
+                        f,
+                        "{target} is off in this project; remove the entry with `fno config unset --local 'mods.switches.{target}'`"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{target} is off; turn it on with `fno config plugin enable {target}`"
+                    )
+                }
+            }
         }
     }
 }
@@ -108,7 +124,10 @@ pub(super) fn resolve_spec(
 fn pack_layout_spec(target: &str) -> Result<AnchoredLayoutSpec, SpecProblem> {
     let row = crate::plugins_feed::find_layout(target).map_err(SpecProblem::LayoutRead)?;
     if !row.enabled {
-        return Err(SpecProblem::LayoutOff(target.to_string()));
+        return Err(SpecProblem::LayoutOff {
+            target: target.to_string(),
+            by_project: row.decided_by.as_deref() == Some("project"),
+        });
     }
     let pack = target.split_once('/').map_or(target, |(pack, _)| pack);
     Ok(layout_to_anchored_spec(pack, &row.tree, &row.slots))

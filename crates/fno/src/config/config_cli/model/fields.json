@@ -720,6 +720,12 @@
      }
     },
     {
+     "name": "mods",
+     "default": {
+      "switches": {}
+     }
+    },
+    {
      "name": "work",
      "default": {
       "workspaces": {}
@@ -2587,6 +2593,15 @@
       "medium_count": 2.0,
       "medium_ratio": 0.25
      }
+    }
+   ]
+  },
+  "ModsBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "switches",
+     "default": {}
     }
    ]
   },

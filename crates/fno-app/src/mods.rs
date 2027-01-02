@@ -16,6 +16,7 @@
 mod claude;
 mod harness;
 mod layouts;
+mod switches;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -44,7 +45,11 @@ type Rows = Vec<(String, Component)>;
 /// Work for the plugins thread.
 pub(super) enum Ask {
     Claude(claude::Work),
-    Installed,
+    /// The installed list, asked for `project` when one is named: the read
+    /// runs with the project as the child's cwd.
+    Installed {
+        project: Option<PathBuf>,
+    },
     /// A pack this Mac has not installed, offered under Available (AC11-HP).
     ShippedPacks,
     Gallery,
@@ -53,6 +58,13 @@ pub(super) enum Ask {
     /// resolved view path).
     View(String),
     Switch(String, bool),
+    /// Write `target`'s project switch in `dir`: `Some(on)` sets the
+    /// entry, `None` removes it so the machine switch decides again.
+    ProjectSwitch {
+        target: String,
+        on: Option<bool>,
+        dir: PathBuf,
+    },
     /// Uninstall a pack through `fno config plugin remove`.
     Remove(String),
     /// Run `fno config plugin <args>` in a pane split beside `anchor` on
@@ -64,12 +76,14 @@ pub(super) enum Ask {
         server: String,
     },
     /// Graft `target`'s layout at `anchor`, or (`new_tab`) at a fresh tab's
-    /// pane, through `fno mux layout graft --layout`.
+    /// pane, through `fno mux layout graft --layout`. `dir` is the focused
+    /// project's folder: the graft's switch check reads it.
     Layout {
         target: String,
         anchor: u64,
         server: String,
         new_tab: bool,
+        dir: Option<PathBuf>,
     },
     /// Turn a shipped pack on through `config plugin activate <dir>`.
     Activate {
@@ -81,11 +95,14 @@ pub(super) enum Ask {
 /// What the plugins thread read or did.
 pub(super) enum Reply {
     Claude(claude::Answer),
-    Installed(Result<Rows, ReadFailed>),
+    /// The installed list and the project the read ran in, so a reply from
+    /// a folder the operator left never paints.
+    Installed(Option<PathBuf>, Result<feed::Installed, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     Recipe(String, Result<String, ReadFailed>),
     View(String, Result<View, ReadFailed>),
     Switched(String, bool, Result<(), ReadFailed>),
+    ProjectSwitched(String, Option<bool>, Result<(), ReadFailed>),
     Removed(String, Result<(), ReadFailed>),
     Paned(String, Result<(), ReadFailed>),
     Layout(String, Result<Vec<String>, ReadFailed>),
@@ -128,8 +145,12 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                             Err(e) => Reply::Claude(claude::start_failed(failed, e.to_string())),
                         }
                     }
-                    Ask::Installed => {
-                        Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
+                    Ask::Installed { project } => {
+                        let read = match project.as_deref() {
+                            Some(dir) => feed::fno_read_json_in(&feed::LS, dir),
+                            None => feed::fno_read_json(&feed::LS),
+                        };
+                        Reply::Installed(project, feed::parse_installed(read))
                     }
                     Ask::Gallery => Reply::Gallery(feed::read_gallery()),
                     Ask::Recipe(path) => {
@@ -154,6 +175,10 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                         let done = feed::switch(&target, on);
                         Reply::Switched(target, on, done)
                     }
+                    Ask::ProjectSwitch { target, on, dir } => {
+                        let done = switches::write(&target, on, &dir);
+                        Reply::ProjectSwitched(target, on, done)
+                    }
                     Ask::Remove(pack) => {
                         let done = feed::remove(&pack);
                         Reply::Removed(pack, done)
@@ -173,8 +198,10 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                         anchor,
                         server,
                         new_tab,
+                        dir,
                     } => {
-                        let done = layouts::apply(&target, anchor, &server, new_tab);
+                        let done =
+                            layouts::apply(&target, anchor, &server, new_tab, dir.as_deref());
                         Reply::Layout(target, done)
                     }
                     Ask::ShippedPacks => {
@@ -207,6 +234,9 @@ pub(super) enum Act {
     Select(String),
     /// Turn `pack/mod` on (`true`) or off (`false`).
     Set(String, bool),
+    /// The project switch: set it (`Some(on)`) or remove the entry so the
+    /// machine switch decides again (`None`).
+    Project(String, Option<bool>),
     /// Uninstall the pack: its tree and its record go.
     Uninstall(String),
     Confirm,
@@ -236,6 +266,9 @@ fn click_id(act: &Act) -> &'static str {
         Act::Select(_) => "mod_select",
         Act::Set(_, true) => "mod_add",
         Act::Set(_, false) => "mod_off",
+        Act::Project(_, Some(true)) => "mod_project_on",
+        Act::Project(_, Some(false)) => "mod_project_off",
+        Act::Project(_, None) => "mod_project_machine",
         Act::Uninstall(_) => "mod_remove",
         Act::Confirm => "mod_confirm",
         Act::CancelUrl => "mod_cancel_url",
@@ -259,8 +292,14 @@ pub(super) struct Page {
     claude: claude::Page,
     rows: Rows,
     error: Option<ReadFailed>,
+    /// What the last good read named as ignored or unparsable (AC14),
+    /// painted under the installed header.
+    notes: Vec<String>,
     read: bool,
     reading: bool,
+    /// The folder the rows answer: the focused workspace. A read asked for
+    /// another folder never paints, and a switch re-asks the current one.
+    focused: Option<PathBuf>,
     gallery: Gallery,
     selected: Option<String>,
     recipe: Option<(String, Result<String, ReadFailed>)>,
@@ -303,9 +342,14 @@ fn is_layout(c: &Component) -> bool {
     c.kind.is_empty()
 }
 
-/// What you have: on, or built in. Everything else is Available.
+fn project_decides(c: &Component) -> bool {
+    c.decided_by.as_deref() == Some("project")
+}
+
+/// What you have: built in, on here, or on for this Mac. Everything else is
+/// Available.
 fn installed(c: &Component) -> bool {
-    native(c) || c.enabled
+    native(c) || c.enabled || c.enabled_machine == Some(true)
 }
 
 /// The row's kind tag in plain words. "Runs code" is the one that changes
@@ -396,11 +440,27 @@ impl Page {
         (Some(c.title.clone()), view)
     }
 
-    /// Read the installed rows, unless a read is already out.
+    /// Read the installed rows for the focused workspace, unless a read is
+    /// already out.
     pub(super) fn read(&mut self) {
-        if !self.reading && self.ask(Ask::Installed) {
+        if !self.reading
+            && self.ask(Ask::Installed {
+                project: self.focused.clone(),
+            })
+        {
             self.reading = true;
             self.ask(Ask::ShippedPacks);
+        }
+    }
+
+    /// The focused workspace moved: point the page at the new folder and
+    /// re-read. A read already out for the old folder lands stale and is
+    /// dropped by [`Page::apply`], so no rows from a folder the operator
+    /// left ever paint.
+    pub(super) fn follow(&mut self, focused: Option<PathBuf>) {
+        if self.focused != focused {
+            self.focused = focused;
+            self.read();
         }
     }
 
@@ -411,6 +471,30 @@ impl Page {
             && self.shipped.is_empty()
     }
 
+    /// The installed list landed. A reply for a folder the operator left is
+    /// dropped and the focused one is asked again.
+    fn installed_landed(
+        &mut self,
+        project: Option<PathBuf>,
+        read: Result<feed::Installed, ReadFailed>,
+    ) {
+        self.reading = false;
+        if project != self.focused {
+            self.read();
+            return;
+        }
+        self.read = true;
+        match read {
+            Ok(list) => {
+                self.rows = list.rows;
+                self.notes = list.notes;
+                self.error = None;
+            }
+            // The last good rows stay under the failed read's line.
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// Store what the plugins thread sent.
     pub(super) fn apply(&mut self, reply: Reply) -> Landed {
         let mut landed = Landed::default();
@@ -418,18 +502,7 @@ impl Page {
             Reply::Claude(answer) => {
                 self.claude.apply(answer);
             }
-            Reply::Installed(read) => {
-                self.reading = false;
-                self.read = true;
-                match read {
-                    Ok(rows) => {
-                        self.rows = rows;
-                        self.error = None;
-                    }
-                    // The last good rows stay under the failed read's line.
-                    Err(e) => self.error = Some(e),
-                }
-            }
+            Reply::Installed(project, read) => self.installed_landed(project, read),
             Reply::Gallery(read) => self.gallery = Gallery::Done(read),
             Reply::Recipe(path, text) => {
                 // A reply for a row the user already left is dropped.
@@ -458,6 +531,12 @@ impl Page {
                     Ok(()) => format!("{target} {}", if on { "added" } else { "removed" }),
                     Err(e) => e.0,
                 });
+            }
+            Reply::ProjectSwitched(target, asked, done) => {
+                self.pending.remove(&target);
+                self.read();
+                landed.failed = done.is_err();
+                landed.notice = Some(switches::notice(&target, asked, &done));
             }
             Reply::Removed(pack, done) => {
                 self.pending.remove(&pack);
@@ -539,10 +618,12 @@ impl Page {
     }
 
     /// The selected row's target and what a Space press does: Add (`true`)
-    /// or Remove (`false`). A built-in mod has neither.
+    /// or Remove (`false`). A built-in mod has neither. The press flips
+    /// this Mac's switch; the shown state stays the project's answer.
     fn selected_action(&self) -> Option<(String, bool)> {
         let c = self.selected_component().filter(|c| !native(c))?;
-        Some((self.selected.clone()?, !c.enabled))
+        let machine_on = c.enabled_machine.unwrap_or(c.enabled);
+        Some((self.selected.clone()?, !machine_on))
     }
 
     /// The selected row's target when it can show a pane.
@@ -626,6 +707,7 @@ impl Page {
             anchor,
             server,
             new_tab,
+            dir: self.focused.clone(),
         }) {
             self.pending.insert(target);
         }
@@ -693,6 +775,7 @@ pub(super) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
         Act::Claude(click) => claude::act(root, click),
         Act::Select(t) => root.ext.select(t),
         Act::Set(t, on) => root.ext.press(t, on),
+        Act::Project(t, on) => switches::press(&mut root.ext, t, on),
         Act::Uninstall(pack) => {
             if !root.ext.pending.contains(&pack) && root.ext.ask(Ask::Remove(pack.clone())) {
                 root.ext.pending.insert(pack);
@@ -1047,6 +1130,14 @@ fn list(root: &Root, cx: &mut Context<Root>) -> Div {
                 .py_1(),
         );
     }
+    // The profile's notes: one line per ignored or unparsable entry (AC14).
+    for note in &page.notes {
+        out = out.child(
+            ui::text(format!("note: {note}"), Role::Meta, &p)
+                .px_3()
+                .py_1(),
+        );
+    }
     out = out.children(confirm(root, cx));
     if !page.read {
         out = out.child(ui::quiet("Reading...", &p).px_3());
@@ -1211,20 +1302,27 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
     // height whether or not Open shows, so Preview never jumps.
     let pending = page.pending.contains(want);
     let mut controls = div()
-        .h(px(26.0))
+        .min_h(px(26.0))
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .when(pending, |d| d.opacity(0.5));
     controls = if native(c) {
         controls
-    } else if c.enabled {
+    } else if c.enabled_machine.unwrap_or(c.enabled) {
         let pack = want.split_once('/').map_or(want, |(pack, _)| pack);
+        // Beside a project's own answer, the button names which switch it is.
+        let off = if project_decides(c) {
+            "Turn off on this Mac"
+        } else {
+            "Turn off"
+        };
         controls
             .child(ui::tag("✓ Installed", p.accent, &p))
             .child(
-                ui::button("ext-off", "Turn off", Button::Quiet, &p)
+                ui::button("ext-off", off, Button::Quiet, &p)
                     .on_click(on(Act::Set(want.to_string(), false), cx)),
             )
             .child(
@@ -1232,8 +1330,15 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
                     .on_click(on(Act::Uninstall(pack.to_string()), cx)),
             )
     } else {
+        // A project can have a row on that this Mac keeps off: it is here
+        // already, so the press is this Mac's switch and not an install.
+        let label = if c.enabled || project_decides(c) {
+            "Turn on for this Mac"
+        } else {
+            "Install"
+        };
         controls.child(
-            ui::button("ext-add", "Install", Button::Primary, &p)
+            ui::button("ext-add", label, Button::Primary, &p)
                 .on_click(on(Act::Set(want.to_string(), true), cx)),
         )
     };
@@ -1246,6 +1351,12 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
             .when(root.picking, |c| c.child(ui::kbd("O", &p)));
     }
     out = out.child(controls);
+    if let Some(line) = switches::notes(want, c, &p) {
+        out = out.child(line);
+    }
+    if let Some(project) = switches::controls(want, c, page, &p, cx) {
+        out = out.child(project.when(pending, |d| d.opacity(0.5)));
+    }
     if is_layout(c) && c.enabled {
         out = out.child(layouts::buttons(want, pending, &p, cx));
     }
@@ -1448,7 +1559,11 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 pub(super) fn seed_claude_shot(page: &mut Page, state: &str) {
-    claude::seed(page, state);
+    if state == "project" {
+        switches::seed(page);
+    } else {
+        claude::seed(page, state);
+    }
 }
 
 fn render_fno(root: &Root, cx: &mut Context<Root>) -> Div {
@@ -1505,9 +1620,10 @@ mod tests {
     fn page() -> (Page, std::sync::mpsc::Receiver<Ask>) {
         let (tx, rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(feed::parse_installed(
-            Ok(LISTING.to_vec()),
-        )));
+        page.apply(Reply::Installed(
+            None,
+            feed::parse_installed(Ok(LISTING.to_vec())),
+        ));
         (page, rx)
     }
 
@@ -1583,6 +1699,17 @@ mod tests {
             Some(("demo-clock/clock".into(), true))
         );
         assert_eq!(page.selected_open(), None, "a disabled mod has no pane");
+        // The project keeps it off but this Mac has it on: the press acts on
+        // this Mac's switch and turns it off.
+        for (p, c) in page.rows.iter_mut() {
+            if target(p, c) == "demo-clock/clock" {
+                c.enabled_machine = Some(true);
+            }
+        }
+        assert_eq!(
+            page.selected_action(),
+            Some(("demo-clock/clock".into(), false))
+        );
         page.select("demo-clock/ci-feed".into());
         assert_eq!(page.selected_open().as_deref(), Some("demo-clock/ci-feed"));
     }
@@ -1612,7 +1739,10 @@ mod tests {
         assert_eq!(page.watch, Watch::Watching(9));
         assert!(rx.try_recv().is_err());
         page.layout(&[1, 2]);
-        assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ask::Installed { project: None })
+        ));
         assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
         page.layout(&[1]);
         assert!(rx.try_recv().is_err(), "the read ran twice");
@@ -1645,17 +1775,21 @@ mod tests {
     #[test]
     fn a_failed_read_keeps_the_last_good_rows() {
         let (mut page, _rx) = page();
-        page.apply(Reply::Installed(Err(ReadFailed(
-            "`fno config plugin ls --json` exited 1: boom".into(),
-        ))));
+        page.apply(Reply::Installed(
+            None,
+            Err(ReadFailed(
+                "`fno config plugin ls --json` exited 1: boom".into(),
+            )),
+        ));
         assert_eq!(page.rows.len(), 7);
         assert!(page
             .error
             .as_ref()
             .is_some_and(|e| e.0.contains("exited 1")));
-        page.apply(Reply::Installed(feed::parse_installed(
-            Ok(LISTING.to_vec()),
-        )));
+        page.apply(Reply::Installed(
+            None,
+            feed::parse_installed(Ok(LISTING.to_vec())),
+        ));
         assert!(page.error.is_none());
     }
 
@@ -1683,17 +1817,45 @@ mod tests {
         assert!(!landed.failed);
         assert!(landed.notice.as_deref() == Some("fno-panels activated"));
         assert!(!page.pending.contains("fno-panels"));
-        assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ask::Installed { project: None })
+        ));
         assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
+    }
+
+    #[test]
+    fn a_reply_from_a_folder_the_operator_left_never_paints() {
+        let (tx, rx) = channel();
+        let mut page = Page::new(tx);
+        page.follow(Some(PathBuf::from("/w1")));
+        assert!(
+            matches!(rx.try_recv(), Ok(Ask::Installed { project }) if project == Some(PathBuf::from("/w1"))),
+            "follow asks the new folder"
+        );
+        assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
+        page.apply(Reply::Installed(
+            Some(PathBuf::from("/w2")),
+            Err(ReadFailed("stale read".into())),
+        ));
+        assert!(!page.read, "the stale reply painted nothing");
+        assert!(page.reading, "the page re-asked for the focused folder");
+        assert!(
+            matches!(rx.try_recv(), Ok(Ask::Installed { project }) if project == Some(PathBuf::from("/w1"))),
+            "the re-ask names the focused folder"
+        );
     }
 
     #[test]
     fn a_timed_out_installed_read_leaves_reading_and_keeps_the_error() {
         let (mut page, _rx) = page();
         page.reading = true;
-        page.apply(Reply::Installed(Err(ReadFailed(
-            "fno config plugin ls --json gave no answer in 1s".into(),
-        ))));
+        page.apply(Reply::Installed(
+            None,
+            Err(ReadFailed(
+                "fno config plugin ls --json gave no answer in 1s".into(),
+            )),
+        ));
         assert!(!page.reading);
         assert!(page.read);
         assert_eq!(
@@ -1706,10 +1868,13 @@ mod tests {
     fn everything_in_use_requires_a_successful_installed_read() {
         let (tx, _rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(Ok(Vec::new())));
+        page.apply(Reply::Installed(None, Ok(Default::default())));
         assert!(page.can_show_everything_in_use());
 
-        page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
+        page.apply(Reply::Installed(
+            None,
+            Err(ReadFailed("list failed".into())),
+        ));
         assert!(page.read);
         assert!(page.error.is_some());
         assert!(!page.can_show_everything_in_use());
@@ -1719,7 +1884,7 @@ mod tests {
     fn everything_in_use_hides_above_an_activate_row() {
         let (tx, _rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(Ok(Vec::new())));
+        page.apply(Reply::Installed(None, Ok(Default::default())));
         assert!(page.can_show_everything_in_use());
 
         page.apply(Reply::ShippedPacks(Ok(vec![feed::Shipped {

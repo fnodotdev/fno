@@ -62,7 +62,41 @@ A pack that declares no mods or layouts keeps the digest it had before these fie
 
 The mux settings modal has a Mods tab. It reads the same `ls --json` feed as the GPUI app, so both show one list. Each mod row carries its switch, its preview and recipe (they open in the file viewer), and an `open in a pane` row. `install from URL` runs the install in a new pane, so the consent card and its prompt reach a real terminal. `browse published packs` opens the gallery in a pane too, so a slow network read never holds the mux.
 
-The desktop app has the same list as its Mods view (cmd-3). Both hosts parse the feed with one module, `crates/fno/src/ui/plugins_feed.rs`. The view draws `preview.png` as an image and renders `RECIPE.md` in place. Install and open run in a mux pane on the attached session, so the consent prompt stays the CLI's.
+The desktop app has the same list as its Mods view (cmd-3). Both hosts parse the feed with one module, `crates/fno/src/ui/plugins_feed.rs`. The view draws `preview.png` as an image and renders `RECIPE.md` in place. Install and open run in a mux pane on the attached session, so the consent prompt stays the CLI's. The app also shows the project switch beside the machine switch. Its controls are in [The desktop app](../desktop-app.md#the-window).
+
+## The project switch
+
+A project can carry its own answer to "is this on here": a `[mods.switches]` table in the project's `.fno/config.toml`. Keys are `PACK/COMPONENT`, values are booleans. The registry stays the only machine switch. The project file only asks, per project.
+
+One rule, `profile::decide` in `crates/fno-agent/src/spawn/plugins/profile.rs`, answers every on-here question. Its inputs are the machine switch, the project's entry (or none) and whether the component runs code.
+
+| Machine | Project | Runs code | On? | Decided by |
+|---|---|---|---|---|
+| any | not named | any | machine switch | `machine` |
+| any | off | any | off | `project` |
+| any | on | no | on | `project` |
+| on | on | yes | on | `this_mac` |
+| off | on | yes | off | `project_request` |
+
+The table is read from the checkout root above the focused folder, the same file `config set --local` writes. A linked worktree reads its own `.fno/config.toml`, never the main checkout's. A project rooted at the home folder has no project file, because that file is the machine's own. A built-in mod stays on whatever a project says, and the entry is named in a note.
+
+The last row is the security rule: a project file never turns on a mod that runs code while this Mac keeps it off. The reader enforces it. The desktop app never offers the button that writes such an ask. `decide` takes no registry and no manifest, so the rows above are the whole rule.
+
+Writes go through the config doors, one entry at a time:
+
+```bash
+fno config set --local 'mods.switches.demo/clock' false
+fno config set --local 'mods.switches.demo/clock' true
+fno config unset --local 'mods.switches.demo/clock'   # the machine switch decides again
+```
+
+The doors split config keys on `.`. A target that itself holds a dot is refused like any unknown key. Edit that entry by hand. `fno config plugin enable|disable --project` is refused the same way, naming the `set --local` form.
+
+`fno config plugin ls --json` carries the answer: each mod row gains `enabled_machine`, `decided_by` and `project_file`, and the envelope gains `notes`. A note names every ignored thing. Examples are an unparsable project file and an entry that is not a boolean. A `mods.switches` value that is not a table is named too. So is a `[mods.switches]` table in the global config, which has no meaning. When anything is ignored, machine switches apply.
+
+`fno config plugin open` re-checks the same project at launch and names the deciding file in its refusal. A layout graft asks the anchor pane's project before it builds: a mod off there fills its slot with a shell.
+
+`.fno` is typically not tracked. If a project tracks its `.fno/config.toml`, the profile travels to other machines. Without that, it switches only the machine that holds the file.
 
 ## The trust boundary
 

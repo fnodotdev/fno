@@ -15,7 +15,7 @@ use super::org_board::{OrgMsg, OrgTx};
 use super::*;
 use crate::plugins_feed::{self as feed, run_in_pane};
 pub(crate) use crate::plugins_feed::{
-    parse_installed, shell_words, Component, Published, ReadFailed,
+    parse_installed, shell_words, Installed, Published, ReadFailed,
 };
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,9 @@ pub(crate) enum Act {
 /// A read that landed off the input loop.
 #[derive(Debug, Clone)]
 pub(crate) enum Landed {
-    Installed(Result<Vec<u8>, ReadFailed>),
+    /// The installed list and the project the read ran in, so a reply from
+    /// a workspace the user has left never paints.
+    Installed(Option<String>, Result<Vec<u8>, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     /// A pane launch answered: the notice's subject and the launcher's result.
     Paned(String, Result<(), ReadFailed>),
@@ -74,14 +76,31 @@ pub(crate) enum GalleryState {
 #[derive(Debug, Default)]
 pub(crate) struct Mods {
     /// `(pack id, component)` pairs, or the failed read's notice.
-    pub(crate) installed: Option<Result<Vec<(String, Component)>, ReadFailed>>,
+    pub(crate) installed: Option<Result<Installed, ReadFailed>>,
+    /// What `ls --json` named as ignored or unparsable (AC14), shown as
+    /// note rows under the installed header.
+    pub(crate) notes: Vec<String>,
     pub(crate) gallery: GalleryState,
     pub(crate) url: Option<InputField>,
     /// The code mod a first press armed; the second press turns it on.
     pub(crate) confirm: Option<String>,
+    /// The project the installed rows were read in; a reply from a
+    /// different one is dropped (a stale workspace's rows never paint).
+    read_for: Option<String>,
     pane: Option<PaneAsk>,
     reading: bool,
     last_read: Option<Instant>,
+}
+
+/// The focused workspace's folder: the active squad's canonical root, the
+/// same anchor the open-in-pane action targets.
+pub(super) fn focused_workspace(view: &View) -> Option<String> {
+    view.layout
+        .squads
+        .iter()
+        .find(|s| s.id == view.layout.active_squad)
+        .map(|s| s.canonical_cwd.clone())
+        .filter(|cwd| !cwd.is_empty())
 }
 
 /// The snapshot's page: the first-party pack, a URL pack with a code mod
@@ -146,17 +165,31 @@ fn tab_open(view: &View) -> bool {
 /// the tab is open, and the gallery once it is asked for.
 pub(super) fn kick(view: &mut View, tx: &OrgTx) {
     let open = tab_open(view);
+    let focused = focused_workspace(view);
     let page = &mut view.mods;
+    // A workspace switch makes the last read stale even when it is fresh:
+    // the rows must answer the focused project, not the previous one.
+    let moved = page.read_for != focused;
     let due = page.last_read.is_none_or(|at| at.elapsed() >= REREAD);
-    if open && due && !page.reading {
+    if open && (due || moved) && !page.reading {
         page.reading = true;
         page.last_read = Some(Instant::now());
+        let project = focused.clone();
+        page.read_for = focused;
         let tx = tx.clone();
         tokio::spawn(async move {
-            let read = tokio::task::spawn_blocking(|| feed::fno_read_json(&feed::LS))
+            let read = match project.clone() {
+                Some(dir) => tokio::task::spawn_blocking(move || {
+                    feed::fno_read_json_in(&feed::LS, Path::new(&dir))
+                })
                 .await
-                .unwrap_or_else(|e| Err(ReadFailed(e.to_string())));
-            let _ = tx.send((0, OrgMsg::Mods(Landed::Installed(read))));
+                .unwrap_or_else(|e| Err(ReadFailed(e.to_string()))),
+                None => tokio::task::spawn_blocking(|| feed::fno_read_json(&feed::LS))
+                    .await
+                    .unwrap_or_else(|e| Err(ReadFailed(e.to_string()))),
+            };
+            tx.send((0, OrgMsg::Mods(Landed::Installed(project, read))))
+                .ok();
         });
     }
     if let Some(ask) = page.pane.take() {
@@ -187,9 +220,20 @@ pub(super) fn kick(view: &mut View, tx: &OrgTx) {
 /// A read landed: store it and repaint the open tab.
 pub(super) fn apply(view: &mut View, landed: Landed) {
     match landed {
-        Landed::Installed(read) => {
+        Landed::Installed(project, read) => {
             view.mods.reading = false;
-            view.mods.installed = Some(parse_installed(read));
+            if project.as_deref() != focused_workspace(view).as_deref() {
+                // The user moved workspaces mid-read: drop the stale rows
+                // and force the next kick to re-read the focused one.
+                view.mods.last_read = None;
+            } else {
+                let parsed = parse_installed(read);
+                // The last good notes stay under a failed read, like the rows.
+                if let Ok(installed) = &parsed {
+                    view.mods.notes = installed.notes.clone();
+                }
+                view.mods.installed = Some(parsed);
+            }
         }
         Landed::Gallery(read) => view.mods.gallery = GalleryState::Done(read),
         Landed::Paned(what, done) => view.set_notice(match done {
@@ -231,7 +275,7 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
         return (rows, actions);
     }
     let listed = match &page.installed {
-        Some(Ok(list)) => list.as_slice(),
+        Some(Ok(installed)) => installed.rows.as_slice(),
         _ => &[],
     };
     if let Some(target) = &page.confirm {
@@ -254,13 +298,15 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
         }
     }
     rows.push(PopupRow::Header("installed".into()));
+    for note in &page.notes {
+        rows.push(inert(format!("note: {note}")));
+    }
     match &page.installed {
         None => rows.push(inert("Reading installed packs".into())),
         Some(Err(notice)) => rows.push(inert(notice.0.clone())),
-        Some(Ok(list)) if list.is_empty() => {
-            rows.push(inert("No mods or layouts installed".into()))
-        }
-        Some(Ok(list)) => {
+        Some(Ok(_)) if listed.is_empty() => rows.push(inert("No mods or layouts installed".into())),
+        Some(Ok(_)) => {
+            let list = listed;
             let mut last_pack: Option<&str> = None;
             for (pack, c) in list {
                 // One Uninstall per pack, above its first component; a
@@ -288,7 +334,15 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
                         hint,
                         true,
                     ));
-                    actions.push(AuxAction::Mod(Act::Switch(target.clone(), !c.enabled)));
+                    // The press flips this Mac's switch; the shown state stays
+                    // the project's answer.
+                    let machine_on = c.enabled_machine.unwrap_or(c.enabled);
+                    actions.push(AuxAction::Mod(Act::Switch(target.clone(), !machine_on)));
+                }
+                if c.decided_by.as_deref() == Some("project_request") {
+                    rows.push(inert(
+                        "  This project asks for it. Turn it on to allow it on this Mac.".into(),
+                    ));
                 }
                 if !c.summary.is_empty() {
                     rows.push(inert(format!("  {}", c.summary)));
@@ -405,7 +459,7 @@ pub(crate) fn act(view: &mut View, act: Act) {
     match act {
         Act::Switch(target, on) => {
             let code = matches!(&view.mods.installed, Some(Ok(list))
-                if list.iter().any(|(p, c)| format!("{p}/{}", c.id) == target && c.runs_code));
+                if list.rows.iter().any(|(p, c)| format!("{p}/{}", c.id) == target && c.runs_code));
             if on && code {
                 view.mods.confirm = Some(target);
             } else {
