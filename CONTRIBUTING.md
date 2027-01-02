@@ -1,4 +1,4 @@
-# Contributing to footnote
+# Contributing to F[no]
 
 Welcome. This guide covers the dev environment, how to run the tests and gates locally, and the conventions a PR is expected to follow.
 
@@ -96,19 +96,20 @@ Run these locally before pushing:
   fno doctor bundle check          # must report "skill bundles fresh"
   ```
 - **Format and size.** Run `cargo fmt --check` in each crate you changed, and `bash scripts/ci/check-file-budget.sh`.
-- **Static checks** in `scripts/ci/`: `check-no-hardcoded-paths.sh`, `check-no-stale-skill-refs.sh`. Run the one that covers your area.
+- **Static checks** in `scripts/ci/`: `check-no-hardcoded-paths.sh`, `check-no-stale-skill-refs.sh`, `check-value-reads.sh`. Run the one that covers your area.
+- **Prose style.** Run `fno doctor lint style` on any markdown you changed.
 
 ## Skill self-containment
 
-Driver skills (`/target`) must stay portable to any markdown-aware runtime. CI enforces four invariants: no `${REPO_ROOT}/scripts/` references, no `${SKILL_DIR}/../../scripts/` path escapes, no `Skill()` runtime calls between driver skills, and no `../../_shared/` or sibling-skill path escapes. Reuse shared content through the bundler, not through relative paths. The bundle sources are listed in `skill-bundles.yaml`, and `fno doctor bundle check` gates their freshness.
+Driver skills (`/target`) must stay portable to any markdown-aware runtime. CI enforces two invariants: no `${REPO_ROOT}/scripts/` references, and no `Skill()` runtime calls between driver skills. Reuse shared content through the bundler, not through relative paths. The bundle sources are listed in `skill-bundles.yaml`, and `fno doctor bundle check` gates their freshness.
 
 ## State files are CLI-owned
 
-Never hand-edit `~/.fno/db/graph.db` or the session manifest `target-state.md`. Read the manifest with `fno do state show`. Change the backlog with `fno backlog`. Hooks detect direct graph mutations post-hoc. See `skills/using-fno/SKILL.md` for the full surface map.
+Never hand-edit `~/.fno/db/graph.db` or the session manifest `target-state.md`. Read the manifest with `fno do state show`. Change the backlog with `fno backlog`. A pre-tool hook refuses a direct write to either before it lands. See `skills/using-fno/SKILL.md` for the full surface map.
 
 ## Conventions
 
-- **Vocabulary.** Abilities uses **target** as the command for autonomous delivery. We do not use "AFK", "autonomous coding agent", "background agent", or generic search terms. The distinctive command is the brand; PRs that introduce generic terms will be asked to rename.
+- **Vocabulary.** F[no] uses **target** as the command for autonomous delivery. We do not use "AFK", "autonomous coding agent", "background agent", or generic search terms. The distinctive command is the brand. PRs that introduce generic terms will be asked to rename.
 - **Surgical changes.** Touch only what the change requires. Match the surrounding style. Don't refactor adjacent code that isn't broken.
 - **Tests first** for behavior changes: a failing test that captures the bug or feature, then the code that makes it pass.
 

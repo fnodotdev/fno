@@ -19,7 +19,7 @@ labels: bug
 
 ## Environment
 
-- footnote version (`fno --version`):
+- F[no] version (`fno --version`):
 - OS:
 - CLI runtime (Claude Code / Codex / Gemini):
 - Installed from (git clone / release tarball / Homebrew / legacy wheel / plugin marketplace):

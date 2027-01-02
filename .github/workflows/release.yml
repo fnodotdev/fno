@@ -33,10 +33,10 @@ name: release
 #              repository rule rejects the release job's push, and
 #              release-version.sh skips every released v<src> instead.
 #
-# The cadence is backed by a nudge, not a memory act: the remind job opens
-# one issue once a published candidate has waited 3+ days on the stable
-# promotion. Curated notes are drafted on a machine with the vault checkout:
-# scripts/release/draft-release-notes.py <tag> writes
+# The cadence is backed by a nudge, not a memory act: the remind job posts a
+# warning on the scheduled run once a published candidate has waited 3+ days
+# on the stable promotion. Curated notes are drafted on a machine with the
+# vault checkout: scripts/release/draft-release-notes.py <tag> writes
 # internal/fno/releases/<version>.md. The trimmed text goes into CHANGELOG.md
 # as `## [<version>]`, and the stable run refuses to start without it.
 #
@@ -1035,18 +1035,15 @@ jobs:
     # The stable channel stays hand-promoted by design: the approval click
     # is the gate, and no schedule may click it. What is missing is the
     # nudge - without it a candidate waits on memory. The stable reminder
-    # opens one issue once a published candidate has waited 3+ days (1+ for
-    # a required patch release: a sub-crate version crates.io lacks) on the
-    # promotion click, naming the approval door and the notes-drafting
-    # command. An rc publishes with no click, so no rc reminder exists.
+    # posts one warning on the scheduled run once a published candidate has
+    # waited 3+ days (1+ for a required patch release: a sub-crate version
+    # crates.io lacks) on the promotion click, naming the approval door. An
+    # rc publishes with no click, so no rc reminder exists.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1082,22 +1079,7 @@ jobs:
             echo "${rc_tag} is ${age_days}d old; the stable reminder opens at ${wait_days} days"
             exit 0
           fi
-          title="stable promotion waiting: v${version} (${rc_tag} cut ${cut_day})"
-          [ -n "$required" ] && title="${title} - required patch release: ${required}"
-          if ! open="$(gh issue list --state open --search "in:title \"stable promotion waiting: v${version}\"" --json number --jq '.[0].number // empty')"; then
-            echo "::error::the stable-reminder issue list failed (see the gh error above); the reminder cannot be checked" >&2
-            exit 1
-          fi
-          if [ -n "$open" ]; then
-            echo "reminder issue #${open} is already open"
-            exit 0
-          fi
-          body="$(printf '%s\n%s\n%s\n%s\n' \
-            "Candidate ${rc_tag} has waited ${age_days} days since ${cut_day}. Promote by hand when the notes read well:" \
-            "1. Actions -> release -> Run workflow -> channel: stable (the release environment approval is the gate; nothing auto-clicks it)." \
-            "2. Trim the draft first if you have not: python3 scripts/release/draft-release-notes.py ${rc_tag} writes internal/fno/releases/${version}.md, then \`gh release edit ${rc_tag} --notes-file <file>\`." \
-            "Daily candidates keep coming either way; an unpromoted candidate does not block the next one.")"
-          if [ -n "$required" ]; then
-            body="$(printf '%s\n%s\n' "Required: ${required} on this candidate is not on crates.io. The stable click publishes it first, then fno-agent and fno at matching pins." "$body")"
-          fi
-          gh issue create --title "$title" --body "$body"
+          msg="stable promotion waiting: v${version} (${rc_tag} cut ${cut_day}, ${age_days}d waiting)"
+          [ -n "$required" ] && msg="${msg} - required patch release: ${required}"
+          echo "::warning title=stable promotion waiting::${msg}. Promote: Actions -> release -> Run workflow -> channel: stable."
+          echo "- ${msg}" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
