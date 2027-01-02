@@ -19,10 +19,31 @@ fn key_cells() -> usize {
         .unwrap_or(0)
 }
 
+/// The index of a group's last row among the sheet body's children. A
+/// scroll-to-item only reveals a child that is out of view, so the last row
+/// is the target that brings the whole group on screen.
+pub(super) fn group_last_child(title: &str) -> usize {
+    let before: usize = SHEET
+        .iter()
+        .take_while(|(t, _)| *t != title)
+        .map(|(_, rows)| rows.len() + 1)
+        .sum();
+    let rows = SHEET
+        .iter()
+        .find(|(t, _)| *t == title)
+        .map_or(0, |(_, rows)| rows.len());
+    before + rows
+}
+
 pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
     let key_w = root.adv * (key_cells() + 2) as f32;
-    let mut body = div().flex().flex_col();
+    let mut body = div()
+        .id("key-sheet-body")
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .track_scroll(&root.sheet_scroll);
     for (i, (title, rows)) in SHEET.iter().enumerate() {
         body = body.child(
             div()
@@ -48,6 +69,9 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                     .child(div().text_color(rgb(p.fg)).child(*label)),
             );
         }
+    }
+    if let Some(ix) = root.sheet_to.take() {
+        root.sheet_scroll.scroll_to_item(ix);
     }
     let panel = div()
         .id("key-sheet")
@@ -82,7 +106,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                 .pb(px(8.0))
                 .child("⌘/ or Help > Keyboard Shortcuts"),
         )
-        .child(div().id("key-sheet-body").overflow_y_scroll().child(body))
+        .child(body)
         .child(
             ui::role(div(), Role::Hint, &p)
                 .pt(px(10.0))

@@ -191,6 +191,12 @@ pub const SHEET: &[(&str, &[(&str, &str)])] = &[
             ("ctrl-b ,", "rename the tab"),
             ("ctrl-b P", "row menu for the focused agent"),
             ("ctrl-b Z", "focus the next agent waiting on you"),
+            ("ctrl-b w f", "go to: the selector and the navigator"),
+            ("ctrl-b a m e", "the Inbox: answers, decisions, feed"),
+            ("ctrl-b B", "HQ: the backlog, team and org"),
+            ("ctrl-b I", "the session panel on its Changes card"),
+            ("ctrl-b S ? /", "settings, this sheet, find"),
+            ("ctrl-b # < >", "the tab menu; move the tab left or right"),
         ],
     ),
     (
@@ -422,6 +428,8 @@ pub enum MuxAction {
     NextWaiting,
     /// A fleet overlay chord: the app's own surface for it opens.
     Overlay(Overlay),
+    /// prefix+`<` / `>`: move the active tab one slot over the wire.
+    MoveTab(i32),
 }
 
 /// The app surface a mux overlay chord opens in place of the TUI overlay.
@@ -433,6 +441,16 @@ pub enum Overlay {
     Inbox,
     /// The command center board: backlog, team and org.
     Board,
+    /// The session panel at the right edge, open on its Changes card.
+    Review,
+    /// The Settings panel.
+    Settings,
+    /// The key sheet.
+    Keys,
+    /// The find bar over the focused pane or the chat.
+    Find,
+    /// The active tab's menu: rename, move, close.
+    TabMenu,
 }
 
 /// One command-block action the wire carries.
@@ -444,9 +462,15 @@ pub enum BlockOp {
 }
 
 /// Translate one scanner event. Forward, wire commands, tab ordinals,
-/// detach, the five overlay events and the fleet overlay chords run app-side;
-/// every other client-local overlay event has no app surface yet and becomes
-/// a notice naming it, so a prefix chord never leaks into the pane.
+/// detach, the five overlay events, the fleet overlay chords, review,
+/// settings, keys, find and the tab move chords run app-side. The rest are
+/// deliberate: the TUI sideline-view preferences (TogglePanel,
+/// ToggleComposer, ToggleFullSideline, CycleDensity, CycleSidelineView,
+/// ToggleAgentSort, CycleAgentGroup, ToggleCardHead, ToggleGroupByLead,
+/// ToggleStatus, ShowPaneIds), OpenConnections, OpenSweepThreads, ToggleBell,
+/// OpenMessages, DispatchNext, LiftHold and ShareFocusedPane have no app
+/// surface and become a notice naming them, so a prefix chord never leaks
+/// into the pane.
 pub fn translate(event: fno::ui::keys::Event) -> MuxAction {
     use fno::ui::keys::Event;
     match event {
@@ -469,6 +493,12 @@ pub fn translate(event: fno::ui::keys::Event) -> MuxAction {
         Event::OpenBacklogBoard | Event::OpenTeam | Event::OpenOrgView => {
             MuxAction::Overlay(Overlay::Board)
         }
+        Event::OpenReview => MuxAction::Overlay(Overlay::Review),
+        Event::OpenSettings => MuxAction::Overlay(Overlay::Settings),
+        Event::ShowKeys => MuxAction::Overlay(Overlay::Keys),
+        Event::SearchOpen => MuxAction::Overlay(Overlay::Find),
+        Event::OpenMoveTo => MuxAction::Overlay(Overlay::TabMenu),
+        Event::ReorderTab(d) => MuxAction::MoveTab(d),
         other => MuxAction::Notice(format!("{other:?} has no app action yet")),
     }
 }
@@ -725,7 +755,31 @@ mod tests {
             translate(Event::OpenBacklogBoard),
             MuxAction::Overlay(Overlay::Board)
         );
-        assert!(matches!(translate(Event::OpenReview), MuxAction::Notice(_)));
+        assert_eq!(
+            translate(Event::OpenReview),
+            MuxAction::Overlay(Overlay::Review)
+        );
+        assert_eq!(
+            translate(Event::OpenSettings),
+            MuxAction::Overlay(Overlay::Settings)
+        );
+        assert_eq!(
+            translate(Event::ShowKeys),
+            MuxAction::Overlay(Overlay::Keys)
+        );
+        assert_eq!(
+            translate(Event::SearchOpen),
+            MuxAction::Overlay(Overlay::Find)
+        );
+        assert_eq!(
+            translate(Event::OpenMoveTo),
+            MuxAction::Overlay(Overlay::TabMenu)
+        );
+        assert_eq!(translate(Event::ReorderTab(-1)), MuxAction::MoveTab(-1));
+        assert!(matches!(
+            translate(Event::DispatchNext),
+            MuxAction::Notice(_)
+        ));
         // The five overlay events each run an app arm, never a notice.
         use fno::proto::BlockDir;
         assert_eq!(
