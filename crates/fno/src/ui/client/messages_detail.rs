@@ -7,22 +7,78 @@
 
 use super::*;
 use crate::popup::{Anchor, Popup, PopupRow};
+use crate::proto::AgentRow;
 use serde_json::Value;
 
 /// The open modal: its popup carries the rows; keys fold in the caller.
-/// `key` is the participant the modal opened on: a token answer names its
-/// key, and only a modal still open on that row paints it. `tokens_pending`
-/// clears when an answer (or a miss) lands, so a duplicate is never painted
-/// twice.
+/// `values[i]` is the copyable value of popup target `i`: every field row is
+/// an Entry target and pushes exactly one value, so the alignment holds by
+/// construction. `key` is the participant the modal opened on: a token
+/// answer names its key, and only a modal still open on that row paints it.
+/// `tokens_pending` clears when an answer (or a miss) lands, so a duplicate
+/// is never painted twice.
 pub(crate) struct SessionDetail {
     pub(crate) popup: Popup,
+    pub(crate) values: Vec<String>,
     pub(crate) key: String,
     pub(crate) tokens_pending: bool,
 }
 
-/// Up/down move nothing yet (no entry rows); Esc or q closes (true).
-pub(crate) fn detail_keys(_detail: &mut SessionDetail, bytes: &[u8]) -> bool {
-    bytes == [27] || bytes == [b'q']
+/// What one key on the modal asks of the caller.
+#[derive(Debug, PartialEq)]
+pub(crate) enum DetailKey {
+    /// Esc or q: close the modal.
+    Close,
+    /// y: deliver the selected field's value to the clipboard.
+    Copy(String),
+    /// Anything else, including an arrow that moved the selection.
+    Stay,
+}
+
+impl SessionDetail {
+    /// A modal over field rows built by [`super::feed_detail::field_entry`].
+    pub(crate) fn new(title: &str, rows: Vec<PopupRow>, values: Vec<String>, key: String) -> Self {
+        let popup = Popup::new(rows, Anchor::Center)
+            .title(title)
+            .footer(footer(&values))
+            .plain_body();
+        Self {
+            popup,
+            values,
+            key,
+            tokens_pending: false,
+        }
+    }
+
+    /// One folded key: Up and Down walk the field rows, y copies the
+    /// selected value, Esc or q closes.
+    pub(super) fn on_key(&mut self, key: ModalKey, term: (u16, u16)) -> DetailKey {
+        let dir = match key {
+            ModalKey::Esc | ModalKey::Byte(b'q') => return DetailKey::Close,
+            ModalKey::Byte(b'y') => {
+                return self
+                    .values
+                    .get(self.popup.sel)
+                    .cloned()
+                    .map_or(DetailKey::Stay, DetailKey::Copy);
+            }
+            ModalKey::Up | ModalKey::Byte(b'k') => crate::popup::NavDir::Up,
+            ModalKey::Down | ModalKey::Byte(b'j') => crate::popup::NavDir::Down,
+            _ => return DetailKey::Stay,
+        };
+        self.popup.nav(dir);
+        self.popup.follow_sel(term);
+        DetailKey::Stay
+    }
+}
+
+/// The footer names `y` only when a field row exists to copy.
+fn footer(values: &[String]) -> &'static str {
+    if values.is_empty() {
+        "esc close"
+    } else {
+        "y copy · esc close"
+    }
 }
 
 /// One bound over the `mail-threads details` subprocess: the modal opens
@@ -57,43 +113,11 @@ pub(crate) fn open(view: &mut View, key: String) {
         .as_ref()
         .and_then(|a| a.harness_session_id.clone())
         .unwrap_or_else(|| key.clone());
-    let mut rows: Vec<PopupRow> = Vec::new();
-    rows.push(PopupRow::Header(format!("session {key}")));
-    rows.push(PopupRow::Rule);
-    if let Some(p) = &proj_row {
-        let g = |k: &str| -> Option<String> {
-            p.get(k)
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-        };
-        super::feed_detail::info_row("fno id", g("fno_id"), &mut rows);
-        super::feed_detail::info_row("session id", g("session_id"), &mut rows);
-        super::feed_detail::info_row(
-            "short id",
-            g("session_id").and_then(|id| id.get(..8).map(str::to_string)),
-            &mut rows,
-        );
-        super::feed_detail::info_row("harness", g("harness"), &mut rows);
-        super::feed_detail::info_row("effort", g("effort"), &mut rows);
-        super::feed_detail::info_row("node", g("node"), &mut rows);
-        super::feed_detail::info_row("created", g("created_at"), &mut rows);
-        super::feed_detail::info_row("ended", g("exited_at"), &mut rows);
-    }
-    if let Some(a) = &roster {
-        super::feed_detail::info_row("model", a.model.clone(), &mut rows);
-        super::feed_detail::info_row("pr", a.pr.map(|n| n.to_string()), &mut rows);
-    }
-    let popup = Popup::new(rows, Anchor::Center)
-        .title("session details")
-        .footer("esc close")
-        .plain_body();
+    let (rows, values) = rows(&key, proj_row.as_ref(), roster.as_ref());
+    let mut detail = SessionDetail::new("session details", rows, values, key.clone());
+    detail.tokens_pending = view.details_tx.is_some();
     if let Some(b) = view.messages_board.as_mut() {
-        b.detail = Some(SessionDetail {
-            popup,
-            key: key.clone(),
-            tokens_pending: view.details_tx.is_some(),
-        });
+        b.detail = Some(detail);
     }
     if let Some(tx) = &view.details_tx {
         let tx = tx.clone();
@@ -102,6 +126,45 @@ pub(crate) fn open(view: &mut View, key: String) {
             let _ = tx.send((key, tokens));
         });
     }
+}
+
+/// The modal's field rows and their copyable values, from the projection
+/// row and the roster row. Free of `View` so the tests build it from plain
+/// rows.
+fn rows(
+    key: &str,
+    proj_row: Option<&Value>,
+    roster: Option<&AgentRow>,
+) -> (Vec<PopupRow>, Vec<String>) {
+    let mut rows = vec![PopupRow::Header(format!("session {key}")), PopupRow::Rule];
+    let mut values = Vec::new();
+    let mut field = |label: &str, value: Option<String>| {
+        super::feed_detail::field_entry(label, value, &mut rows, &mut values);
+    };
+    if let Some(p) = proj_row {
+        let g = |k: &str| -> Option<String> {
+            p.get(k)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        field("fno id", g("fno_id"));
+        field("session id", g("session_id"));
+        field(
+            "short id",
+            g("session_id").and_then(|id| id.get(..8).map(str::to_string)),
+        );
+        field("harness", g("harness"));
+        field("effort", g("effort"));
+        field("node", g("node"));
+        field("created", g("created_at"));
+        field("ended", g("exited_at"));
+    }
+    if let Some(a) = roster {
+        field("model", a.model.clone());
+        field("pr", a.pr.map(|n| n.to_string()));
+    }
+    (rows, values)
 }
 
 /// The `mail-threads details` action over one session id, bounded and off
@@ -124,62 +187,90 @@ async fn fetch_tokens(sid: String) -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
-/// Paint one token answer onto the open modal: the rows the synchronous
-/// path used to build inline, appended after the provenance rows.
-pub(crate) fn apply_tokens(popup: &mut Popup, tokens: &Value) {
+/// Paint one token answer onto the open modal: the token field rows,
+/// appended after the provenance rows, each a target with its value.
+pub(crate) fn apply_tokens(detail: &mut SessionDetail, tokens: &Value) {
     let get = |k: &str| {
         tokens
             .get("tokens")
             .and_then(|v| v.get(k))
             .and_then(Value::as_u64)
+            .map(|n| n.to_string())
     };
-    super::feed_detail::info_row(
-        "fresh input",
-        get("input").map(|n| n.to_string()),
-        &mut popup.rows,
-    );
-    super::feed_detail::info_row(
-        "output",
-        get("output").map(|n| n.to_string()),
-        &mut popup.rows,
-    );
-    super::feed_detail::info_row(
-        "cache read",
-        get("cache_read").map(|n| n.to_string()),
-        &mut popup.rows,
-    );
-    super::feed_detail::info_row(
-        "cache write",
-        get("cache_write").map(|n| n.to_string()),
-        &mut popup.rows,
-    );
-    let cost = tokens.get("cost_usd").and_then(Value::as_f64);
-    super::feed_detail::info_row(
-        "api cost",
-        cost.map(|c| format!("${c:.4}")),
-        &mut popup.rows,
-    );
+    let cost = tokens
+        .get("cost_usd")
+        .and_then(Value::as_f64)
+        .map(|c| format!("${c:.4}"));
+    for (label, value) in [
+        ("fresh input", get("input")),
+        ("output", get("output")),
+        ("cache read", get("cache_read")),
+        ("cache write", get("cache_write")),
+        ("api cost", cost),
+    ] {
+        super::feed_detail::field_entry(label, value, &mut detail.popup.rows, &mut detail.values);
+    }
+    detail.popup.chrome.footer = Some(footer(&detail.values).to_string());
 }
 
 #[cfg(test)]
 mod detail_tests {
     use super::*;
-    use crate::popup::Popup;
 
-    /// The token painter appends one row per field the answer holds; a
-    /// field no source holds prints nothing (the provenance card's rule).
+    /// Every field the sources hold is a target with its value at the same
+    /// index, tokens included; a field no source holds prints nothing. The
+    /// arrows walk the targets, y copies the selected value, Esc closes.
     #[test]
-    fn apply_tokens_appends_only_fields_the_answer_holds() {
-        let mut popup = Popup::new(vec![PopupRow::Rule], Anchor::Center).plain_body();
-        let tokens: Value = serde_json::json!({
-            "tokens": {"input": 10, "output": 2, "cache_read": 3, "cache_write": 4},
-            "cost_usd": 0.5
+    fn every_field_is_a_target_and_y_copies_the_selected_value() {
+        let proj = serde_json::json!({
+            "fno_id": "fno-1",
+            "session_id": "abcdef0123456789",
+            "harness": "claude",
+            "node": ""
         });
-        apply_tokens(&mut popup, &tokens);
-        assert_eq!(popup.rows.len(), 6);
-        let empty: Value = serde_json::json!({});
-        apply_tokens(&mut popup, &empty);
-        assert_eq!(popup.rows.len(), 6);
+        let (rows, values) = rows("k", Some(&proj), None);
+        let mut d = SessionDetail::new("session details", rows, values, "k".into());
+        assert_eq!(
+            d.values,
+            ["fno-1", "abcdef0123456789", "abcdef01", "claude"]
+        );
+        assert_eq!(d.popup.targets().len(), d.values.len());
+        assert_eq!(d.popup.chrome.footer.as_deref(), Some("y copy · esc close"));
+        let term = (40, 120);
+        assert_eq!(
+            d.on_key(ModalKey::Byte(b'y'), term),
+            DetailKey::Copy("fno-1".into())
+        );
+        assert_eq!(d.on_key(ModalKey::Down, term), DetailKey::Stay);
+        assert_eq!(
+            d.on_key(ModalKey::Byte(b'y'), term),
+            DetailKey::Copy("abcdef0123456789".into())
+        );
+        let tokens = serde_json::json!({"tokens": {"input": 10}, "cost_usd": 0.5});
+        apply_tokens(&mut d, &tokens);
+        assert_eq!(
+            d.values,
+            [
+                "fno-1",
+                "abcdef0123456789",
+                "abcdef01",
+                "claude",
+                "10",
+                "$0.5000"
+            ]
+        );
+        assert_eq!(d.popup.targets().len(), d.values.len());
+        for _ in 0..d.values.len() {
+            d.on_key(ModalKey::Down, term);
+        }
+        assert_eq!(
+            d.on_key(ModalKey::Byte(b'y'), term),
+            DetailKey::Copy("$0.5000".into())
+        );
+        assert_eq!(d.on_key(ModalKey::Esc, term), DetailKey::Close);
+        assert_eq!(d.on_key(ModalKey::Byte(b'q'), term), DetailKey::Close);
+        let empty = SessionDetail::new("t", Vec::new(), Vec::new(), String::new());
+        assert_eq!(empty.popup.chrome.footer.as_deref(), Some("esc close"));
     }
 }
 
@@ -197,7 +288,7 @@ pub(crate) fn apply_token_answer(view: &mut View, key: &str, tokens: Option<Valu
         return false;
     }
     if let Some(tokens) = tokens {
-        apply_tokens(&mut d.popup, &tokens);
+        apply_tokens(d, &tokens);
     }
     d.tokens_pending = false;
     true
