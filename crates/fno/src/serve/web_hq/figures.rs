@@ -2,24 +2,71 @@
 //! and the streak. Each count carries the first day it saw, so a reader can
 //! say since when.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 
 use chrono::{DateTime, NaiveDate, TimeZone};
 
 use crate::node_row::NodeRow;
 
-/// One count and the first local day it covers. No day when no row had one.
+/// One count, and how much of it falls on each local day. A thing with no
+/// known day is in `n` and on no day.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Count {
     pub n: u64,
-    pub since: Option<NaiveDate>,
+    pub days: BTreeMap<NaiveDate, u64>,
+}
+
+impl Count {
+    /// The first day it covers.
+    pub fn since(&self) -> Option<NaiveDate> {
+        self.days.keys().next().copied()
+    }
+
+    /// The count from `start` on, or all of it.
+    pub fn count_from(&self, start: Option<NaiveDate>) -> u64 {
+        match start {
+            Some(start) => self.days.range(start..).map(|(_, n)| n).sum(),
+            None => self.n,
+        }
+    }
+
+    /// Count each thing once, on the day it has.
+    fn over(days: impl Iterator<Item = Option<NaiveDate>>) -> Count {
+        let mut out = Count::default();
+        for day in days {
+            out.n += 1;
+            if let Some(day) = day {
+                *out.days.entry(day).or_default() += 1;
+            }
+        }
+        out
+    }
+}
+
+/// Note that `key` was seen on `day`, and keep the earliest day.
+fn earliest<K: Eq + Hash>(
+    seen: &mut HashMap<K, Option<NaiveDate>>,
+    key: K,
+    day: Option<NaiveDate>,
+) {
+    match seen.entry(key) {
+        Entry::Occupied(mut at) => {
+            let first = at.get().iter().copied().chain(day).min();
+            at.insert(first);
+        }
+        Entry::Vacant(at) => {
+            at.insert(day);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Figures {
-    /// Distinct merged PRs, by URL.
+    /// Distinct merged PRs, by URL. A PR sits on the day its work closed.
     pub prs_merged: Count,
-    /// Distinct sessions recorded on backlog nodes.
+    /// Distinct sessions recorded on backlog nodes, by the day each began.
     pub sessions: Count,
     /// Distinct days a recorded session started on.
     pub active_days: Count,
@@ -37,26 +84,20 @@ impl Figures {
             let at = DateTime::parse_from_rfc3339(stamp?).ok()?;
             Some(at.with_timezone(&zone).date_naive())
         };
-        let mut sessions = HashSet::new();
+        let mut sessions = HashMap::new();
         let mut days = BTreeSet::new();
         for s in rows.iter().flat_map(NodeRow::sessions) {
             let Some(id) = s.session_id.as_deref().filter(|id| !id.is_empty()) else {
                 continue;
             };
-            sessions.insert(id);
-            days.extend(day(s.started_at.as_deref()));
+            let began = day(s.started_at.as_deref());
+            earliest(&mut sessions, id, began);
+            days.extend(began);
         }
-        let first = days.first().copied();
         Figures {
             prs_merged: merged(rows, day),
-            sessions: Count {
-                n: sessions.len() as u64,
-                since: first,
-            },
-            active_days: Count {
-                n: days.len() as u64,
-                since: first,
-            },
+            sessions: Count::over(sessions.into_values()),
+            active_days: Count::over(days.iter().copied().map(Some)),
             streak: streak(&days, now.date_naive()),
         }
     }
@@ -70,9 +111,11 @@ enum Pr<'a> {
 }
 
 fn merged(rows: &[NodeRow], day: impl Fn(Option<&str>) -> Option<NaiveDate>) -> Count {
-    let mut seen = HashSet::new();
-    let mut since: Option<NaiveDate> = None;
+    let mut seen = HashMap::new();
     for row in rows {
+        // No row carries a merge time today. The day the node closed stands
+        // in for it: they are the same day for nearly every PR.
+        let at = day(row.merged_at.as_deref()).or_else(|| day(row.completed_at.as_deref()));
         let primary = (&row.merge_status, &row.pr_url, row.pr_number);
         let extra = row
             .additional_prs()
@@ -88,14 +131,10 @@ fn merged(rows: &[NodeRow], day: impl Fn(Option<&str>) -> Option<NaiveDate>) -> 
                 (None, Some(n)) => Pr::Numbered(row.project().unwrap_or_default(), n),
                 (None, None) => continue,
             };
-            seen.insert(pr);
-            since = since.into_iter().chain(day(row.merged_at.as_deref())).min();
+            earliest(&mut seen, pr, at);
         }
     }
-    Count {
-        n: seen.len() as u64,
-        since,
-    }
+    Count::over(seen.into_values())
 }
 
 fn streak(days: &BTreeSet<NaiveDate>, today: NaiveDate) -> u64 {
@@ -120,25 +159,34 @@ mod tests {
         let session = |id: &str, at: &str| json!({"session_id": id, "started_at": at});
         let rows = crate::node_row::rows_from_values(vec![
             json!({"id": "x-1", "pr_number": 7, "pr_url": url, "merge_status": "merged",
-                "merged_at": "2026-12-20T10:00:00Z",
+                "completed_at": "2026-12-20T10:00:00Z",
                 "sessions": [session("a", "2026-12-21T09:00:00Z"),
                     session("a", "2026-12-21T11:00:00Z"),
                     session("b", "2026-12-22T09:00:00Z")]}),
-            // The same PR on a second node, spelled another way, and one
-            // that was closed.
+            // The same PR on a second node that closed later, spelled another
+            // way, and one that was closed.
             json!({"id": "x-2", "pr_number": 9, "merge_status": "closed",
+                "completed_at": "2026-12-22T10:00:00Z",
                 "additional_prs": [{"number": 7, "url": url.to_lowercase(),
                     "merge_status": "merged"}],
                 "sessions": [session("c", "2026-12-23T09:00:00Z"),
                     session("d", "2026-12-10T09:00:00Z")]}),
+            // A merged PR on a node that is still open has no day.
+            json!({"id": "x-3", "pr_number": 8, "merge_status": "merged"}),
         ]);
         let at = |stamp: &str| DateTime::parse_from_rfc3339(stamp).unwrap();
         let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d);
         let got = Figures::fold(&rows, &at("2026-12-24T08:00:00Z"));
-        let count = |n: u64, since| Count { n, since };
-        assert_eq!(got.prs_merged, count(1, day(20)));
-        assert_eq!(got.sessions, count(4, day(10)));
-        assert_eq!(got.active_days, count(4, day(10)));
+        let count = |n: u64, days: &[u32]| Count {
+            n,
+            days: days.iter().filter_map(|d| Some((day(*d)?, 1))).collect(),
+        };
+        assert_eq!(got.prs_merged, count(2, &[20]));
+        assert_eq!(got.sessions, count(4, &[10, 21, 22, 23]));
+        assert_eq!(got.active_days, got.sessions);
+        assert_eq!(got.sessions.since(), day(10));
+        assert_eq!(got.sessions.count_from(day(22)), 2);
+        assert_eq!(got.prs_merged.count_from(None), 2);
         assert_eq!(got.streak, 3, "three days in a row that end yesterday");
         // A day with no session between today and the last one ends it.
         let later = Figures::fold(&rows, &at("2026-12-25T08:00:00Z"));

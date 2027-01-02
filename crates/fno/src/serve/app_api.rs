@@ -95,7 +95,9 @@ pub mod web_hq {
 }
 
 pub mod token_totals {
-    pub use fno_agent::token_totals::{advance, lower_this_thread, TokenTotals, TotalsError};
+    pub use fno_agent::token_totals::{
+        advance, lower_this_thread, TokenCell, TokenTotals, TotalsError,
+    };
 }
 
 pub mod claude_feed {

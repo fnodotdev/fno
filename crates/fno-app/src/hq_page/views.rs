@@ -104,10 +104,7 @@ impl Tracks {
 /// Each project is a line from its machines on the left to its name on the
 /// right. Agents are the stops, oldest first.
 pub(crate) fn subway(agents: &[MapAgent], hosts: &[String], f: &Frame) -> Scene {
-    let mut scene = Scene {
-        w: f.w,
-        ..Scene::default()
-    };
+    let mut scene = Scene::default();
     if agents.is_empty() {
         return scene;
     }

@@ -24,6 +24,8 @@ impl Root {
 
     /// Open one HQ state through the action its click sends.
     pub(crate) fn shot_hq(&mut self, shot: crate::HqShot, cx: &mut Context<Self>) {
+        hq_page::pose(self, shot);
+        cx.notify();
         if let Some(act) = hq_page::opens(self, shot) {
             self.act(Action::Hq(act), cx);
         }
