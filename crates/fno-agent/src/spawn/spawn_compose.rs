@@ -17,6 +17,8 @@ const ROLE_COMMANDS: [&str; 3] = ["lead", "term", "fno-me"];
 const COMMAND_ALIASES: [(&str, &str); 1] = [("do", "execute")];
 /// A lane is a COMPLETE coordinate: route/model stop at the lane.
 const LANE_EXCLUSIVE: [&str; 2] = ["route", "model"];
+#[path = "spawn_compose_defaults.rs"]
+mod launch_defaults;
 /// The one built-in answer for an unattended worker's permission mode.
 
 /// The pure compose's world: everything `gather` read, so the goldens can
@@ -462,6 +464,8 @@ struct Seam {
     role_gate_needed: bool,
     take_over: String,
     verbose: bool,
+    /// The lead pin chose the harness, so no configured default may.
+    harness_settled: bool,
 }
 
 impl Seam {
@@ -721,12 +725,18 @@ fn compose_body(inputs: &Inputs, scan: Axes, seam: &mut Seam) {
     grid_inject(&mut stage, seam);
     lane_model_pin(&stage, seam);
     lead_pin_stage(&stage, seam);
+    launch_defaults::harness_stage(&stage, seam);
+    if seam.exit.is_some() {
+        return;
+    }
     billing_axes(&mut stage, seam);
     overlay_stage(&mut stage, seam);
     if seam.exit.is_some() {
         return;
     }
     pane_bundle_stage(&mut stage, seam);
+    let launched = resolved_harness(&stage).unwrap_or_default();
+    launch_defaults::launch_stage(&stage, seam, &launched);
     floor_stage(&stage, seam);
     if seam.exit.is_some() {
         return;
@@ -1069,7 +1079,12 @@ fn walk_stage(stage: &mut Stage, seam: &mut Seam) {
         .explicit_harness
         .clone()
         .or_else(|| Some(cfg_str(stage.profile, "provider")))
-        .filter(|v| !v.trim().is_empty());
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            (!lanes_present)
+                .then(|| launch_defaults::harness(stage))
+                .flatten()
+        });
     let ask = json!({
         "rung_base": format!("agents.profiles.{}", stage.profile_command),
         "lanes_raw": lanes_payload(stage.profile),
@@ -1290,6 +1305,7 @@ fn early_return(stage: &Stage, fields: &Fields, seam: &mut Seam) -> bool {
         || lead_pending
         || !seam.applied.is_empty()
         || overlays_present(stage)
+        || launch_defaults::configured(stage)
     {
         return false;
     }
@@ -1336,6 +1352,7 @@ fn resolved_harness(stage: &Stage) -> Option<String> {
         .clone()
         .filter(|h| !h.trim().is_empty())
         .or_else(|| picked_harness(stage))
+        .or_else(|| launch_defaults::harness(stage))
         .or_else(|| Some(stage.inputs.ambient_harness.clone()))
 }
 
@@ -1563,6 +1580,7 @@ fn lead_pin_stage(stage: &Stage, seam: &mut Seam) {
     .find(|(harness, _)| !harness.is_empty());
     let mut launched = resolved_harness(stage).unwrap_or_default();
     if let Some((harness, src)) = harness_pick {
+        seam.harness_settled = true;
         if harness != stage.inputs.ambient_harness {
             seam.inject
                 .extend(["--harness".to_string(), harness.clone()]);
