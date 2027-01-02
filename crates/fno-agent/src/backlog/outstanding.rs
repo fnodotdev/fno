@@ -39,6 +39,9 @@ pub const BACKFILL_KIND: &str = "backfill";
 /// time reads as unknown, never as stale.
 pub const LIVENESS_BUDGET: Duration = Duration::from_millis(500);
 
+pub(crate) const USAGE: &str = "usage: fno inbox outstanding [--json|-J] [--all]\n       \
+fno inbox outstanding <PR number|node|worker|D number>... [--json|-J]";
+
 const QUESTION_EVENT: &str = "operator_question";
 const QUESTION_CLOSED_EVENT: &str = "operator_question_closed";
 const QUESTION_SNOOZED_EVENT: &str = "operator_question_snoozed";
@@ -86,6 +89,13 @@ pub struct Question {
     /// waits on either; absent once it is due, so old rows render unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet: Option<String>,
+    /// The PRs the question names, then its node's. Absent when none is known,
+    /// so old rows render unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<u64>,
+    /// The asker's registry name on the machine that asked.
+    #[serde(skip)]
+    pub asker_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -138,6 +148,8 @@ pub struct Outstanding {
     /// Worker blockers that wait for a lead to be live. The user answers none
     /// of them, so they show as one count.
     pub blockers_with_no_lead: usize,
+    /// Set while no question crosses between the machines.
+    pub board_lag: Option<String>,
     /// Merge questions no live lead holds, by number.
     pub merge_asks_with_no_lead: Vec<String>,
     /// Rulings sent to another machine that have not closed there, by number.
@@ -159,6 +171,7 @@ impl Outstanding {
             && self.lane.is_empty()
             && self.verdicts.is_empty()
             && self.verdicts_error.is_none()
+            && self.board_lag.is_none()
     }
 
     pub fn as_json(&self) -> Value {
@@ -235,6 +248,9 @@ impl Outstanding {
                 "blockers_with_no_lead".into(),
                 json!(self.blockers_with_no_lead),
             );
+        }
+        if let (Some(map), Some(lag)) = (out.as_object_mut(), &self.board_lag) {
+            map.insert("board_lag".into(), json!(lag));
         }
         if let Some(map) = out
             .as_object_mut()
@@ -453,7 +469,10 @@ pub fn fold_questions(raw: &str) -> Vec<Question> {
         let Ok(Value::Object(rec)) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let Some(Value::Object(data)) = rec.get("data") else {
+        let Some(row) = rec.get("data") else {
+            continue;
+        };
+        let Some(data) = row.as_object() else {
             continue;
         };
         let qid = py_str_or(data.get("question_id"), "");
@@ -493,6 +512,12 @@ pub fn fold_questions(raw: &str) -> Vec<Question> {
                         person: opt_str(data, "person"),
                         images: str_list(data, "images"),
                         quiet: None,
+                        prs: crate::needs::question_prs(row),
+                        asker_name: row
+                            .pointer("/origin/name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_string),
                     },
                 );
             }
@@ -846,6 +871,7 @@ pub fn collect(src: &Sources, verdicts: Result<Vec<Value>, String>) -> Result<Ou
             .map(|waiting| waiting.title)
             .collect(),
         blockers_with_no_lead: crate::question_ladder::blockers_with_no_lead(&src.questions),
+        board_lag: None,
         merge_asks_with_no_lead: crate::question_ladder::merge_asks_with_no_lead(&src.questions),
         rulings_waiting: crate::question_bus::rulings_waiting(&src.questions)
             .iter()
@@ -914,7 +940,7 @@ fn plural(n: impl Into<i128>, word: &str) -> String {
 }
 
 /// First line only, cut at `cap` chars with an ellipsis that says it cut.
-fn one_line(text: &str, cap: usize) -> (String, bool) {
+pub(crate) fn one_line(text: &str, cap: usize) -> (String, bool) {
     let line = text.split('\n').next().unwrap_or("").trim();
     if line.chars().count() > cap {
         let cut: String = line.chars().take(cap - 1).collect();
@@ -933,6 +959,8 @@ pub struct RenderCtx {
     /// The cwd's name: a capture from this project carries no suffix.
     pub cwd_name: String,
     pub now: DateTime<Utc>,
+    /// How many questions print before the rest become a count.
+    pub question_cap: usize,
 }
 
 /// The human block. Empty when nothing is outstanding.
@@ -1006,6 +1034,11 @@ pub fn render(o: &Outstanding, ctx: &RenderCtx) -> String {
                 "  Backfill rows are handled by /fno:ship pr merged, not by the sweep.".to_string(),
             );
         }
+        lines.push(String::new());
+    }
+
+    if let Some(lag) = &o.board_lag {
+        lines.push(lag.clone());
         lines.push(String::new());
     }
 
@@ -1131,7 +1164,7 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
         "{} awaiting you.",
         plural(o.questions.len() as u64, "open question")
     ));
-    let shown = &o.questions[..o.questions.len().min(QUESTION_RENDER_CAP)];
+    let shown: Vec<&Question> = o.questions.iter().take(ctx.question_cap).collect();
     // The probe arm's last check per question, joined by canonical id so an
     // @host copy shows its original's reading. A row with a reading names
     // the check time; the board never pads with not-machine-checkable.
@@ -1149,7 +1182,7 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
         Live(Option<bool>),
     }
     let mut order: Vec<Group> = Vec::new();
-    for q in shown {
+    for q in &shown {
         let g = if q.asker.is_none() {
             Group::Unaddressed
         } else {
@@ -1189,6 +1222,7 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
                 })
             });
             let mut details: Vec<String> = where_.into_iter().collect();
+            details.extend(super::question_lookup::pr_words(&q.prs));
             if let Some(audience) = &q.audience {
                 details.push(audience.clone());
             }
@@ -1252,13 +1286,6 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
                 .to_string(),
         );
     }
-    if o.questions.len() > QUESTION_RENDER_CAP {
-        lines.push(format!(
-            "  Showing {} of {} open questions.",
-            shown.len(),
-            o.questions.len()
-        ));
-    }
     lines.push("  Answer with: fno inbox outstanding clear <id> --answer \"...\"".to_string());
     lines.push(
         "  An agent relaying the user's chat answer adds: --authority chat_attested --quote \"<their words>\""
@@ -1273,6 +1300,13 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
             "  Rows are trimmed to one line; read a full question with: fno inbox outstanding -J"
                 .to_string(),
         );
+    }
+    let more = o.questions.len() - shown.len();
+    if more > 0 {
+        lines.push(format!(
+            "  {more} of {} open questions are not shown. See all: fno inbox outstanding --all. Find one: fno inbox outstanding <PR number, node or worker>",
+            o.questions.len()
+        ));
     }
     lines.push(String::new());
 }
@@ -1388,7 +1422,10 @@ pub(crate) fn sources(cwd: &Path) -> Sources {
 /// The listing for `cwd`, liveness resolved within `liveness`. The board
 /// calls this in-process, so its read cannot drift from the command's.
 pub(crate) fn read(cwd: &Path, liveness: Duration) -> Result<Outstanding, String> {
-    let mut o = collect(&sources(cwd), prove_it_rows())?;
+    let src = sources(cwd);
+    let mut o = collect(&src, prove_it_rows())?;
+    super::question_lookup::stamp_prs(cwd, &mut o.questions);
+    o.board_lag = crate::question_bus::lag_line(&src.questions);
     let answers = resolve_liveness(&o.questions, liveness);
     apply_liveness(&mut o.questions, &answers);
     Ok(o)
@@ -1401,21 +1438,27 @@ pub fn run_outstanding(args: &[String]) -> i32 {
             return code;
         }
     }
-    let mut as_json = false;
+    let (mut as_json, mut question_cap) = (false, QUESTION_RENDER_CAP);
+    let mut named: Vec<String> = Vec::new();
     for a in args {
         match a.as_str() {
             "--json" | "-J" => as_json = true,
+            "--all" => question_cap = usize::MAX,
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding [--json|-J]");
+                println!("{USAGE}");
                 return 0;
             }
-            other => {
+            other if other.starts_with('-') => {
                 eprintln!("outstanding: unknown argument {other:?}");
                 return 2;
             }
+            other => named.push(other.to_string()),
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if !named.is_empty() {
+        return super::question_lookup::run(&named, as_json, &cwd);
+    }
     let o = match read(&cwd, LIVENESS_BUDGET) {
         Ok(o) => o,
         Err(e) => {
@@ -1443,6 +1486,7 @@ pub fn run_outstanding(args: &[String]) -> i32 {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         now: Utc::now(),
+        question_cap,
     };
     let _ = write!(out, "{}", render(&o, &ctx));
     0

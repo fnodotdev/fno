@@ -133,6 +133,8 @@ pub(crate) struct RungFacts {
     /// node id -> every merged PR number, primary and additional_prs alike,
     /// only when its merge_status reads merged.
     pub merged_prs: std::collections::BTreeMap<String, Vec<u64>>,
+    /// node id -> every PR number it carries, whatever its state.
+    pub prs: std::collections::BTreeMap<String, Vec<u64>>,
     /// node id -> (merged PR, `host/owner/repo` of its URL), so a merge
     /// question matches the repo as well as the number.
     pub merged_repos: std::collections::BTreeMap<String, Vec<(u64, String)>>,
@@ -156,11 +158,12 @@ pub(crate) struct RungFacts {
 }
 
 impl RungFacts {
-    /// Whether two reads found the same status, title and merged PRs.
+    /// Whether two reads found the same status, title and PRs.
     pub(crate) fn same_rungs(&self, other: &Self) -> bool {
         self.statuses == other.statuses
             && self.titles == other.titles
             && self.merged_prs == other.merged_prs
+            && self.prs == other.prs
             && self.merged_repos == other.merged_repos
             && self.pr_repos == other.pr_repos
             && self.node_cwds == other.node_cwds
@@ -319,14 +322,21 @@ struct LaterPr {
 fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts {
     let mut facts = RungFacts::default();
     if let Some(rows) = rows {
-        for row in rows.iter() {
-            let Ok(row) = <RungRow as serde::Deserialize>::deserialize(row) else {
+        for node in rows.iter() {
+            let Ok(row) = <RungRow as serde::Deserialize>::deserialize(node) else {
                 continue;
             };
             let id = row.id.as_str();
             facts.statuses.insert(id.to_string(), row.status);
             if let Some(title) = row.title {
                 facts.titles.insert(id.to_string(), title);
+            }
+            let prs: Vec<u64> = crate::backlog::node_ref::node_pr_refs(node)
+                .into_iter()
+                .filter_map(|(pr, _)| u64::try_from(pr).ok())
+                .collect();
+            if !prs.is_empty() {
+                facts.prs.insert(id.to_string(), prs);
             }
             // The stamp is not a rung by itself (a multi-ship node can carry
             // one while work remains); it only feeds the pr-merged rule,

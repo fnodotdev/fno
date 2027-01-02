@@ -7,6 +7,7 @@
 #       [--hold] [--group <axis>] [--remote-pane] [--flat-pins] [--sort <col:dir>] [--layout list] [--lead-nesting] [--holds]
 #       [--install-card data|code] [--mod-pane review-ledger|review-desk] [--app [--app-theme <theme>]]
 #       [--app-mode chat|terminal] [--board-family] [--worktree-thread]
+#       [--bell-width <columns>] [--board-lag]
 #       [--stale-index]
 #
 # Builds a throwaway server in a temp state root: its own config, graph,
@@ -95,6 +96,11 @@ FNO_DEMO_SECOND_WS=""
 # thread in a linked worktree of the checkout that sits outside it, so the
 # shot shows which workspace the worktree session groups under.
 FNO_DEMO_WORKTREE_THREAD=""
+# --bell-width <columns> is the notifications panel's dragged width.
+# --board-lag adds the stalled-sync line to the question read. The demo has
+# no shared store, so the text is invented and only its paint is real.
+FNO_DEMO_BELL_WIDTH=""
+BOARD_LAG=""
 # --board-family seeds the epic family a board-frame doc shot needs: parents,
 # children, one completed child, plus a details node carrying plan, PR, two
 # adoptable sessions and a comment, so the backlog views paint the full
@@ -121,6 +127,8 @@ for a in "$@"; do
     FNO_DEMO_SORT="$a"
   elif [ "$PREV" = "--feed-view" ]; then
     FNO_DEMO_FEED_VIEW="$a"
+  elif [ "$PREV" = "--bell-width" ]; then
+    FNO_DEMO_BELL_WIDTH="$a"
   elif [ "$PREV" = "--layout" ]; then
     FNO_DEMO_LAYOUT="$a"
   elif [ "$PREV" = "--install-card" ]; then
@@ -138,12 +146,14 @@ for a in "$@"; do
     # dark and only the selection bar would invert.
     THEME_ARG="$a"
     ARGS+=("$a")
-  elif [ "$a" = "--window-size" ] || [ "$a" = "--group" ] || [ "$a" = "--web-port" ] || [ "$a" = "--sort" ] || [ "$a" = "--feed-view" ] || [ "$a" = "--layout" ] || [ "$a" = "--install-card" ] || [ "$a" = "--app-theme" ] || [ "$a" = "--app-mode" ] || [ "$a" = "--mod-pane" ]; then
+  elif [ "$a" = "--window-size" ] || [ "$a" = "--group" ] || [ "$a" = "--web-port" ] || [ "$a" = "--sort" ] || [ "$a" = "--feed-view" ] || [ "$a" = "--bell-width" ] || [ "$a" = "--layout" ] || [ "$a" = "--install-card" ] || [ "$a" = "--app-theme" ] || [ "$a" = "--app-mode" ] || [ "$a" = "--mod-pane" ]; then
     :
   elif [ "$a" = "--second-workspace" ]; then
     export FNO_DEMO_SECOND_WS=1
   elif [ "$a" = "--worktree-thread" ]; then
     export FNO_DEMO_WORKTREE_THREAD=1
+  elif [ "$a" = "--board-lag" ]; then
+    BOARD_LAG=1
   elif [ "$a" = "--board-family" ]; then
     BOARD_FAMILY=1
   elif [ "$a" = "--lead-nesting" ]; then
@@ -384,6 +394,13 @@ if [ "\$*" = "census --workers --machines --json" ]; then exec cat "$ROOT/fleet-
 # real harness binary.
 PATH="\$(printf '%s' "\$PATH" | tr ':' '\\n' | grep -vxF "$ROOT/fleetbin" | paste -sd: -)"
 export PATH
+if [ -n "$BOARD_LAG" ] && [ "\$*" = "needs --items --json" ]; then
+  "$REAL_AGENTS" "\$@" | python3 -c 'import json, sys
+data = json.load(sys.stdin)
+data["board_lag"] = "Board not synced on demo-host since 2026-11-06 22:03. Questions asked on other machines can be missing."
+json.dump(data, sys.stdout)'
+  exit
+fi
 exec "$REAL_AGENTS" "\$@"
 SH
 chmod +x "$ROOT/fleetbin/fno-agent"
@@ -1501,7 +1518,9 @@ qs = [
                    "next": "review the provenance card on the next paint PR",
                    "pros": ["the slot holds"], "cons": ["the provenance fields stay unreviewed"]}],
               "origin": {"handle": "scout", "session_id": scout_sid, "name": "scout",
-                         "harness": "claude", "host": "demo-host"},
+                         "harness": "claude", "host": "demo-studio"},
+              # A copy from another machine, so the row and the page name it.
+              "origin_machine": "m-demo-studio", "host": "demo-studio",
               "rung": {"level": "user"},
               "via": [{"level": "lead", "holder_name": "rowan", "evidence": "the demo script reads no machine state"}],
               "context": {"blocked_because": "the paint gate holds the run until the look clears",
@@ -1615,10 +1634,10 @@ PY
 # --sort <column>:<direction> (for example age:descending) sets the
 # sideline's sort column, the way the sort control persists it.
 # --lead-nesting turns on the group-by-lead toggle the same way.
-if [ -n "${FNO_DEMO_SORT:-}" ] || [ -n "${FNO_DEMO_LEAD_NESTING:-}" ] || [ -n "${FNO_DEMO_FEED_VIEW:-}" ]; then
-  python3 - "$FNO_AGENT_HOME/mux-view.json" "${FNO_DEMO_SORT:-}" "${FNO_DEMO_LEAD_NESTING:-}" "${FNO_DEMO_FEED_VIEW:-}" <<'PY'
+if [ -n "${FNO_DEMO_SORT:-}" ] || [ -n "${FNO_DEMO_LEAD_NESTING:-}" ] || [ -n "${FNO_DEMO_FEED_VIEW:-}" ] || [ -n "${FNO_DEMO_BELL_WIDTH:-}" ]; then
+  python3 - "$FNO_AGENT_HOME/mux-view.json" "${FNO_DEMO_SORT:-}" "${FNO_DEMO_LEAD_NESTING:-}" "${FNO_DEMO_FEED_VIEW:-}" "${FNO_DEMO_BELL_WIDTH:-}" <<'PY'
 import json, os, sys
-path, spec, nesting, feed_view = sys.argv[1:5]
+path, spec, nesting, feed_view, bell_width = sys.argv[1:6]
 data = json.load(open(path)) if os.path.exists(path) else {}
 if spec:
     column, direction = spec.split(":")
@@ -1627,6 +1646,8 @@ if nesting:
     data["group_by_lead"] = True
 if feed_view:
     data["feed_view"] = json.loads(feed_view)
+if bell_width:
+    data["bell_width"] = int(bell_width)
 json.dump(data, open(path, "w"))
 PY
 fi

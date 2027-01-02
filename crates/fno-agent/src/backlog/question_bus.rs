@@ -2018,13 +2018,40 @@ fn peer_close(qid: &str, reason: &str, host: &str) -> Value {
     })
 }
 
+/// The board reads as out of step this long after the last finished beat.
+const LAG_SECS: i64 = 600;
+
 /// What the status file keeps between beats.
 #[derive(Debug, Default, Deserialize)]
 struct Status {
     #[serde(default)]
+    at: i64,
+    /// When the last beat that finished did so.
+    #[serde(default)]
+    ok_at: Option<i64>,
+    /// The first failed beat, while none has finished.
+    #[serde(default)]
+    failed_at: Option<i64>,
+    #[serde(default)]
+    last_error: Option<String>,
+    #[serde(default)]
     waiting: Vec<Waiting>,
     #[serde(default)]
     noticed: Vec<String>,
+}
+
+impl Status {
+    /// A file from before `ok_at` still dates a beat that carried no error.
+    fn finished_at(&self) -> Option<i64> {
+        self.ok_at
+            .or_else(|| (self.last_error.is_none() && self.at > 0).then_some(self.at))
+    }
+
+    /// When the failures began, as far back as the file knows. A file from
+    /// before `failed_at` holds only its last beat.
+    fn failing_since(&self) -> Option<i64> {
+        self.failed_at.or((self.at > 0).then_some(self.at))
+    }
 }
 
 fn status_path(index: &Path) -> PathBuf {
@@ -2045,8 +2072,46 @@ pub(crate) fn waiting_lines(index: &Path) -> Vec<String> {
     waiting.into_iter().map(|w| w.line).collect()
 }
 
+/// The line every list of questions prints while this machine exchanges none
+/// with the others. A daemon whose store check fails never reaches the bus,
+/// so the age of the last finished beat is the only sign. `None` while the bus
+/// beats, and on a machine with no shared store.
+pub(crate) fn lag_line(questions: &Path) -> Option<String> {
+    if matches!(crate::store_remote::configured(), Ok(None)) {
+        return None;
+    }
+    let pull = i64::try_from(crate::mail_arm::pull_interval().as_secs()).unwrap_or(LAG_SECS);
+    lag_at(
+        questions,
+        &fno_mail::address::normalize_host(&crate::claims::hostname()),
+        chrono::Utc::now().timestamp(),
+        LAG_SECS.max(pull.saturating_mul(3)),
+    )
+}
+
+fn lag_at(index: &Path, host: &str, now: i64, limit: i64) -> Option<String> {
+    let status = read_status(index);
+    let local = |at: i64| {
+        chrono::DateTime::from_timestamp(at, 0)
+            .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"))
+    };
+    let since = match status.finished_at() {
+        Some(at) if now - at <= limit => return None,
+        Some(at) => local(at).map(|at| format!("since {at}")),
+        None => status
+            .failing_since()
+            .and_then(local)
+            .map(|at| format!("since before {at}")),
+    };
+    let since = since.unwrap_or_else(|| "at all yet".to_string());
+    Some(format!(
+        "Board not synced on {host} {since}. Questions asked on other machines can be missing."
+    ))
+}
+
 /// `state/question_bus/status.json`: the done probe reads `at` and
-/// `peer_hosts`. A failed beat keeps what waited.
+/// `peer_hosts`, and [`lag_line`] reads `ok_at` and `failed_at`. A failed beat
+/// keeps what waited.
 fn write_status(me: &Host, outcome: &Result<Beat, String>) {
     let path = status_path(&me.index());
     if path
@@ -2060,14 +2125,22 @@ fn write_status(me: &Host, outcome: &Result<Beat, String>) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let body = match outcome {
-        Ok(b) => json!({"at": at, "published": b.published, "images_missing": b.images_missing,
+        Ok(b) => {
+            json!({"at": at, "ok_at": at, "published": b.published, "images_missing": b.images_missing,
             "peer_hosts": b.peer_hosts,
             "answers_refused": b.answers_refused, "refusals_reported": b.refusals_reported,
-            "waiting": b.waiting, "noticed": b.noticed, "last_error": null}),
+            "waiting": b.waiting, "noticed": b.noticed, "last_error": null})
+        }
         Err(e) => {
             let kept = read_status(&me.index());
-            json!({"at": at, "published": 0, "peer_hosts": [], "waiting": kept.waiting,
-                "noticed": kept.noticed, "last_error": e})
+            let ok_at = kept.finished_at();
+            let failed_at = match ok_at {
+                Some(_) => None,
+                None => kept.failing_since().or(i64::try_from(at).ok()),
+            };
+            json!({"at": at, "ok_at": ok_at, "failed_at": failed_at, "published": 0,
+                "peer_hosts": [], "waiting": kept.waiting, "noticed": kept.noticed,
+                "last_error": e})
         }
     };
     let tmp = path.with_extension("json.tmp");

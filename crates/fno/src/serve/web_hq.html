@@ -226,6 +226,7 @@ function waiting(model) {
   box.replaceChildren();
   const w = model.waiting;
   if (w.questions_error) box.append(el("p", "empty", "questions not read: " + w.questions_error));
+  if (w.board_lag) box.append(el("p", "empty", w.board_lag));
   const qs = (w.questions || []).filter((x) => !answered.has(x.id));
   const hosts = [...new Set(qs.map((q) => q.host))].sort((a, b) => (a != null) - (b != null) || String(a).localeCompare(String(b)));
   for (const host of hosts) {
@@ -451,6 +452,7 @@ function openQuestion(q) {
   if (o.host) facts.push("on " + shortHost(o.host));
   if (via) facts.push("via " + via);
   if (q.node) facts.push("node " + [q.node, q.node_title, q.node_stage ? "(" + q.node_stage + ")" : ""].filter(Boolean).join(" "));
+  if ((q.prs || []).length) facts.push("PR " + q.prs.join(", "));
   if (q.class) facts.push("class " + q.class);
   document.getElementById("dstate").textContent = (q.class || q.kind) + (q.rung && q.rung.level ? " · " + q.rung.level + " rung" : "");
   document.getElementById("dhost").textContent = q.host == null ? "this machine" : "on " + shortHost(q.host);

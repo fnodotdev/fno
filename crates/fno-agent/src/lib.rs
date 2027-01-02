@@ -113,6 +113,7 @@ pub use spawn::self_identity;
 
 pub(crate) use backlog::merge_ask;
 pub(crate) use backlog::owner_ladder;
+pub(crate) use backlog::question_lookup;
 pub(crate) use backlog::question_proof;
 pub(crate) use backlog::remote_leads;
 pub use backlog::{

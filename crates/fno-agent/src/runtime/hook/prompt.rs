@@ -93,6 +93,11 @@ pub fn run(_args: &[String]) -> i32 {
             }
         }
     };
+    let questions = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    let text = match crate::question_bus::lag_line(&questions) {
+        Some(lag) => format!("{text}\n{lag}"),
+        None => text,
+    };
     super::emit_line(
         &json!({
             "hookSpecificOutput": {
@@ -234,7 +239,7 @@ struct ItemProbe {
     probe: Option<crate::question_probe::ProbeReading>,
 }
 
-fn render_block(items: &[Value]) -> String {
+pub(crate) fn render_block(items: &[Value]) -> String {
     let total = items.len();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

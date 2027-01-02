@@ -465,8 +465,14 @@ fn run_owned(
     if driver == "lead" {
         let ids = [fire.session_id.as_str(), fire.hook_harness_id.as_str()];
         let message = fire.last_assistant_message.as_deref().unwrap_or_default();
-        if let Some(reason) = lead_turn::gate(&fire.transcript_path, &ids, message) {
-            return emit_block_for_harness(&fire.session_id, &reason);
+        match lead_turn::gate(&fire.transcript_path, &ids, message) {
+            lead_turn::Verdict::Pass => {}
+            lead_turn::Verdict::Block(reason) => {
+                return emit_block_for_harness(&fire.session_id, &reason)
+            }
+            lead_turn::Verdict::Unchecked(note) => {
+                super::emit_line(&serde_json::json!({ "systemMessage": note }).to_string())
+            }
         }
     }
 

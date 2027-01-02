@@ -1,4 +1,4 @@
-//! The stop hook's lead-turn gate: two checks on the turn a lead ends.
+//! The stop hook's lead-turn gate: the checks on the turn a lead ends.
 //!
 //! 1. A waiting-on-you line goes back to the lead when this turn read no
 //!    live state behind it. An ask is said once and re-raised only on a
@@ -8,10 +8,17 @@
 //! 2. A waiting-on-you line that two earlier replies already carried goes
 //!    back to be filed on the question board once. The board renders the
 //!    footer; a typed one repeats the ask until the user stops reading it.
-//! 3. A node the lead filed from a user request goes back when it
+//! 3. A waiting-on-you line goes back when the reply does not carry the
+//!    number of its open question. The user answers by number, and a PR
+//!    number alone finds nothing.
+//! 4. A node the lead filed from a user request goes back when it
 //!    leaves the turn as a bare idea: neither dispatched (a claim on it, or a
 //!    status past the idea rungs) nor parked with a named reason (a deferral,
 //!    which always carries one, or a blocker).
+//!
+//! Checks 1 to 3 read only a line that names work: a sentence that names none
+//! can ask for nothing. A PR, a node and a worker are work. For checks 1 and 2
+//! a release version and a question number are work too.
 //!
 //! A turn is every row after the previous end-of-turn reply, so a beat woken
 //! by a loop, mail or hook row is its own turn whatever shape the wake takes.
@@ -23,7 +30,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::repeated_asks::{same_ask, waiting_asks_in};
+use crate::outstanding::Question;
+use crate::question_lookup::{asked_on, names_worker, Board, BoardUnread, Subject};
+use crate::repeated_asks::{same_ask, waiting_asks, waiting_asks_in};
 
 /// The transcript tail the gate reads. A lead transcript grows for days; the
 /// current turn sits at the end.
@@ -64,19 +73,412 @@ pub(super) struct Turn {
     prior_replies: Vec<String>,
 }
 
-/// Some block reason when the ending lead turn fails either check.
-pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Option<String> {
-    let turn = parse_turn(&read_tail(transcript)?, message)?;
-    if let Some(reason) = unread_ask(message, &turn) {
-        return Some(reason);
-    }
-    if let Some(reason) = repeated_ask(message, &turn) {
-        return Some(reason);
-    }
-    let since = turn.started_at.as_deref()?;
+/// What the gate decided on the ending turn.
+#[derive(Debug, PartialEq)]
+pub(super) enum Verdict {
+    Pass,
+    Block(String),
+    /// The turn ends, and the person reads why a check did not run.
+    Unchecked(String),
+}
+
+pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Verdict {
+    let Some(turn) = read_tail(transcript).and_then(|raw| parse_turn(&raw, message)) else {
+        return Verdict::Pass;
+    };
     let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-    let nodes = undispatched_operator_nodes(&graph, session_ids, since, FILING_LOOKBACK);
-    (!nodes.is_empty()).then(|| undispatched_reason(&nodes, lead_level(session_ids)))
+    let facts = LiveFacts::new(&graph, session_ids);
+    if let Some(reason) =
+        unread_ask(message, &turn, &facts).or_else(|| repeated_ask(message, &turn, &facts))
+    {
+        return Verdict::Block(reason);
+    }
+    let numbered = unnumbered_ask(message, &turn, &facts);
+    if matches!(numbered, Verdict::Block(_)) {
+        return numbered;
+    }
+    let nodes = turn
+        .started_at
+        .as_deref()
+        .map(|since| undispatched_operator_nodes(&graph, session_ids, since, FILING_LOOKBACK));
+    match nodes.filter(|nodes| !nodes.is_empty()) {
+        Some(nodes) => Verdict::Block(undispatched_reason(&nodes, lead_level(session_ids))),
+        None => numbered,
+    }
+}
+
+/// What the question-number check reads outside the reply.
+trait Facts {
+    /// The workers a reply can name.
+    fn workers(&self) -> Vec<Subject>;
+    /// The id of the node `word` names, if one exists.
+    fn node(&self, word: &str) -> Option<String>;
+    /// Whether the PR is merged or closed, or the node is done.
+    fn settled(&self, subject: &Subject) -> bool;
+    fn board(&self) -> Result<Board, BoardUnread>;
+}
+
+struct LiveFacts<'a> {
+    graph: &'a Path,
+    session_ids: &'a [&'a str],
+}
+
+impl<'a> LiveFacts<'a> {
+    fn new(graph: &'a Path, session_ids: &'a [&'a str]) -> Self {
+        Self { graph, session_ids }
+    }
+}
+
+impl Facts for LiveFacts<'_> {
+    fn workers(&self) -> Vec<Subject> {
+        let path = crate::paths::AgentsHome::from_env().registry_json();
+        let rows = crate::state::load_registry(&path)
+            .map(|registry| registry.entries)
+            .unwrap_or_default();
+        rows.into_iter()
+            .filter(|row| !crate::lead_state::is_terminal(row))
+            .filter(|row| {
+                // A lead's own name in its own reply is not a waiting worker.
+                let own = row.harness_session_id.as_deref();
+                row.name.len() > 3 && !own.is_some_and(|id| self.session_ids.contains(&id))
+            })
+            .map(|row| Subject::Worker {
+                name: row.name,
+                session: row.harness_session_id,
+            })
+            .collect()
+    }
+
+    fn node(&self, word: &str) -> Option<String> {
+        crate::numbers::resolve_node_ref(word)
+    }
+
+    fn settled(&self, subject: &Subject) -> bool {
+        settled_in(self.graph, subject)
+    }
+
+    fn board(&self) -> Result<Board, BoardUnread> {
+        Board::read(&std::env::current_dir().unwrap_or_default())
+    }
+}
+
+/// The graph's word on a PR or a node. Two repos can hold one PR number, so
+/// the newest row under it decides. An unreadable graph settles nothing.
+fn settled_in(graph: &Path, subject: &Subject) -> bool {
+    let (sql, key) = match subject {
+        Subject::Pr(pr) => (
+            "SELECT 1 FROM (SELECT merge_status FROM pull_requests WHERE number = ?1 \
+             ORDER BY julianday(created_at) DESC LIMIT 1) \
+             WHERE merge_status IN ('merged', 'closed')",
+            pr.to_string(),
+        ),
+        Subject::Node(id) => (
+            "SELECT 1 FROM nodes WHERE id = ?1 AND status IN ('done', 'superseded')",
+            id.clone(),
+        ),
+        _ => return false,
+    };
+    crate::store_conn::open_read(graph).is_ok_and(|db| db.query_row(sql, [key], |_| Ok(())).is_ok())
+}
+
+/// Whether the reply itself says PR `pr` merged or closed. One unclear
+/// statement, such as `not merged PR 1990`, leaves it open: an extra turn
+/// costs less than an ask with no number.
+fn said_closed(message: &str, pr: u64) -> bool {
+    let ended = "(?:merged|closed|landed)";
+    let pattern = format!(
+        r"(?i)\b{ended}\s+(?:PR\s*)?#?{pr}\b|\b{pr}\b[\s:(]+(?:(?:is|was|has|got|been|now|already|just)\s+)*{ended}\b"
+    );
+    let Ok(re) = regex::Regex::new(&pattern) else {
+        return false;
+    };
+    let mut said = re.find_iter(message).peekable();
+    said.peek().is_some()
+        && said.all(|found| {
+            let before = message.get(..found.start()).unwrap_or_default();
+            let clause = before.rsplit(['.', ':', ';', '!', '?', '\n']).next();
+            let after = message.get(found.end()..).unwrap_or_default().trim_start();
+            !unclear_regex().is_match(clause.unwrap_or_default())
+                && !after.starts_with('?')
+                && !words(after).next().is_some_and(is_condition)
+        })
+}
+
+/// A word before `merged` that makes it a negation, a condition or a wish.
+fn unclear_regex() -> &'static regex::Regex {
+    static UNCLEAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    UNCLEAR.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:not|never|no|nothing|cannot|without|if|when|once|until|unless|before|after|will|would|could|should|can|may|to|want|need|get)\b|n['\u{2019}]t\b",
+        )
+        .expect("unclear regex is valid")
+    })
+}
+
+/// A word right after `merged` that says when, not that.
+fn is_condition(word: &str) -> bool {
+    ["if", "when", "once", "until", "unless", "after", "pending"]
+        .iter()
+        .any(|condition| word.eq_ignore_ascii_case(condition))
+}
+
+/// The PRs, nodes and workers `text` names.
+fn subjects_in(text: &str, workers: &[Subject], facts: &dyn Facts) -> Vec<Subject> {
+    let text = text.replace("PRs ", "PR ");
+    let spelled = crate::needs::named_prs(&text, false);
+    let mut out: Vec<Subject> = crate::needs::named_prs(&text, true)
+        .into_iter()
+        // A bare `#2` can be an option, so a short number needs the word PR.
+        .filter(|pr| *pr >= 100 || spelled.contains(pr))
+        .map(Subject::Pr)
+        .collect();
+    out.extend(
+        words(&text)
+            .map(str::to_lowercase)
+            .filter(|word| crate::backlog::node_ref::is_wellformed_node_id(word))
+            .filter_map(|word| facts.node(&word))
+            .map(Subject::Node),
+    );
+    let named =
+        |w: &&Subject| matches!(w, Subject::Worker { name, .. } if names_worker(&text, name));
+    out.extend(workers.iter().filter(named).cloned());
+    out
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .filter(|word| !word.is_empty())
+}
+
+/// What can stand between a joined PR and the next: `(D12)` or `D12`.
+const PR_NOTE: &str = r"(?:[,:]?\s*\([^()]*\)|[,:]?\s+D\d+\b)";
+
+/// The PRs `text` joins, as in `PR 1990 and PR 2004` or `PRs 1990, 2004 or
+/// 2010`, and the text around them. A number below 100 can be a count.
+fn joined_prs(text: &str) -> Option<(Vec<Subject>, String)> {
+    static JOINED: std::sync::OnceLock<(regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
+    let (joined, note) = JOINED.get_or_init(|| {
+        let next = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*[/&+]\s*)";
+        let pr = r"(?:\bPR[\s#:/-]*|#)\d+\b";
+        let run = format!(
+            r"(?i)\bPRs\s+#?\d+\b{PR_NOTE}?(?:{next}(?:PR\s*)?#?\d+\b{PR_NOTE}?)+|{pr}{PR_NOTE}?(?:{next}{pr}{PR_NOTE}?)+"
+        );
+        (
+            regex::Regex::new(&run).expect("joined regex is valid"),
+            regex::Regex::new(&format!("(?i){PR_NOTE}")).expect("note regex is valid"),
+        )
+    });
+    let text = text.replace(['*', '`'], "");
+    let run = joined.find(&text)?;
+    let prs: Vec<Subject> = note
+        .replace_all(run.as_str(), " ")
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse::<u64>().ok())
+        .filter(|pr| *pr >= 100)
+        .map(Subject::Pr)
+        .collect();
+    let around = format!("{} {}", text.get(..run.start())?, text.get(run.end()..)?);
+    (prs.len() > 1).then_some((prs, around))
+}
+
+/// The question numbers `text` names, each as its stored id.
+fn numbers_in(text: &str) -> Vec<Subject> {
+    words(text)
+        .filter(|word| crate::numbers::reads_as_number(word))
+        .map(|word| {
+            let id = crate::numbers::resolve('q', word);
+            Subject::Question(id.unwrap_or_else(|| word.to_ascii_uppercase()))
+        })
+        .collect()
+}
+
+/// Whether `text` names a release version: `v0.0.26`, `0.0.26`, `0.0.26rc1`.
+fn names_release(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let mut parts = word.trim_start_matches(['v', 'V']).splitn(3, '.');
+        let whole = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        parts.next().is_some_and(whole)
+            && parts.next().is_some_and(whole)
+            && parts
+                .next()
+                .is_some_and(|patch| patch.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// The first ask of `message` that names work and that `held` holds: in its
+/// sentence, in the one before it, or in its list. Work is a PR, a node, a
+/// worker, a release version or a question number.
+fn ask_on_work(message: &str, facts: &dyn Facts, held: impl Fn(&str) -> bool) -> Option<String> {
+    let mut asks = waiting_asks(message);
+    asks.retain(|waiting| held(&waiting.ask));
+    if asks.is_empty() {
+        return None;
+    }
+    let workers = facts.workers();
+    let named = |text: &str| {
+        names_release(text)
+            || words(text).any(crate::numbers::reads_as_number)
+            || !subjects_in(text, &workers, facts).is_empty()
+    };
+    asks.into_iter()
+        .find(|waiting| {
+            named(waiting.sentence)
+                || (waiting.items.is_empty() && named(waiting.before))
+                || waiting.items.iter().any(|item| named(item))
+        })
+        .map(|waiting| waiting.ask)
+}
+
+/// Work an ask names, and the line its number belongs in.
+struct Owed<'a> {
+    ask: &'a str,
+    subjects: Vec<Subject>,
+    near: &'a str,
+    /// The PRs of a joined ask, each owed on its own.
+    joined: Vec<Subject>,
+}
+
+/// Block when an ask names a PR, a node or a worker and the reply does not
+/// carry the number of its open question. An ask that names none of them, and
+/// one about a merged or closed PR or a done node, passes. One number clears
+/// all the work of an ask, unless joined PRs are the only work it names: then
+/// each PR needs its own. Another PR beside other work can be context.
+fn unnumbered_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Verdict {
+    let asks = waiting_asks(message);
+    if asks.is_empty() {
+        return Verdict::Pass;
+    }
+    let workers = facts.workers();
+    let is_open = |subject: &Subject| {
+        let said = matches!(subject, Subject::Pr(pr) if said_closed(message, *pr));
+        !said && !facts.settled(subject)
+    };
+    let open_work = |text: &str| -> Vec<Subject> {
+        let mut found = subjects_in(text, &workers, facts);
+        found.retain(is_open);
+        found
+    };
+    // Each ask, the text that names its work, and the line of its number.
+    let mut named: Vec<(&str, &str, &str)> = Vec::new();
+    for waiting in &asks {
+        let alone = waiting.items.is_empty() && open_work(waiting.sentence).is_empty();
+        let text = if alone {
+            waiting.before
+        } else {
+            waiting.sentence
+        };
+        named.push((waiting.ask.as_str(), text, waiting.line));
+        named.extend(waiting.items.iter().map(|item| (item.trim(), *item, *item)));
+    }
+    let mut owed: Vec<Owed> = Vec::new();
+    for (ask, text, near) in named {
+        let joined = joined_prs(text).filter(|(_, around)| open_work(around).is_empty());
+        let (joined, _) = joined.unwrap_or_default();
+        let groups = if joined.is_empty() {
+            vec![open_work(text)]
+        } else {
+            let open = joined.iter().filter(|pr| is_open(pr));
+            open.map(|pr| vec![pr.clone()]).collect()
+        };
+        let groups = groups.into_iter().filter(|subjects| !subjects.is_empty());
+        owed.extend(groups.map(|subjects| Owed {
+            ask,
+            subjects,
+            near,
+            joined: joined.clone(),
+        }));
+    }
+    let Some(first) = owed.first() else {
+        return Verdict::Pass;
+    };
+    let board = match facts.board() {
+        Ok(board) => board,
+        Err(BoardUnread(e)) => {
+            return Verdict::Unchecked(format!(
+                "The question board could not be read ({e}), so this turn ended without the check \
+that {} carries its question number.",
+                join(&first.subjects)
+            ))
+        }
+    };
+    let said = numbers_in(message);
+    let mut unchecked = Verdict::Pass;
+    for Owed {
+        ask,
+        subjects,
+        near,
+        joined,
+    } in &owed
+    {
+        let of_work = |q: &&Question| subjects.iter().any(|s| s.covers(q));
+        let open: Vec<&Question> = board.questions.iter().filter(of_work).collect();
+        let mut beside = numbers_in(near);
+        // The number of another joined PR is not this one's.
+        let of_other = |q: &Question| joined.iter().any(|pr| pr.covers(q));
+        let numbered = open.iter().any(|q| said.iter().any(|n| n.covers(q)))
+            || board
+                .questions
+                .iter()
+                .any(|q| !of_other(q) && beside.iter().any(|n| n.covers(q)));
+        if numbered {
+            continue;
+        }
+        let work = join(subjects);
+        if !open.is_empty() {
+            return Verdict::Block(unnumbered_reason(ask, &work, &open));
+        }
+        // An ask filed in this turn can still wait for its number.
+        if turn.commands.iter().any(|c| c.contains(FILING_DOOR)) {
+            continue;
+        }
+        if let Some(lag) = &board.lag {
+            unchecked = Verdict::Unchecked(format!(
+                "No open question for {work} is on this machine, and it can be on another one. {lag}"
+            ));
+            continue;
+        }
+        beside.retain(|n| !board.questions.iter().any(|q| n.covers(q)));
+        return Verdict::Block(unfiled_reason(ask, &work, &beside));
+    }
+    unchecked
+}
+
+fn join(subjects: &[Subject]) -> String {
+    let names: Vec<String> = subjects.iter().map(Subject::to_string).collect();
+    names.join(", ")
+}
+
+fn unnumbered_reason(ask: &str, work: &str, open: &[&Question]) -> String {
+    let list: Vec<String> = open
+        .iter()
+        .map(|q| {
+            format!(
+                "{} (asked on {}): \"{}\"",
+                crate::numbers::display(&q.id),
+                asked_on(q),
+                crate::outstanding::one_line(&q.question, 160).0
+            )
+        })
+        .collect();
+    format!(
+        "This reply says {work} waits on the user (\"{ask}\") and does not name the question. The \
+user answers by number. Open for {work}: {}. Put the number beside {work} in the reply.",
+        list.join("; ")
+    )
+}
+
+fn unfiled_reason(ask: &str, work: &str, beside: &[Subject]) -> String {
+    let closed = if beside.is_empty() {
+        String::new()
+    } else {
+        format!(" {} is not an open question.", join(beside))
+    };
+    format!(
+        "This reply says {work} waits on the user (\"{ask}\"), and no question is open for it.\
+{closed} File it: {FILING_DOOR} --question-file q.md --node <node>. Then put its D number beside \
+{work} in the reply. If nothing waits on the user, drop the line."
+    )
 }
 
 /// The role level the registry holds for the first of these sessions that
@@ -252,7 +654,7 @@ fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
     })
 }
 
-fn unread_ask(message: &str, turn: &Turn) -> Option<String> {
+fn unread_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Option<String> {
     if turn
         .commands
         .iter()
@@ -260,7 +662,7 @@ fn unread_ask(message: &str, turn: &Turn) -> Option<String> {
     {
         return None;
     }
-    let ask = waiting_asks_in(message).into_iter().next()?;
+    let ask = ask_on_work(message, facts, |_| true)?;
     Some(format!(
         "This report says work waits on the user (\"{ask}\"), and this turn read no live state \
 behind it. Re-read that state now (gh run view, gh pr view, fno do pr status, fno inbox \
@@ -273,7 +675,7 @@ and re-raised only when its state changes. If it changed, say what changed."
 /// [`REPEAT_PRIOR`] earlier replies already stated, and this turn filed
 /// nothing. The board holds one copy of a decision with what each option
 /// does; the reply footer is read from it, never typed again.
-fn repeated_ask(message: &str, turn: &Turn) -> Option<String> {
+fn repeated_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Option<String> {
     if turn
         .commands
         .iter()
@@ -286,7 +688,7 @@ fn repeated_ask(message: &str, turn: &Turn) -> Option<String> {
         .iter()
         .map(|reply| waiting_asks_in(reply))
         .collect();
-    let ask = waiting_asks_in(message).into_iter().find(|ask| {
+    let ask = ask_on_work(message, facts, |ask| {
         prior
             .iter()
             .filter(|asks| asks.iter().any(|seen| same_ask(ask, seen)))

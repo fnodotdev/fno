@@ -275,6 +275,9 @@ pub struct AttentionItem {
     pub node_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_stage: Option<String>,
+    /// The PRs the question names, then its node's, joined by `needs`.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub prs: Vec<u64>,
 }
 
 /// Every defect, so the asker fixes the row instead of a sink dropping it
@@ -664,6 +667,10 @@ fn item_from_question_row(row: &Value, ts: &str) -> Option<AttentionItem> {
             .unwrap_or_default(),
         node_title: None,
         node_stage: None,
+        prs: row
+            .pointer("/data")
+            .map(crate::needs::question_prs)
+            .unwrap_or_default(),
         blocks,
         subject: str_field(row, "subject").map(str::to_string),
         asker,

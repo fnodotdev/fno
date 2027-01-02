@@ -723,6 +723,10 @@ pub(crate) struct ItemsRead {
     pub(crate) sources: Vec<SourceRead>,
     pub(crate) items: Vec<crate::attention::AttentionItem>,
     pub(crate) answered: Vec<crate::attention::Answered>,
+    /// Set as the answer goes out while the other machines' questions are
+    /// not arriving.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) board_lag: Option<String>,
     /// Every node an open row names.
     #[serde(skip)]
     pub(crate) nodes: Vec<String>,
@@ -746,6 +750,7 @@ impl ItemsRead {
         if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
             crate::attention::attach_reach(&mut self.items, &registry);
         }
+        self.board_lag = crate::question_bus::lag_line(&crate::provider_cap::questions_path(home));
         json!(self)
     }
 }
@@ -949,6 +954,7 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
         if let Some(node) = item.node.clone() {
             item.node_title = facts.titles.get(&node).cloned();
             item.node_stage = facts.statuses.get(&node).cloned();
+            join_prs(&mut item.prs, facts.prs.get(&node));
         }
     }
     let as_of = now_secs();
@@ -957,11 +963,13 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
         sources,
         items,
         answered: crate::attention::answered(&journals_raw, as_of),
+        board_lag: None,
         nodes,
         rungs: std::sync::Arc::new(crate::question_sweep::RungFacts {
             statuses: facts.statuses,
             titles: facts.titles,
             merged_prs: facts.merged_prs,
+            prs: facts.prs,
             merged_repos: facts.merged_repos,
             pr_repos: facts.pr_repos,
             node_cwds: facts.node_cwds,
@@ -2117,6 +2125,15 @@ pub(crate) fn question_prs(data: &Value) -> Vec<u64> {
     let mut prs = named_prs(field("subject"), true);
     prs.extend(named_prs(field("question"), false));
     prs
+}
+
+/// Add a node's PRs after the PRs its question names, each once.
+pub(crate) fn join_prs(prs: &mut Vec<u64>, of_node: Option<&Vec<u64>>) {
+    for pr in of_node.into_iter().flatten() {
+        if !prs.contains(pr) {
+            prs.push(*pr);
+        }
+    }
 }
 
 /// The resolution an ask's own subject already carries, read at the ask

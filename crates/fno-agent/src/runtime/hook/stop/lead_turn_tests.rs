@@ -33,7 +33,20 @@ fn bash(command: &str) -> String {
     .to_string()
 }
 
-const ASK: &str = "The v0.0.17 rc still waits for your approval.";
+const ASK: &str = "PR 1990 still waits for your approval.";
+/// Asks that name a release or a question number and no PR, node or worker.
+const OTHER_WORK: [&str; 4] = [
+    "The v0.0.17 rc still waits for your approval.",
+    "The 0.0.26 release waits for your approval.",
+    "0.0.26rc1 waits for your approval.",
+    "D3622 waits on you.",
+];
+/// A sentence about asks that names no work.
+const NO_WORK: &str = "The hook stops a line that is waiting on you without its number.";
+const OPEN: Fake = Fake {
+    board: Ok(None),
+    settled: Vec::new(),
+};
 
 #[test]
 fn lead_turn_rows() {
@@ -53,7 +66,11 @@ fn lead_turn_rows() {
     let turn = parse_turn(&blind.join("\n"), ASK).expect("claude turn");
     assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
     assert_eq!(turn.commands, vec!["ls".to_string()]);
-    let reason = unread_ask(ASK, &turn).expect("an unread ask blocks");
+    assert!(unread_ask(NO_WORK, &turn, &OPEN).is_none());
+    for ask in OTHER_WORK {
+        assert!(unread_ask(ask, &turn, &OPEN).is_some(), "{ask}");
+    }
+    let reason = unread_ask(ASK, &turn, &OPEN).expect("an unread ask blocks");
     assert!(reason.contains("waits for your approval"), "{reason}");
     assert!(
         reason.contains("re-raised only when its state changes"),
@@ -70,7 +87,7 @@ fn lead_turn_rows() {
     let turn = parse_turn(&written.join("\n"), ASK).expect("claude turn");
     assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
     assert!(
-        unread_ask(ASK, &turn).is_none(),
+        unread_ask(ASK, &turn, &OPEN).is_none(),
         "a same-turn live read clears it"
     );
 
@@ -83,8 +100,13 @@ fn lead_turn_rows() {
         "x",
     )
     .expect("claude turn");
-    assert!(unread_ask("Merged PR 371; CI green on 372.", &turn).is_none());
-    assert!(unread_ask("You already ruled on the rc: your approval landed.", &turn).is_none());
+    assert!(unread_ask("Merged PR 371; CI green on 372.", &turn, &OPEN).is_none());
+    assert!(unread_ask(
+        "You already ruled on the rc: your approval landed.",
+        &turn,
+        &OPEN
+    )
+    .is_none());
 
     // A user-request node filed this turn leaves dispatched or parked.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -141,7 +163,7 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
         [
             prompt(ts, "beat"),
             bash("gh pr view 9"),
-            reply("Merged PR 371. The v0.0.17 rc still waits for your approval."),
+            reply("Merged PR 371. PR 1990 still waits for your approval."),
         ]
         .join("\n")
     };
@@ -154,10 +176,10 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
 
     let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
     assert!(
-        unread_ask(ASK, &turn).is_none(),
+        unread_ask(ASK, &turn, &OPEN).is_none(),
         "the live read clears the unread check"
     );
-    let reason = repeated_ask(ASK, &turn).expect("a third statement blocks");
+    let reason = repeated_ask(ASK, &turn, &OPEN).expect("a third statement blocks");
     assert!(reason.contains("waits for your approval"), "{reason}");
     assert!(
         reason.contains("fno inbox outstanding ask --question-file"),
@@ -170,7 +192,7 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
         prompt("2026-11-19T19:00:00Z", "beat"),
     ];
     let turn = parse_turn(&once.join("\n"), ASK).expect("claude turn");
-    assert!(repeated_ask(ASK, &turn).is_none());
+    assert!(repeated_ask(ASK, &turn, &OPEN).is_none());
 
     // A turn that files the ask on the board passes, as does a new ask.
     let filed = [
@@ -179,9 +201,20 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
         bash("fno inbox outstanding ask --question-file q.md --node x-1"),
     ];
     let turn = parse_turn(&filed.join("\n"), ASK).expect("claude turn");
-    assert!(repeated_ask(ASK, &turn).is_none());
+    assert!(repeated_ask(ASK, &turn, &OPEN).is_none());
     let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
-    assert!(repeated_ask("Release notes need your decision on the tag name.", &turn).is_none());
+    assert!(repeated_ask("PR 1994 needs your decision on the tag name.", &turn, &OPEN).is_none());
+    let said_twice = |ask: &str| {
+        let turn = Turn {
+            prior_replies: vec![ask.to_string(); 2],
+            ..Turn::default()
+        };
+        repeated_ask(ask, &turn, &OPEN).is_some()
+    };
+    assert!(!said_twice(NO_WORK));
+    for ask in OTHER_WORK {
+        assert!(said_twice(ask), "{ask}");
+    }
 }
 
 #[test]
@@ -199,14 +232,181 @@ fn a_reply_written_as_two_rows_keeps_the_reads_of_its_turn() {
     assert_eq!(turn.commands, vec!["ls".to_string()]);
     assert_eq!(turn.prior_replies, vec!["Merged PR 371.".to_string()]);
     assert!(
-        unread_ask(ASK, &turn).is_some(),
+        unread_ask(ASK, &turn, &OPEN).is_some(),
         "a read in the turn before does not clear it"
     );
 
     let read = blind.join("\n").replace("\"ls\"", "\"gh pr view 9\"");
     let turn = parse_turn(&read, ASK).expect("claude turn");
     assert!(
-        unread_ask(ASK, &turn).is_none(),
+        unread_ask(ASK, &turn, &OPEN).is_none(),
         "a same-turn live read clears it"
     );
+}
+
+/// A board with one question, the graph's settled work and one live worker.
+struct Fake {
+    board: Result<Option<&'static str>, &'static str>,
+    settled: Vec<Subject>,
+}
+
+impl Facts for Fake {
+    fn workers(&self) -> Vec<Subject> {
+        vec![Subject::Worker {
+            name: "t-clippy".into(),
+            session: Some("s-clippy".into()),
+        }]
+    }
+    fn node(&self, word: &str) -> Option<String> {
+        (word == "x-19ab").then(|| word.to_string())
+    }
+    fn settled(&self, subject: &Subject) -> bool {
+        self.settled.contains(subject)
+    }
+    fn board(&self) -> Result<Board, BoardUnread> {
+        let lag = self.board.map_err(|e| BoardUnread(e.into()))?;
+        Ok(Board {
+            questions: vec![Question {
+                id: "D4598".into(),
+                question: "May I push the fix?".into(),
+                node: Some("x-19ab".into()),
+                session_id: Some("s-clippy".into()),
+                host: Some("studio64".into()),
+                prs: vec![1990],
+                ..Default::default()
+            }],
+            lag: lag.map(str::to_string),
+        })
+    }
+}
+
+#[test]
+fn an_ask_that_names_work_carries_its_open_question_number() {
+    let quiet = Turn::default();
+    let synced = Fake {
+        board: Ok(None),
+        settled: vec![Subject::Pr(1994), Subject::Node("x-19ab".into())],
+    };
+    let open = Fake {
+        board: Ok(None),
+        settled: Vec::new(),
+    };
+    let blocked = |message: &str, facts: &Fake| match unnumbered_ask(message, &quiet, facts) {
+        Verdict::Block(reason) => reason,
+        other => panic!("{message}: {other:?}"),
+    };
+
+    // An open question: the refusal names it, by PR, node or worker, in the
+    // ask, in the sentence before it, or in the list under it.
+    for message in [
+        "PR 1990 waits for your approval.",
+        "#1990 is green. It needs your go.",
+        "x-19ab needs you.",
+        "t-clippy is waiting on you.",
+        "Waiting on you:\n\n- PR 1990, the clippy fix",
+        // An unclear word on the merge leaves the PR open.
+        "I have not merged PR 1990: it needs your go",
+        "I haven't merged PR 1990. It needs your go.",
+        "PR 1990 is not merged yet, so it needs your go",
+        "PR 1990 will be merged after your go",
+        "PR 1990 merged after your go",
+        "I want PR 1990 merged: it needs your go",
+    ] {
+        let reason = blocked(message, &open);
+        assert!(
+            reason.contains("D4598 (asked on studio64): \"May I push the fix?\""),
+            "{reason}"
+        );
+    }
+    // None open: file it. A number that is not open does not count.
+    let reason = blocked("PR 2004 waits for your approval (D4000).", &open);
+    assert!(
+        reason.contains("no question is open for it. D4000 is not"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("fno inbox outstanding ask --question-file"),
+        "{reason}"
+    );
+
+    // Each of two joined PRs needs its own number.
+    for message in [
+        "PR 1990 (D4598) and PR 2004 wait for your approval.",
+        "PRs 1990 and 2004 wait for your approval (D4598).",
+    ] {
+        let reason = blocked(message, &open);
+        assert!(
+            reason.starts_with("This reply says PR 2004 waits on the user")
+                && reason.contains("no question is open for it. File it"),
+            "{reason}"
+        );
+    }
+    // Another PR beside other work is context, so one number is enough.
+    let context = "PR 1990 waits on you (D4598), x-19ab starts after PR 2040.";
+    assert_eq!(unnumbered_ask(context, &quiet, &open), Verdict::Pass);
+
+    for message in [
+        "PR 1990 waits for your approval (D4598).",
+        "The merge of PR 1990 needs your go. It is D4598.",
+        // Settled work waits on nobody, by the graph or by the reply itself.
+        "PR 1994 is in. Your call on the next theme.",
+        "PR 2004 is merged. Your call on the next theme.",
+        "Merged #2005 and closed PR 2006: your approval landed.",
+        "x-19ab is finished; your call what comes next.",
+        // No PR, node or worker, and an option number.
+        "The release waits for your approval.",
+        "Your pick: option #2 is mine.",
+        "PR 1990 is green.",
+    ] {
+        assert_eq!(
+            unnumbered_ask(message, &quiet, &synced),
+            Verdict::Pass,
+            "{message}"
+        );
+    }
+    let filed = Turn {
+        commands: vec![format!("{FILING_DOOR} --question-file q.md")],
+        ..Turn::default()
+    };
+    let new = "PR 2004 waits for your approval.";
+    assert_eq!(unnumbered_ask(new, &filed, &open), Verdict::Pass);
+
+    // An unreadable or unsynced board ends the turn and says why.
+    for (board, why) in [
+        (Err("disk"), "could not be read (disk)"),
+        (Ok(Some("Not synced.")), "Not synced."),
+    ] {
+        let facts = Fake {
+            board,
+            settled: Vec::new(),
+        };
+        match unnumbered_ask(new, &quiet, &facts) {
+            Verdict::Unchecked(note) => assert!(note.contains(why), "{note}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Two repos hold one PR number: the newest row settles it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let graph = dir.path().join("graph.db");
+    let db = rusqlite::Connection::open(&graph).expect("open");
+    db.execute_batch(
+        "CREATE TABLE pull_requests (number INTEGER, merge_status TEXT, created_at TEXT);
+         CREATE TABLE nodes (id TEXT, status TEXT);
+         INSERT INTO pull_requests VALUES
+           (1990, 'merged', '2026-09-14T05:02:06.599Z'), (1990, NULL, '2026-12-29T19:41:17.414Z'),
+           (1994, NULL, '2026-09-11T23:29:51Z'), (1994, 'merged', '2026-12-29T12:09:53Z');
+         INSERT INTO nodes VALUES ('x-1', 'done'), ('x-2', 'ready');",
+    )
+    .expect("seed");
+    drop(db);
+    let settled = |subject| settled_in(&graph, &subject);
+    assert!(
+        !settled(Subject::Pr(1990)),
+        "another repo's merged 1990 is older"
+    );
+    assert!(settled(Subject::Pr(1994)));
+    assert!(!settled(Subject::Pr(7)));
+    assert!(settled(Subject::Node("x-1".into())));
+    assert!(!settled(Subject::Node("x-2".into())));
 }
