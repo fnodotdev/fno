@@ -8,6 +8,8 @@ use std::sync::Arc;
 use gpui::ImageFormat;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::keys::Key;
+
 /// One image riding the draft, as the harness will see it: the format and
 /// bytes the clipboard carried. The draft holds one image. The send re-puts
 /// it on the clipboard and types the harness's image-paste keystroke, so the
@@ -338,6 +340,28 @@ impl Draft {
             self.selected = at..self.next(at);
         }
         self.replace_selection("");
+    }
+
+    /// The keys that move the caret along a line or delete: the one set
+    /// every multi-line field takes. False for any other key.
+    pub fn edit_key(&mut self, key: &Key) -> bool {
+        let shift = key.shift;
+        match key.key {
+            "backspace" => self.backspace(),
+            "delete" => self.delete(),
+            "left" if key.cmd => self.home(shift),
+            "left" if key.alt => self.word_left(shift),
+            "left" => self.left(shift),
+            "right" if key.cmd => self.end(shift),
+            "right" if key.alt => self.word_right(shift),
+            "right" => self.right(shift),
+            "home" => self.home(shift),
+            "end" => self.end(shift),
+            "up" if key.cmd => self.doc_start(shift),
+            "down" if key.cmd => self.doc_end(shift),
+            _ => return false,
+        }
+        true
     }
 
     pub fn offset_to_utf16(&self, offset: usize) -> usize {

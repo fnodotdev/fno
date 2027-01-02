@@ -8,6 +8,7 @@ mod app_state;
 mod boxdraw;
 mod chat;
 mod control;
+mod diff_notes;
 mod diff_view;
 mod feedback;
 mod find;
@@ -125,8 +126,8 @@ pub struct ShotOptions {
     pub harness: Option<String>,
     /// The first-run state the frame paints.
     pub first_run: Option<FirstRunShot>,
-    /// Seat the diff view's demo state before the frame. Shot-only.
-    pub diff: bool,
+    /// The diff view state the frame paints. Shot-only.
+    pub diff: Option<DiffShot>,
     /// The Settings panel state the frame paints.
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
@@ -153,6 +154,42 @@ pub enum MailShot {
     /// A delivered paste fallback: mail was refused, but the pane got it.
     Pasted,
     Refused,
+}
+
+/// The `--shot-diff` states: the design's own, by the names of its
+/// pictures, then the ones a refresh or a failed send leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum DiffShot {
+    Rest,
+    Hover,
+    Range,
+    Hunk,
+    CommentOpen,
+    Saved,
+    Edit,
+    Draft,
+    Deleted,
+    Ready,
+    Picker,
+    Sent,
+    WorkerGone,
+    ManyFiles,
+    /// A large file, folded.
+    Folded,
+    NoChange,
+    Reading,
+    LongLines,
+    /// A comment whose lines changed after a refresh.
+    LinesChanged,
+    /// A comment on a file that left the diff.
+    FileGone,
+    /// A send the server has not answered yet.
+    Sending,
+    Refused,
+    /// The text landed and Enter was refused.
+    NotSubmitted,
+    /// The link closed before the server answered.
+    NotConfirmed,
 }
 
 /// The `--shot-hq` states.

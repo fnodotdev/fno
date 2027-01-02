@@ -178,9 +178,7 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
         | Action::Mail(_)
         | Action::OpenLaunch(_)
         | Action::RestartForUpdate
-        | Action::OpenDiff
-        | Action::CommentLine(_, _, _)
-        | Action::SendFeedback
+        | Action::Diff(_)
         | Action::Hq(_) => false,
     }
 }
@@ -216,6 +214,8 @@ impl Root {
         self.frames.clear();
         self.panes.clear();
         self.pinned = None;
+        self.lose_review("the window went to another Mac", cx);
+        crate::diff_view::leave(self, cx);
         self.diff = None;
         self._diff = None;
         self._right = None;

@@ -107,6 +107,9 @@ fn run_with_error(
                         cx,
                     );
                     root.right.saved = right.clone();
+                    if let Some(path) = &state_path {
+                        root.open_notes(path.with_file_name("diff-comments.json"), cx);
+                    }
                     // The exit paths read this snapshot; the mutation sites
                     // keep it current while the window lives.
 

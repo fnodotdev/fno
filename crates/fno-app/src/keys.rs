@@ -218,6 +218,20 @@ pub const SHEET: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "diff",
+        &[
+            ("↑ ↓ or j k", "select a line; ⇧ grows the selection"),
+            ("[ ] h", "previous or next hunk, the whole hunk"),
+            ("c or ⏎", "comment on the selection"),
+            ("⏎ ⇧⏎", "add the comment, new line"),
+            ("n p", "next or previous comment"),
+            ("e x u", "edit, delete, undo a delete"),
+            ("w", "pick a worker"),
+            ("⌘⏎", "send the comments"),
+            ("esc", "close the comment, the selection, the view"),
+        ],
+    ),
+    (
         "mods",
         &[
             ("↑ ↓", "move"),

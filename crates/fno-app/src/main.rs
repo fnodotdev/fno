@@ -105,10 +105,10 @@ struct Args {
     /// on a first launch, `no-server` is the offer to start the mux.
     #[arg(long = "shot-first-run", value_enum, hide = true)]
     shot_first_run: Option<ShotFirstRun>,
-    /// Seat the diff view's demo state (with `--shot-mode diff`).
+    /// The diff view state --shot paints (with `--shot-mode diff`).
     /// Shot-only.
-    #[arg(long = "shot-diff", hide = true)]
-    shot_diff: bool,
+    #[arg(long = "shot-diff", value_enum, hide = true)]
+    shot_diff: Option<fno_app::DiffShot>,
     /// Let --shot drive the session: its attach births a workspace with a
     /// shell, and its keystrokes reach it. Only for a world the caller built
     /// and tears down; any other shot is an observer.

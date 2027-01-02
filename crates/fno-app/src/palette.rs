@@ -284,6 +284,31 @@ impl Palette {
         }
     }
 
+    /// The ground of a diff row by its sign: the window ground, or a seventh
+    /// of the theme's green or red over it. A selected row darkens by an ink
+    /// wash and keeps its tint.
+    pub fn diff_fill(&self, sign: char, selected: bool) -> u32 {
+        self.diff_tint(sign, 0.14, selected)
+    }
+
+    /// The ground under the words that changed inside a paired line.
+    pub fn diff_word(&self, sign: char, selected: bool) -> u32 {
+        self.diff_tint(sign, 0.30, selected)
+    }
+
+    fn diff_tint(&self, sign: char, strength: f32, selected: bool) -> u32 {
+        let tint = match sign {
+            '+' => mix(self.bg, self.fg(Color::Indexed(10)), strength),
+            '-' => mix(self.bg, self.fg(Color::Indexed(9)), strength),
+            _ => self.bg,
+        };
+        if selected {
+            mix(tint, self.fg, 0.12)
+        } else {
+            tint
+        }
+    }
+
     /// The fill of the You bubble: `raised`, or the ink under a theme that
     /// inverts it. Text on it takes [`Palette::on_you`].
     pub fn you_fill(&self) -> u32 {
@@ -390,6 +415,27 @@ mod tests {
         layout.squads = vec![squad(1, "/a"), squad(2, "/b")];
         layout.active_squad = 2;
         assert_eq!(project_dir(&layout), Some(PathBuf::from("/b")));
+    }
+
+    /// Code, line numbers and signs stay readable on every diff tint.
+    #[test]
+    fn diff_text_reads_on_every_tint_of_both_default_themes() {
+        for light in [false, true] {
+            let p = Palette::from_theme(&Theme::default_for(light));
+            for sign in ['+', '-', ' '] {
+                for selected in [false, true] {
+                    for ground in [p.diff_fill(sign, selected), p.diff_word(sign, selected)] {
+                        let ratio = contrast(p.fg, ground);
+                        assert!(ratio >= 4.5, "code on {sign:?} {ground:06x}: {ratio}");
+                    }
+                }
+                let ground = p.diff_fill(sign, false);
+                for ink in [p.muted, p.ok, p.error] {
+                    let ratio = contrast(ink, ground);
+                    assert!(ratio >= 4.5, "{ink:06x} on {sign:?} {ground:06x}: {ratio}");
+                }
+            }
+        }
     }
 
     /// The footnote twins: three surfaces a step apart, a secondary and a

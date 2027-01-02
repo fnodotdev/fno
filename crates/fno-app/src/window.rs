@@ -48,6 +48,8 @@ use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
+#[cfg(test)]
+mod diff_tests;
 mod hq_shot;
 #[cfg(test)]
 mod key_tests;
@@ -163,13 +165,8 @@ pub enum Action {
     RestartForUpdate,
     /// The update card's Later or Dismiss: drop the card.
     DismissUpdate,
-    /// Open the focused session's working diff in the main column.
-    OpenDiff,
-    /// Open the one-line comment field on a diff line click: the path,
-    /// the line no, whether the line is a deleted one.
-    CommentLine(String, u64, bool),
-    /// The diff view's footer button: deliver the queued batch.
-    SendFeedback,
+    /// A click or a key in the diff view, or one that opens it.
+    Diff(super::diff_view::DiffAct),
 }
 
 /// The stable control id a click's [`Action`] ships to the usage events arm
@@ -217,9 +214,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::OpenLaunch(_) => "open_launch",
         Action::RestartForUpdate => "restart_for_update",
         Action::DismissUpdate => "dismiss_update",
-        Action::OpenDiff => "open_diff",
-        Action::SendFeedback => "send_feedback",
-        Action::CommentLine(_, _, _) => "diff_comment_line",
+        Action::Diff(act) => act.click_id(),
     }
 }
 
@@ -438,6 +433,8 @@ pub struct Root {
     /// The diff view in the main column; None while closed.
     pub(super) diff: Option<crate::diff_view::DiffView>,
     pub(super) _diff: Option<Task<()>>,
+    /// The diff comments, kept across diffs, hosts and restarts.
+    pub(super) review: super::feedback::Review,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
     pub(super) hosts: Option<hosts::HostsState>,
@@ -692,6 +689,7 @@ impl Root {
             _right: None,
             diff: None,
             _diff: None,
+            review: Default::default(),
             settings: None,
             host_states: HashMap::new(),
             font_want: prelude.font_want,
@@ -1336,17 +1334,7 @@ impl Root {
                 None => self.say("no board poll: cannot mail".into(), cx),
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
-            Action::SendFeedback => self.send_feedback(cx),
-            Action::OpenDiff => match right_pane::diff_target(self) {
-                Some((key, cwd)) => crate::diff_view::open(self, key, cwd, cx),
-                None => self.say("no pane hosts this session: nothing to read".into(), cx),
-            },
-            Action::CommentLine(path, no, deleted) => {
-                if let Some(v) = self.diff.as_mut() {
-                    v.open_line = Some((path, no, deleted));
-                    v.draft = Draft::default();
-                }
-            }
+            Action::Diff(act) => crate::diff_view::act(self, act, cx),
         }
         cx.notify();
     }
@@ -1763,78 +1751,6 @@ impl Root {
         }
     }
 
-    /// One clipboard paste: text routes by view; a clipboard image with no
-    /// text attaches to the chat draft (an empty pane refuses with a notice),
-    /// and the send re-puts it and types the harness's image-paste keystroke
-    /// (submit_chat).
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if self.refuse_remote_action(cx) {
-            return;
-        }
-        let item = cx.read_from_clipboard();
-        let Some(text) = item.as_ref().and_then(|i| i.text()) else {
-            if self.main == MainView::Chat {
-                if let Some(image) = item.as_ref().and_then(|i| {
-                    i.entries().iter().find_map(|e| match e {
-                        ClipboardEntry::Image(img) => Some(img.clone()),
-                        _ => None,
-                    })
-                }) {
-                    // The start view's composer is the launch draft, which
-                    // carries no image: say so rather than hide it in the
-                    // chat draft no pane shows.
-                    if crate::start::visible(self) {
-                        self.say(
-                            "open a session to paste an image: the start view takes text only"
-                                .into(),
-                            cx,
-                        );
-                        return;
-                    }
-                    self.chat.draft.attach(Attachment {
-                        path: None,
-                        format: image.format,
-                        bytes: image.bytes.into(),
-                    });
-                    self.chat_moved(cx);
-                }
-            }
-            return;
-        };
-        // The open bar takes the paste into its query, ahead of the draft
-        // and the pane.
-        if self.find.is_some() {
-            self.find_key(find::FindKey::Edit(text.to_owned()), cx);
-            return;
-        }
-        match self.main {
-            MainView::Mods => mods::paste(self, &text, cx),
-            MainView::Chat => {
-                // The start view's field: the paste lands in the launch draft.
-                if crate::start::visible(self) {
-                    self.launch.state.draft.replace_selection(&text);
-                    self.launch.state.field.reveal.set(true);
-                    cx.notify();
-                    return;
-                }
-                self.chat.draft.replace_selection(&text);
-                self.chat_moved(cx);
-            }
-            MainView::Diff => {
-                if let Some(v) = self.diff.as_mut() {
-                    if v.open_line.is_some() {
-                        v.draft.replace_selection(&text);
-                        cx.notify();
-                    }
-                }
-            }
-            _ => {
-                let bytes = keys::paste(&text, self.modes);
-                self.send(ClientMsg::Input(bytes));
-            }
-        }
-    }
-
     pub(super) fn has_focus(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }
@@ -2031,6 +1947,7 @@ impl Root {
                         if let Some(key) = pin {
                             right_pane::demo_seat(&mut l.agents, &key.session_id);
                         }
+                        crate::diff_view::demo_roster(self, &mut l);
                     }
                     pr_sheet::demo_stamp(&mut l.agents);
                     if self.watching_host().is_some()
@@ -2044,6 +1961,7 @@ impl Root {
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);
+                    self.review_on_layout(cx);
                     self.on_layout_alerts(cx);
                     // A Finder launch has cwd `/`: the project's `mux.theme`
                     // pin is read from the active session's own directory.
@@ -2068,6 +1986,7 @@ impl Root {
                         self.say(text, cx);
                     }
                 }
+                Event::PaneInput(reply) => self.on_pane_input(reply, cx),
                 Event::Desktop { title, body } => self.handle_desktop(&title, &body, cx),
                 // A plain click selects nothing; it never wipes the clipboard.
                 Event::Copy(text) if text.is_empty() => {}
@@ -2103,6 +2022,7 @@ impl Root {
                 Event::Closed(reason) => {
                     self.closed = Some(reason);
                     self.link = None;
+                    self.lose_review("the connection closed", cx);
                     if self.watching_host().is_some() {
                         self.retry_target(cx);
                     }
@@ -2761,35 +2681,6 @@ impl Root {
         cx.notify();
     }
 
-    /// Run `f` on the composer's layout, re-shaped first when the draft has
-    /// changed since the last paint.
-    fn with_composer_layout<R>(
-        &self,
-        window: &Window,
-        f: impl FnOnce(&chat::field::Layout) -> R,
-    ) -> Option<R> {
-        let slot = self.chat.field.layout.borrow();
-        let layout = slot.as_ref()?;
-        if layout.is_current(&self.chat.draft) {
-            return Some(f(layout));
-        }
-        Some(f(&layout.reshaped(&self.chat.draft, window)))
-    }
-
-    fn chat_vertical(&mut self, up: bool, extend: bool, window: &Window) {
-        let from = self.chat.draft.caret();
-        let len = self.chat.draft.text().len();
-        let goal = self.chat.field.goal_x.get();
-        let moved = self.with_composer_layout(window, |l| {
-            let goal = goal.unwrap_or_else(|| l.position_for_index(from).x);
-            (l.vertical(from, up, goal, len), goal)
-        });
-        if let Some((to, goal)) = moved {
-            self.chat.field.goal_x.set(Some(goal));
-            self.chat.draft.move_to(to, extend);
-        }
-    }
-
     /// The start view's field keys: the chat draft's movement set on the
     /// launch draft, Enter through the launch panel's submit door. An empty
     /// agent draft starts nothing: the placeholder is the contract.
@@ -2797,7 +2688,7 @@ impl Root {
         if self.launch.state.draft.marked().is_some() {
             return;
         }
-        let (shift, cmd) = (key.shift, key.cmd);
+        let shift = key.shift;
         let vertical = matches!(key.key, "up" | "down");
         if !vertical {
             self.launch.state.field.goal_x.set(None);
@@ -2817,45 +2708,17 @@ impl Root {
                     || self.launch.state.complete_typed_path() => {}
             "escape" if self.launch.state.skill_close() => {}
             "up" | "down" if self.launch.state.skill_step(key.key == "down") => {}
-            "backspace" => self.launch.state.draft.backspace(),
-            "delete" => self.launch.state.draft.delete(),
-            "left" if cmd => self.launch.state.draft.home(shift),
-            "left" if key.alt => self.launch.state.draft.word_left(shift),
-            "left" => self.launch.state.draft.left(shift),
-            "right" if cmd => self.launch.state.draft.end(shift),
-            "right" if key.alt => self.launch.state.draft.word_right(shift),
-            "right" => self.launch.state.draft.right(shift),
-            "home" => self.launch.state.draft.home(shift),
-            "end" => self.launch.state.draft.end(shift),
-            "up" if cmd => self.launch.state.draft.doc_start(shift),
-            "down" if cmd => self.launch.state.draft.doc_end(shift),
-            "up" | "down" => self.start_vertical(key.key == "up", shift, window),
+            _ if self.launch.state.draft.edit_key(key) => {}
+            "up" | "down" => {
+                let state = &mut self.launch.state;
+                let up = key.key == "up";
+                state.field.vertical(&mut state.draft, up, shift, window);
+            }
             _ => return,
         }
         self.launch.state.field.reveal.set(true);
         cx.stop_propagation();
         cx.notify();
-    }
-
-    /// Vertical caret movement on the start field, the chat composer's own
-    /// goal-column walk against the launch field's layout.
-    fn start_vertical(&mut self, up: bool, extend: bool, window: &Window) {
-        let from = self.launch.state.draft.caret();
-        let len = self.launch.state.draft.text().len();
-        let goal = self.launch.state.field.goal_x.get();
-        let moved = launch::with_layout(self, window, |l| {
-            let goal = goal.unwrap_or_else(|| l.position_for_index(from).x);
-            (l.vertical(from, up, goal, len), goal)
-        });
-        if let Some((to, new_goal)) = moved {
-            self.launch.state.field.goal_x.set(Some(new_goal));
-            self.launch.state.draft.move_to(to, extend);
-        }
-    }
-
-    fn composer_point(&self, at: Point<Pixels>, window: &Window) -> Option<usize> {
-        let len = self.chat.draft.text().len();
-        self.with_composer_layout(window, |l| l.index_for_point(at - l.origin, len))
     }
 
     pub(super) fn composer_down(
@@ -2865,18 +2728,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let Some(at) = self.composer_point(ev.position, window) else {
-            return;
-        };
-        match ev.click_count {
-            1 => self.chat.draft.move_to(at, ev.modifiers.shift),
-            2 => self.chat.draft.select_word_at(at),
-            _ => self.chat.draft.select_all(),
+        let chat = &mut self.chat;
+        if chat.field.press(&mut chat.draft, ev, window) {
+            cx.stop_propagation();
+            cx.notify();
         }
-        self.chat.field.dragging.set(true);
-        self.chat.field.goal_x.set(None);
-        cx.stop_propagation();
-        cx.notify();
     }
 
     pub(super) fn composer_drag(
@@ -2885,11 +2741,8 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.chat.field.dragging.get() || ev.pressed_button != Some(MouseButton::Left) {
-            return;
-        }
-        if let Some(at) = self.composer_point(ev.position, window) {
-            self.chat.draft.move_to(at, true);
+        let chat = &mut self.chat;
+        if chat.field.drag(&mut chat.draft, ev, window) {
             self.chat_moved(cx);
         }
     }
@@ -2907,18 +2760,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let Some(at) = launch::caret_at(self, ev.position, window) else {
-            return;
-        };
-        match ev.click_count {
-            1 => self.launch.state.draft.move_to(at, ev.modifiers.shift),
-            2 => self.launch.state.draft.select_word_at(at),
-            _ => self.launch.state.draft.select_all(),
+        let state = &mut self.launch.state;
+        if state.field.press(&mut state.draft, ev, window) {
+            cx.stop_propagation();
+            cx.notify();
         }
-        self.launch.state.field.dragging.set(true);
-        self.launch.state.field.goal_x.set(None);
-        cx.stop_propagation();
-        cx.notify();
     }
 
     pub(super) fn launch_drag(
@@ -2927,12 +2773,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.launch.state.field.dragging.get() || ev.pressed_button != Some(MouseButton::Left) {
-            return;
-        }
-        if let Some(at) = launch::caret_at(self, ev.position, window) {
-            self.launch.state.draft.move_to(at, true);
-            self.launch.state.field.reveal.set(true);
+        let state = &mut self.launch.state;
+        if state.field.drag(&mut state.draft, ev, window) {
+            state.field.reveal.set(true);
             cx.notify();
         }
     }
@@ -2975,7 +2818,7 @@ impl Root {
             cx.notify();
             return;
         }
-        let (shift, alt, cmd) = (key.shift, key.alt, key.cmd);
+        let shift = key.shift;
         let vertical = matches!(key.key, "up" | "down");
         if !vertical {
             self.chat.field.goal_x.set(None);
@@ -2986,19 +2829,12 @@ impl Root {
             "tab" if self.chat.complete_skill() => {}
             "escape" if self.chat.skill_close() => {}
             "up" | "down" if self.chat.skill_step(key.key == "down") => {}
-            "backspace" => self.chat.draft.backspace(),
-            "delete" => self.chat.draft.delete(),
-            "left" if cmd => self.chat.draft.home(shift),
-            "left" if alt => self.chat.draft.word_left(shift),
-            "left" => self.chat.draft.left(shift),
-            "right" if cmd => self.chat.draft.end(shift),
-            "right" if alt => self.chat.draft.word_right(shift),
-            "right" => self.chat.draft.right(shift),
-            "home" => self.chat.draft.home(shift),
-            "end" => self.chat.draft.end(shift),
-            "up" if cmd => self.chat.draft.doc_start(shift),
-            "down" if cmd => self.chat.draft.doc_end(shift),
-            "up" | "down" => self.chat_vertical(key.key == "up", shift, window),
+            _ if self.chat.draft.edit_key(key) => {}
+            "up" | "down" => {
+                let chat = &mut self.chat;
+                let up = key.key == "up";
+                chat.field.vertical(&mut chat.draft, up, shift, window);
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -3448,7 +3284,7 @@ impl Root {
             return true;
         }
         if self.main == MainView::Diff {
-            crate::diff_view::key(self, key, cx);
+            crate::diff_view::key(self, key, window, cx);
             return true;
         }
         if self.main == MainView::Mods && mods::key(self, key, cx) {
@@ -3620,52 +3456,17 @@ impl Root {
     /// One cmd shortcut lands.
     fn cmd_action(&mut self, action: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Shortcut::Command(Command::CopySelection)
-                if crate::start::visible(self) && self.launch.state.draft.has_selection() =>
-            {
-                let text = self.launch.state.draft.selected_text().to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            Shortcut::Command(Command::CopySelection)
-                if self.main == MainView::Chat && self.chat.draft.has_selection() =>
-            {
-                let text = self.chat.draft.selected_text().to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            Shortcut::Command(Command::CopySelection) if self.typed_selection().is_some() => {
+                self.copy_typed(cx);
             }
             Shortcut::Command(c) => self.send(ClientMsg::Command(c)),
             Shortcut::Cut => {
-                if let Some(f) = self.squad_field.as_mut() {
-                    if f.draft.has_selection() {
-                        let text = f.draft.selected_text().to_string();
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        f.draft.replace_selection("");
-                        cx.notify();
-                    }
-                } else if crate::start::visible(self) && self.launch.state.draft.has_selection() {
-                    let text = self.launch.state.draft.selected_text().to_string();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.launch.state.draft.replace_selection("");
-                    self.launch.state.field.reveal.set(true);
-                    cx.notify();
-                } else if self.main == MainView::Chat && self.chat.draft.has_selection() {
-                    let text = self.chat.draft.selected_text().to_string();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.chat.draft.replace_selection("");
-                    self.chat_moved(cx);
+                if self.copy_typed(cx) {
+                    self.edit_typed(cx, |d| d.replace_selection(""));
                 }
             }
             Shortcut::SelectAll => {
-                if let Some(f) = self.squad_field.as_mut() {
-                    f.draft.select_all();
-                    cx.notify();
-                } else if crate::start::visible(self) {
-                    self.launch.state.draft.select_all();
-                    self.launch.state.field.reveal.set(true);
-                    cx.notify();
-                } else if self.main == MainView::Chat {
-                    self.chat.draft.select_all();
-                    self.chat_moved(cx);
-                }
+                self.edit_typed(cx, Draft::select_all);
             }
             Shortcut::Paste => self.paste(cx),
             Shortcut::Quit => {
@@ -3697,14 +3498,19 @@ impl Root {
         }
     }
 
-    /// The paste shortcut: into the open answer sheet's draft, the open
-    /// find bar, then the mods sheet, the chat draft, the board composer,
-    /// or the focused pane.
+    /// The paste shortcut: into the open answer sheet's draft, the open find
+    /// bar, the field the keyboard types into, the board composer, or the
+    /// focused pane. An image with no text attaches to the chat draft, and
+    /// the send re-puts it and types the harness's image-paste keystroke.
     fn paste(&mut self, cx: &mut Context<Self>) {
         if self.refuse_remote_action(cx) {
             return;
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            self.paste_image(&item, cx);
             return;
         };
         // The open answer sheet takes the paste into its draft.
@@ -3714,47 +3520,51 @@ impl Root {
             cx.notify();
             return;
         }
-        if let Some(f) = self.squad_field.as_mut() {
-            f.draft.replace_selection(&text);
-            cx.notify();
-            return;
-        }
         // The open bar takes the paste into its query, ahead of the draft
         // and the pane.
-        if self.find.is_some() {
-            self.find_key(find::FindKey::Edit(text.to_owned()), cx);
+        if self.find.is_some() && self.squad_field.is_none() {
+            self.find_key(find::FindKey::Edit(text), cx);
+            return;
+        }
+        if self.edit_typed(cx, |d| d.replace_selection(&text)) {
             return;
         }
         match self.main {
             MainView::Mods => mods::paste(self, &text, cx),
-            MainView::Chat => {
-                // The start view's field: the paste lands in the launch draft.
-                if crate::start::visible(self) {
-                    self.launch.state.draft.replace_selection(&text);
-                    self.launch.state.field.reveal.set(true);
-                    cx.notify();
-                    return;
-                }
-                self.chat.draft.replace_selection(&text);
-                self.chat_moved(cx);
-            }
             MainView::Orchestration => {
                 self.board_draft.replace_selection(&text);
                 cx.notify();
             }
-            MainView::Diff => {
-                if let Some(v) = self.diff.as_mut() {
-                    if v.open_line.is_some() {
-                        v.draft.replace_selection(&text);
-                        cx.notify();
-                    }
-                }
-            }
+            // No field is open: the text has nowhere to go.
+            MainView::Diff => {}
             _ => {
                 let bytes = keys::paste(&text, self.modes);
                 self.send(ClientMsg::Input(bytes));
             }
         }
+    }
+
+    fn paste_image(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        let image = item.entries().iter().find_map(|e| match e {
+            ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        });
+        let Some(image) = image.filter(|_| self.main == MainView::Chat) else {
+            return;
+        };
+        // The start view's composer is the launch draft, which carries no
+        // image: say so rather than hide it in the chat draft no pane shows.
+        if crate::start::visible(self) {
+            let why = "open a session to paste an image: the start view takes text only";
+            self.say(why.into(), cx);
+            return;
+        }
+        self.chat.draft.attach(Attachment {
+            path: None,
+            format: image.format,
+            bytes: image.bytes.clone().into(),
+        });
+        self.chat_moved(cx);
     }
 
     /// A window point relative to the terminal area.
@@ -4118,10 +3928,23 @@ impl Root {
         out
     }
 
-    /// The chat view over the input handler that feeds its composer.
-    fn chat_view(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    /// A view over the input handler that feeds its open field. With no
+    /// field open there is no handler, so a view's bare-letter keys never
+    /// start an input method.
+    fn typing_view(&self, cx: &mut Context<Self>) -> gpui::Div {
         let focus = self.focus.clone();
         let me = cx.entity();
+        let handler = self.typing().map(|_| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, cx| {
+                    let handler = TermInput(ElementInputHandler::new(bounds, me));
+                    window.handle_input(&focus, handler, cx);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         div()
             .relative()
             .flex_1()
@@ -4129,20 +3952,7 @@ impl Root {
             .w_full()
             .flex()
             .flex_col()
-            .font_family(ui::PROSE)
-            .text_size(px(13.0))
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, cx| {
-                        let handler = TermInput(ElementInputHandler::new(bounds, me));
-                        window.handle_input(&focus, handler, cx);
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(chat::render(self, window, cx))
+            .children(handler)
     }
 
     /// The focused pane's cursor cell in window coordinates, where the IME
@@ -4172,6 +3982,103 @@ impl Root {
     }
 }
 
+/// Which field the keyboard types into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Typing {
+    /// The workspace-name field.
+    Squad,
+    /// The launch panel, or the start view's own composer.
+    Launch,
+    Chat,
+    /// The diff view's open comment.
+    Diff,
+}
+
+/// The one rule every typing path shares, so a key, a paste, a cut and an
+/// input method never disagree on the draft they edit.
+impl Root {
+    fn typing(&self) -> Option<Typing> {
+        if self.squad_field.is_some() {
+            return Some(Typing::Squad);
+        }
+        if self.launch.open || crate::start::visible(self) {
+            return Some(Typing::Launch);
+        }
+        match self.main {
+            MainView::Chat => Some(Typing::Chat),
+            MainView::Diff => self.open_comment().map(|_| Typing::Diff),
+            _ => None,
+        }
+    }
+
+    fn open_comment(&self) -> Option<&crate::diff_view::Composer> {
+        self.diff.as_ref().and_then(|v| v.composer.as_ref())
+    }
+
+    /// The draft the keyboard types into, and the field that paints it.
+    fn typed(&self) -> Option<(&Draft, &chat::field::FieldState)> {
+        Some(match self.typing()? {
+            Typing::Squad => {
+                let f = self.squad_field.as_ref()?;
+                (&f.draft, &*f.field)
+            }
+            Typing::Launch => (&self.launch.state.draft, &*self.launch.state.field),
+            Typing::Chat => (&self.chat.draft, &*self.chat.field),
+            Typing::Diff => {
+                let c = self.open_comment()?;
+                (&c.draft, &*c.field)
+            }
+        })
+    }
+
+    /// Edit that draft and show the change. False when no field is open. A
+    /// chat whose composer is covered or closed takes the edit and drops it.
+    fn edit_typed(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Draft)) -> bool {
+        match self.typing() {
+            None => return false,
+            Some(Typing::Squad) => {
+                if let Some(f) = self.squad_field.as_mut() {
+                    edit(&mut f.draft);
+                }
+                cx.notify();
+            }
+            Some(Typing::Launch) => {
+                edit(&mut self.launch.state.draft);
+                self.launch.state.field.reveal.set(true);
+                cx.notify();
+            }
+            Some(Typing::Chat) => {
+                if self.chat.sheet.is_none() && self.chat.closed.is_none() {
+                    edit(&mut self.chat.draft);
+                    self.chat_moved(cx);
+                }
+            }
+            Some(Typing::Diff) => {
+                if let Some(c) = self.diff.as_mut().and_then(|v| v.composer.as_mut()) {
+                    edit(&mut c.draft);
+                }
+                crate::diff_view::typed(self, cx);
+            }
+        }
+        true
+    }
+
+    fn typed_selection(&self) -> Option<String> {
+        let (draft, _) = self.typed()?;
+        draft.has_selection().then(|| draft.selected_text().into())
+    }
+
+    /// Put the field's selection on the clipboard; false with none.
+    fn copy_typed(&self, cx: &mut Context<Self>) -> bool {
+        let text = self.typed_selection();
+        let found = text.is_some();
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        found
+    }
+}
+
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -4187,20 +4094,7 @@ impl EntityInputHandler for Root {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        if let Some(f) = self.squad_field.as_ref() {
-            let d = &f.draft;
-            let r = d.range_from_utf16(&range);
-            *adjusted = Some(d.range_to_utf16(&r));
-            return Some(d.text()[r].to_string());
-        }
-        if self.launch.open {
-            let d = &self.launch.state.draft;
-            let r = d.range_from_utf16(&range);
-            *adjusted = Some(d.range_to_utf16(&r));
-            return Some(d.text()[r].to_string());
-        }
-        if self.main == MainView::Chat {
-            let d = &self.chat.draft;
+        if let Some((d, _)) = self.typed() {
             let r = d.range_from_utf16(&range);
             *adjusted = Some(d.range_to_utf16(&r));
             return Some(d.text()[r].to_string());
@@ -4216,24 +4110,7 @@ impl EntityInputHandler for Root {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        if let Some(f) = self.squad_field.as_ref() {
-            let d = &f.draft;
-            let range = d.range_to_utf16(&d.selection());
-            return Some(UTF16Selection {
-                range,
-                reversed: d.caret() < d.selection().end,
-            });
-        }
-        if self.launch.open || crate::start::visible(self) {
-            let d = &self.launch.state.draft;
-            let range = d.range_to_utf16(&d.selection());
-            return Some(UTF16Selection {
-                range,
-                reversed: d.caret() < d.selection().end,
-            });
-        }
-        if self.main == MainView::Chat {
-            let d = &self.chat.draft;
+        if let Some((d, _)) = self.typed() {
             let range = d.range_to_utf16(&d.selection());
             return Some(UTF16Selection {
                 range,
@@ -4252,35 +4129,14 @@ impl EntityInputHandler for Root {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if let Some(f) = self.squad_field.as_ref() {
-            let d = &f.draft;
-            return d.marked().map(|m| d.range_to_utf16(&m));
-        }
-        if self.launch.open || crate::start::visible(self) {
-            let d = &self.launch.state.draft;
-            return d.marked().map(|m| d.range_to_utf16(&m));
-        }
-        if self.main == MainView::Chat {
-            let d = &self.chat.draft;
+        if let Some((d, _)) = self.typed() {
             return d.marked().map(|m| d.range_to_utf16(&m));
         }
         self.preedit.as_deref().map(|t| 0..utf16_len(t))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = self.squad_field.as_mut() {
-            f.draft.unmark();
-            cx.notify();
-            return;
-        }
-        if self.launch.open || crate::start::visible(self) {
-            self.launch.state.draft.unmark();
-            cx.notify();
-            return;
-        }
-        if self.main == MainView::Chat {
-            self.chat.draft.unmark();
-            cx.notify();
+        if self.edit_typed(cx, Draft::unmark) {
             return;
         }
         self.set_preedit(None, cx);
@@ -4301,24 +4157,7 @@ impl EntityInputHandler for Root {
         if self.goto.is_some() {
             return;
         }
-        if let Some(f) = self.squad_field.as_mut() {
-            f.draft.replace_utf16(range, text, false, None);
-            cx.notify();
-            return;
-        }
-        if self.launch.open || crate::start::visible(self) {
-            self.launch
-                .state
-                .draft
-                .replace_utf16(range, text, false, None);
-            cx.notify();
-            return;
-        }
-        if self.main == MainView::Chat {
-            if self.chat.sheet.is_none() && self.chat.closed.is_none() {
-                self.chat.draft.replace_utf16(range, text, false, None);
-                self.chat_moved(cx);
-            }
+        if self.edit_typed(cx, |d| d.replace_utf16(range, text, false, None)) {
             return;
         }
         self.set_preedit(None, cx);
@@ -4353,27 +4192,8 @@ impl EntityInputHandler for Root {
         if self.goto.is_some() {
             return;
         }
-        if let Some(f) = self.squad_field.as_mut() {
-            f.draft
-                .replace_utf16(range, new_text, true, new_selected_range);
-            cx.notify();
-            return;
-        }
-        if self.launch.open {
-            self.launch
-                .state
-                .draft
-                .replace_utf16(range, new_text, true, new_selected_range);
-            cx.notify();
-            return;
-        }
-        if self.main == MainView::Chat {
-            if self.chat.sheet.is_none() && self.chat.closed.is_none() {
-                self.chat
-                    .draft
-                    .replace_utf16(range, new_text, true, new_selected_range);
-                self.chat_moved(cx);
-            }
+        let edit = |d: &mut Draft| d.replace_utf16(range, new_text, true, new_selected_range);
+        if self.edit_typed(cx, edit) {
             return;
         }
         self.set_preedit(Some(new_text.to_string()), cx);
@@ -4386,29 +4206,19 @@ impl EntityInputHandler for Root {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        if self.launch.open || crate::start::visible(self) {
-            let from = self.launch.state.draft.offset_from_utf16(range_utf16.start);
-            let found = launch::with_layout(self, window, |l| {
+        if let Some((draft, field)) = self.typed() {
+            let from = draft.offset_from_utf16(range_utf16.start);
+            let found = field.with_layout(draft, window, |l| {
                 let at = l.position_for_index(from);
                 Bounds::new(l.origin + at, size(px(1.0), l.line_height()))
             });
-            // Before the first paint, open at the task box's last line.
+            // Before the first paint, open at the field's last line.
             return found.or_else(|| {
-                let at = self.launch.state.composer.get();
-                let line = self.metrics.cell.height;
-                let origin = point(at.origin.x, at.origin.y + at.size.height - line);
-                Some(Bounds::new(origin, size(px(1.0), line)))
-            });
-        }
-        if self.main == MainView::Chat {
-            let from = self.chat.draft.offset_from_utf16(range_utf16.start);
-            let found = self.with_composer_layout(window, |l| {
-                let at = l.position_for_index(from);
-                Bounds::new(l.origin + at, size(px(1.0), l.line_height()))
-            });
-            // Before the first paint, open at the composer's last line.
-            return found.or_else(|| {
-                let at = self.chat.composer.get();
+                let at = match self.typing() {
+                    Some(Typing::Launch) => self.launch.state.composer.get(),
+                    Some(Typing::Chat) => self.chat.composer.get(),
+                    _ => element_bounds,
+                };
                 let line = self.metrics.cell.height;
                 let origin = point(at.origin.x, at.origin.y + at.size.height - line);
                 Some(Bounds::new(origin, size(px(1.0), line)))
@@ -4423,15 +4233,9 @@ impl EntityInputHandler for Root {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        if self.launch.open || crate::start::visible(self) {
-            let offset = launch::caret_at(self, at, window)?;
-            return Some(self.launch.state.draft.offset_to_utf16(offset));
-        }
-        if self.main == MainView::Chat {
-            let offset = self.composer_point(at, window)?;
-            return Some(self.chat.draft.offset_to_utf16(offset));
-        }
-        None
+        let (draft, field) = self.typed()?;
+        let offset = field.offset_at(draft, at, window)?;
+        Some(draft.offset_to_utf16(offset))
     }
 }
 
@@ -4598,12 +4402,19 @@ impl Render for Root {
 
         let main = match self.main {
             _ if self.offer.is_some() => self.offer_view(cx),
-            MainView::Chat => self.chat_view(window, cx).into_any_element(),
+            MainView::Chat => {
+                let view = chat::render(self, window, cx);
+                let host = self.typing_view(cx).font_family(ui::PROSE);
+                host.text_size(px(13.0)).child(view).into_any_element()
+            }
             MainView::Terminal => self.terminal(cx).into_any_element(),
             MainView::Orchestration => mono_view(orchestration::render(self, cx)),
             MainView::Mods => mono_view(mods::render(self, cx)),
             MainView::Inbox => mono_view(crate::inbox::render(self, cx)),
-            MainView::Diff => mono_view(crate::diff_view::render(self, cx)),
+            MainView::Diff => {
+                let view = crate::diff_view::render(self, cx);
+                mono_view(self.typing_view(cx).child(view))
+            }
         };
         // The bar floats over the target view's top right; find_gc keeps the
         // target and the view in step, so a live bar always sits over its
@@ -4852,7 +4663,7 @@ pub(super) fn root_for_shot(
     draft: Option<String>,
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
-    diff: bool,
+    diff: Option<crate::DiffShot>,
     agents: Option<usize>,
     mail: Option<crate::MailShot>,
     window: &mut Window,
@@ -4887,7 +4698,7 @@ pub(super) fn root_for_shot(
             cx,
         )
     });
-    root.update(cx, |root, _| {
+    root.update(cx, |root, cx| {
         root.shot = true;
         // The warmed driver attach carried a stub grid, not this window's:
         // an unequal size makes the first render send the real Resize.
@@ -4934,9 +4745,9 @@ pub(super) fn root_for_shot(
             }
         }
         root.shot_mail = mail;
-        root.shot_holds_question_toast = !diff;
-        if diff {
-            crate::diff_view::demo(root, &session);
+        root.shot_holds_question_toast = diff.is_none();
+        if let Some(shot) = diff {
+            crate::diff_view::demo(root, shot, session, cx);
         }
     });
     if let Some(find) = find {

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+use fno::proto::pane_input::PaneInputResult;
 use fno::proto::{
     self, AgentLaunchUpdate, AgentRow, ClientMsg, Frame, ProtoError, ServerMsg, SquadMeta,
     BUILD_VERSION, PROTO_VERSION,
@@ -163,6 +164,8 @@ pub enum Event {
     Frame(u64, Frame),
     Modes(Vec<u8>),
     Notice(String),
+    /// The server's word on one `PaneInput` write, by request.
+    PaneInput(PaneInputResult),
     /// A desktop notice from the daemon, a pane's OSC hook or `fno notify`.
     /// The window renders it as the corner toast; in the background a title
     /// naming no known agent OS-notifies (alerts.rs carries the rule).
@@ -232,10 +235,7 @@ fn to_event(msg: ServerMsg) -> Option<Event> {
         ServerMsg::ModeSync { bytes } => Some(Event::Modes(bytes)),
         ServerMsg::Notice { text } => Some(Event::Notice(text)),
         ServerMsg::DesktopNotice { title, body } => Some(Event::Desktop { title, body }),
-        ServerMsg::PaneInputResult(r) => r
-            .result
-            .err()
-            .map(|why| Event::Notice(format!("send to pane {} failed: {why}", r.pane_id))),
+        ServerMsg::PaneInputResult(r) => Some(Event::PaneInput(r)),
         ServerMsg::Bye { reason } => Some(Event::Closed(reason)),
         ServerMsg::AgentLaunch(u) => Some(Event::Launch(u)),
         ServerMsg::PeekBody { name, lines, .. } => Some(Event::Peek { name, lines }),
