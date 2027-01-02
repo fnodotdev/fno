@@ -589,6 +589,59 @@ pub fn serve(args: WebArgs) -> i32 {
     runtime.block_on(run(args, socket, startup))
 }
 
+/// The start lines. The access code rides only to a terminal: a launchd
+/// bridge sends stdout to a log file.
+fn print_start(
+    args: &WebArgs,
+    host: &str,
+    wide: bool,
+    writable: bool,
+    token: &Arc<str>,
+    ip: Option<std::net::IpAddr>,
+) {
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    println!(
+        "fno mux web ({}): {}{}",
+        if writable {
+            "backlog writes on, loopback only"
+        } else {
+            "read-only"
+        },
+        if writable { "this Mac only: " } else { "" },
+        crate::remote::phone_link::printed_bridge_url(
+            &format!("http://{host}:{}", args.port),
+            token,
+            terminal
+        )
+    );
+    if !terminal {
+        println!("  access code not printed (stdout is not a terminal): `fno mux view <selector> --url` prints the loopback link with it. No command prints the tailnet link with it.");
+    }
+    if wide {
+        println!(
+            "  bound to all interfaces - reach it over tailscale/LAN; the URL token is the only guard."
+        );
+    }
+    // tailscale serve proxies to 127.0.0.1, so a bind elsewhere has no tailnet line.
+    if ip.is_some_and(|a| a.is_loopback() || a.is_unspecified()) {
+        let (tok, port) = (token.clone(), args.port);
+        tokio::spawn(async move {
+            let lines = tokio::task::spawn_blocking(move || {
+                crate::remote::phone_link::board_lines(
+                    &mut crate::remote::tailnet::CliTailnet,
+                    port,
+                    |b| crate::remote::phone_link::printed_bridge_url(b, &tok, terminal),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            for line in lines {
+                println!("{line}");
+            }
+        });
+    }
+}
+
 async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
     let token: Arc<str> = match mint_token() {
         Some(t) => t.into(),
@@ -646,20 +699,8 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
     // Writes ride the bound address, not the `--bind` text: `localhost` and
     // `::1` count, `0.0.0.0`, `::` and a tailscale address do not.
     let writable = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
-    println!(
-        "fno mux web ({}): {}",
-        if writable {
-            "backlog writes on, loopback only"
-        } else {
-            "read-only"
-        },
-        crate::web_core::bridge_url(&format!("http://{host}:{}", args.port), "/", "", &token)
-    );
-    if wide {
-        println!(
-            "  bound to all interfaces - reach it over tailscale/LAN; the URL token is the only guard."
-        );
-    }
+    let ip = listener.local_addr().ok().map(|a| a.ip());
+    print_start(&args, host, wide, writable, &token, ip);
     // Record the live bridge so `mux view <selector> --url` can
     // recover the URL after this one print. A write failure only costs the
     // --url door (it reports "no web bridge"), never the bridge itself; a
