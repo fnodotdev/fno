@@ -86,9 +86,17 @@ fn a_failed_send_retries_the_next_pass() {
         sink.borrow_mut().push(format!("{scope}: {text}"));
         false
     };
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW);
+    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, None, NOW);
     assert_eq!(out.mailed, 0);
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW + 300);
+    let out = evaluate(
+        &payload,
+        &store,
+        &graph,
+        &mut list,
+        &mut mail,
+        None,
+        NOW + 300,
+    );
     assert_eq!(out.mailed, 0);
     assert_eq!(
         log.borrow().len(),
@@ -113,16 +121,78 @@ fn a_red_row_mails_nothing() {
     let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
     let log = Log::new(RefCell::new(Vec::new()));
     let mut mail = mail_log(Rc::clone(&log));
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW);
+    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, None, NOW);
     assert_eq!(out.mailed, 0);
     assert!(log.borrow().is_empty());
     assert!(crate::operator_notice::stored_token(&store, &settle_key("s1", "x-1")).is_none());
+}
+
+fn node_row(model: &str) -> Value {
+    json!({"id": "x-1", "sessions": [
+        {"phase": "execute", "observed_model": {"kind": "observed", "model": model}},
+    ]})
+}
+
+/// A cheaper-lane PR that settles green mails the lead and the review seat
+/// once per head; a frontier-built PR mails only the lead.
+fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
+    let run = |model: &'static str, name: &str| {
+        let store = temp_store(name);
+        let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
+        let graph = move |_pr: i64| Ok::<Vec<Value>, String>(vec![node_row(model)]);
+        let rows = vec![listed_row(
+            7,
+            "abcdef1234567890",
+            "MERGEABLE",
+            "CLEAN",
+            green_rollup(),
+        )];
+        let mut list = move |_cwd: &Path| Ok::<Vec<Value>, String>(rows.clone());
+        let lead = Log::new(RefCell::new(Vec::new()));
+        let mut mail = mail_log(Rc::clone(&lead));
+        let seat_log = Log::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&seat_log);
+        let mut seat_mail = move |name: &str, text: &str| {
+            sink.borrow_mut().push(format!("{name}: {text}"));
+            true
+        };
+        let is_frontier = |m: &str| m.starts_with("claude-opus");
+        for now in [NOW, NOW + 300] {
+            let seat = Seat {
+                is_frontier: &is_frontier,
+                name: "review-seat",
+                mail: &mut seat_mail,
+            };
+            evaluate(
+                &payload,
+                &store,
+                &graph,
+                &mut list,
+                &mut mail,
+                Some(seat),
+                now,
+            );
+        }
+        let seat_mails = seat_log.borrow().clone();
+        let lead_mails = lead.borrow().len();
+        (lead_mails, seat_mails)
+    };
+    let (lead, seat) = run("claude-sonnet-5-5", "seat-sonnet");
+    assert_eq!(lead, 1);
+    assert_eq!(seat.len(), 1);
+    let mail = seat.first().expect("one seat mail");
+    assert!(mail.starts_with("review-seat: frontier review owed: PR #7 on x-1 in /r settled"));
+    assert!(mail.contains("claude-sonnet-5-5"));
+    let (lead, seat) = run("claude-opus-5-5", "seat-opus");
+    assert_eq!(lead, 1);
+    assert!(seat.is_empty());
 }
 
 /// A green PR with blockers is stored; the same head reading ready mails live,
 /// and the next pass is quiet.
 #[test]
 fn green_blocked_settle_is_stored() {
+    a_cheap_lane_settle_mails_the_seat_once_per_head();
     let store = temp_store("blocked");
     let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
     let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
@@ -142,7 +212,7 @@ fn green_blocked_settle_is_stored() {
             green_rollup(),
         )];
         let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
-        let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, at);
+        let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, None, at);
         assert_eq!(out.mailed, mailed);
         assert_eq!(out.reads, 1, "one listing answers every covered PR");
     }

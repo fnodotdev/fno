@@ -130,6 +130,24 @@ fn parent_for(rows: &[crate::state::RegistryEntry], sid: &str, harness: &str) ->
     None
 }
 
+/// The agent whose transcript answers the observed model: an explicit env
+/// marker wins, and a plain session falls back to the harness resolved from
+/// its own vendor markers.
+fn observed_agent(
+    env_harness: Option<String>,
+    env_provider: Option<String>,
+    resolved_harness: Option<&str>,
+) -> Option<String> {
+    env_harness
+        .filter(|value| !value.is_empty())
+        .or(env_provider.filter(|value| !value.is_empty()))
+        .or_else(|| {
+            resolved_harness
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+}
+
 fn event_context() -> Value {
     let get = |key: &str| std::env::var(key).ok();
     let canonical = crate::spawn_context::resolve_canonical_resolution(&get);
@@ -158,10 +176,11 @@ fn event_context() -> Value {
         crate::spawn_context::AttesterWitness::Conflict(marker, ancestor, environment) => ("conflict", Some(format!("attester identity conflict on {marker}: process ancestry carries {}, the emitting environment carries {}", crate::client_commands::py_repr_str(&ancestor), crate::client_commands::py_repr_str(&environment)))),
     };
     let observed = match (
-        std::env::var("FNO_AGENT_HARNESS")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var("FNO_AGENT_PROVIDER").ok()),
+        observed_agent(
+            std::env::var("FNO_AGENT_HARNESS").ok(),
+            std::env::var("FNO_AGENT_PROVIDER").ok(),
+            harness.as_deref(),
+        ),
         attester.as_deref(),
     ) {
         (Some(agent), Some(sid)) if !agent.is_empty() && !sid.is_empty() => {

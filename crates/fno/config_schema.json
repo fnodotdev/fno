@@ -3552,9 +3552,51 @@
      },
      "cross_model": {
       "$ref": "#/$defs/CrossModelBlock"
+     },
+     "frontier": {
+      "$ref": "#/$defs/ReviewFrontierBlock"
      }
     },
     "title": "ReviewBlock",
+    "type": "object"
+   },
+   "ReviewFrontierBlock": {
+    "description": "The frontier-review gate (nested under 'config.review.frontier'). A PR built on a lane below `min_band` is owed one review stamped with a frontier model. The gate is advisory and never holds a merge.",
+    "properties": {
+     "mode": {
+      "default": "advisory",
+      "enum": [
+       "off",
+       "advisory",
+       "hold"
+      ],
+      "title": "Mode",
+      "type": "string"
+     },
+     "min_band": {
+      "default": "high",
+      "enum": [
+       "low",
+       "medium",
+       "high",
+       "max"
+      ],
+      "title": "Min Band",
+      "type": "string"
+     },
+     "seat": {
+      "default": "review-seat",
+      "title": "Seat",
+      "type": "string"
+     },
+     "max_wait_minutes": {
+      "default": 120,
+      "minimum": 1,
+      "title": "Max Wait Minutes",
+      "type": "integer"
+     }
+    },
+    "title": "ReviewFrontierBlock",
     "type": "object"
    },
    "ReviewerDescriptor": {
@@ -6897,6 +6939,82 @@
    "default_source": "",
    "doc": "Enable cross-model (codex/gemini) second-opinion review.",
    "edit": "toggle"
+  },
+  {
+   "path": "review.frontier.mode",
+   "label": "Frontier review gate",
+   "type": "typing.Literal['off', 'advisory', 'hold']",
+   "default": "advisory",
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "",
+   "doc": "off skips the gate. advisory (default) reports an owed frontier review as a merge warning. hold is not available yet and reads as advisory with a warning.",
+   "edit": "cycle",
+   "choices": [
+    {
+     "value": "off",
+     "doc": ""
+    },
+    {
+     "value": "advisory",
+     "doc": "the default"
+    },
+    {
+     "value": "hold",
+     "doc": ""
+    }
+   ]
+  },
+  {
+   "path": "review.frontier.min_band",
+   "label": "Frontier band",
+   "type": "typing.Literal['low', 'medium', 'high', 'max']",
+   "default": "high",
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "",
+   "doc": "The lowest routing model band that counts as frontier (default high).",
+   "edit": "cycle",
+   "choices": [
+    {
+     "value": "low",
+     "doc": ""
+    },
+    {
+     "value": "medium",
+     "doc": ""
+    },
+    {
+     "value": "high",
+     "doc": "the default"
+    },
+    {
+     "value": "max",
+     "doc": ""
+    }
+   ]
+  },
+  {
+   "path": "review.frontier.seat",
+   "label": "Review seat name",
+   "type": "str",
+   "default": "review-seat",
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "",
+   "doc": "The session name that receives owed frontier reviews (default review-seat).",
+   "edit": "editor"
+  },
+  {
+   "path": "review.frontier.max_wait_minutes",
+   "label": "Frontier review wait (min)",
+   "type": "int",
+   "default": 120,
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "",
+   "doc": "Minutes after the head commit before an owed frontier review lapses (default 120).",
+   "edit": "editor"
   },
   {
    "path": "style.word_cap.mail",

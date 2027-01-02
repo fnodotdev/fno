@@ -326,6 +326,16 @@ agent_routes = {}
 # Enable cross-model (codex/gemini) second-opinion review.
 enabled = false
 
+[review.frontier]
+# off skips the gate. advisory (default) reports an owed frontier review as a merge warning. hold is not available yet and reads as advisory with a warning.
+mode = "advisory"
+# The lowest routing model band that counts as frontier (default high).
+min_band = "high"
+# The session name that receives owed frontier reviews (default review-seat).
+seat = "review-seat"
+# Minutes after the head commit before an owed frontier review lapses (default 120).
+max_wait_minutes = 120
+
 [style.word_cap]
 # Masked-word cap for style rule 7 on a mail body (default 80). The refusal names the number enforced here, not the built-in.
 mail = 80

@@ -169,7 +169,10 @@ pub use gate::{
     trust_store, verify_advise, verify_evidence,
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp, trust_copy, trust_objects};
-use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
+use gate::{
+    cancel_sentinel, completion_output, frontier_review, merge_architect, test_run_journal,
+    test_run_pins,
+};
 /// How a permission question spells a command. Public for the mux page's test,
 /// which proves the page shows every character of it.
 #[doc(hidden)]

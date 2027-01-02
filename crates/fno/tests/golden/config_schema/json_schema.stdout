@@ -3873,6 +3873,9 @@
           "title": "External Reviewers",
           "type": "array"
         },
+        "frontier": {
+          "$ref": "#/$defs/ReviewFrontierBlock"
+        },
         "github_approval_satisfies": {
           "default": true,
           "title": "Github Approval Satisfies",
@@ -4057,6 +4060,45 @@
         }
       },
       "title": "ReviewBlock",
+      "type": "object"
+    },
+    "ReviewFrontierBlock": {
+      "description": "The frontier-review gate (nested under 'config.review.frontier'). A PR built on a lane below `min_band` is owed one review stamped with a frontier model. The gate is advisory and never holds a merge.",
+      "properties": {
+        "max_wait_minutes": {
+          "default": 120,
+          "minimum": 1,
+          "title": "Max Wait Minutes",
+          "type": "integer"
+        },
+        "min_band": {
+          "default": "high",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "title": "Min Band",
+          "type": "string"
+        },
+        "mode": {
+          "default": "advisory",
+          "enum": [
+            "off",
+            "advisory",
+            "hold"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "seat": {
+          "default": "review-seat",
+          "title": "Seat",
+          "type": "string"
+        }
+      },
+      "title": "ReviewFrontierBlock",
       "type": "object"
     },
     "ReviewerDescriptor": {

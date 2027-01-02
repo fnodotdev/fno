@@ -130,6 +130,10 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `review.agent_providers` | dict[str, str] | `{}` | never | Legacy alias for config.review.agent_harnesses (a straight rename); agent_harnesses wins if both are set. |
 | `review.agent_routes` | dict[str, object] | `{}` | never | RETIRED with the sigma panel: the review-posture ladder (config.review.posture) replaced per-agent review routing. An empty value is accepted; any configured route refuses with the replacement named, so remove the key. |
 | `review.cross_model.enabled` | bool | `false` | advanced | Enable cross-model (codex/gemini) second-opinion review. |
+| `review.frontier.mode` | typing.Literal['off', 'advisory', 'hold'] | `advisory` | advanced | off skips the gate. advisory (default) reports an owed frontier review as a merge warning. hold is not available yet and reads as advisory with a warning. |
+| `review.frontier.min_band` | typing.Literal['low', 'medium', 'high', 'max'] | `high` | advanced | The lowest routing model band that counts as frontier (default high). |
+| `review.frontier.seat` | str | `review-seat` | advanced | The session name that receives owed frontier reviews (default review-seat). |
+| `review.frontier.max_wait_minutes` | int | `120` | advanced | Minutes after the head commit before an owed frontier review lapses (default 120). |
 | `style.word_cap.mail` | int | `80` | advanced | Masked-word cap for style rule 7 on a mail body (default 80). The refusal names the number enforced here, not the built-in. |
 | `style.word_cap.encounter` | int | `80` | advanced | Masked-word cap for the evidence on a `fno backlog encounter` vote (default 80). Over-length evidence is refused, never truncated. |
 | `preflight.required` | bool | `false` | advanced | Require a full local preflight receipt before opening a PR. Default false: CI is the merge gate and preflight is an opt-in rehearsal. |

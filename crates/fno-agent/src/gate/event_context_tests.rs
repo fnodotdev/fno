@@ -47,6 +47,7 @@ fn parent_for_routes_a_reowned_worker_to_its_owner_session() {
 
 #[test]
 fn observed_model_distinguishes_valid_torn_and_unobserved_transcripts() {
+    observed_agent_prefers_env_markers_then_the_resolved_harness();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("session.jsonl");
     std::fs::write(
@@ -81,4 +82,25 @@ fn observed_model_distinguishes_valid_torn_and_unobserved_transcripts() {
         observed_model("opencode", None),
         json!({"kind":"not-file-backed"})
     );
+}
+
+fn observed_agent_prefers_env_markers_then_the_resolved_harness() {
+    let some = |v: &str| Some(v.to_string());
+    assert_eq!(
+        super::observed_agent(some("codex"), some("x"), Some("claude")),
+        some("codex")
+    );
+    assert_eq!(
+        super::observed_agent(None, some("codex"), Some("claude")),
+        some("codex")
+    );
+    assert_eq!(
+        super::observed_agent(None, None, Some("claude")),
+        some("claude")
+    );
+    assert_eq!(
+        super::observed_agent(some(""), some(""), Some("claude")),
+        some("claude")
+    );
+    assert_eq!(super::observed_agent(None, None, None), None);
 }

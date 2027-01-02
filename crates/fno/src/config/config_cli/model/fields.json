@@ -229,6 +229,12 @@
       "agent_routes": {},
       "cross_model": {
        "enabled": false
+      },
+      "frontier": {
+       "mode": "advisory",
+       "min_band": "high",
+       "seat": "review-seat",
+       "max_wait_minutes": 120
       }
      }
     },
@@ -1521,6 +1527,15 @@
      "name": "cross_model",
      "default": {
       "enabled": false
+     }
+    },
+    {
+     "name": "frontier",
+     "default": {
+      "mode": "advisory",
+      "min_band": "high",
+      "seat": "review-seat",
+      "max_wait_minutes": 120
      }
     }
    ]
@@ -4305,6 +4320,27 @@
      "default": 3
     }
    ]
+  },
+  "ReviewFrontierBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "mode",
+     "default": "advisory"
+    },
+    {
+     "name": "min_band",
+     "default": "high"
+    },
+    {
+     "name": "seat",
+     "default": "review-seat"
+    },
+    {
+     "name": "max_wait_minutes",
+     "default": 120
+    }
+   ]
   }
  },
  "field_meta": [
@@ -4468,6 +4504,10 @@
   "review.agent_providers",
   "review.agent_routes",
   "review.cross_model.enabled",
+  "review.frontier.mode",
+  "review.frontier.min_band",
+  "review.frontier.seat",
+  "review.frontier.max_wait_minutes",
   "style.word_cap.mail",
   "style.word_cap.encounter",
   "preflight.required",

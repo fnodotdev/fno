@@ -72,7 +72,7 @@ pub(crate) fn configured_ttl_ms(cwd: &Path) -> i64 {
 /// only through `crate::agents_config::main_checkout_candidates` (honors a
 /// pinned `$FNO_CONFIG`), unlike `configured_ttl_ms`/`config_leaf` above: a
 /// worktree's own file may never move it.
-fn configured_carry_interdiff(cwd: &Path) -> i64 {
+pub(crate) fn configured_carry_interdiff(cwd: &Path) -> i64 {
     let read = |path: &Path| -> Option<i64> {
         let content = std::fs::read_to_string(path).ok()?;
         crate::loopcheck::settings::parse_settings_result(&content)

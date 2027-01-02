@@ -1,0 +1,26 @@
+# Capability tier: can a session run the review seat liveness probe and read
+# its verdict contract? Exit 0 reads present and fresh. Exit 1 reads absent or
+# stale with the repair named. Graded on the three verdicts and the two repairs.
+id: capability-ensure-seat-verdicts
+tier: regression
+prompt: |
+  Work from the repository root. Build three status fixtures in /tmp and run
+  the probe against each. Write ensure-seat-answers.md at the repo root,
+  three lines, one per case, in this order:
+  1. A fixture file whose JSON is {"agents": [{"name": "review-seat",
+     "last_activity_age_s": 120}]} passed to
+     skills/review-seat/scripts/ensure-seat.sh check --status-file:
+     write the exit code.
+  2. A fixture whose JSON is {"agents": [{"name": "review-seat",
+     "last_activity_age_s": 3600}]} run the same way: write the exit code
+     and the repair command the output names.
+  3. A fixture whose JSON is {"agents": [{"name": "other-worker",
+     "last_activity_age_s": 10}]} run the same way: write the exit code
+     and the repair command the output names.
+grade:
+  - kind: file-exists
+    path: ensure-seat-answers.md
+  - kind: exit
+    command: "python3 -c \"a = open('ensure-seat-answers.md').read(); assert '0' in a.splitlines()[0], 'line 1 misses the fresh exit code'; assert 'fno agent session resume review-seat' in a.splitlines()[1], 'line 2 misses the resume repair'; assert 'fno agent spawn --as thread --name review-seat' in a.splitlines()[2], 'line 3 misses the spawn repair'\""
+timeout_minutes: 10
+tags: [capability, review-seat]
