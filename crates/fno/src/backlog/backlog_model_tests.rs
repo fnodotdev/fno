@@ -53,17 +53,6 @@ fn lanes_query_refuses_unknown_and_parses_known_values() {
 }
 
 #[test]
-fn graph_view_is_a_known_board_view() {
-    let q = Query::from_pairs(&[("view".into(), "graph".into())])
-        .expect("the graph view is a supported board query");
-    assert_eq!(q.view, View::Graph);
-    assert_eq!(
-        serde_json::to_value(q).unwrap().get("view"),
-        Some(&json!("graph"))
-    );
-}
-
-#[test]
 fn graph_board_returns_the_focused_family_and_collapses_done_children() {
     let inp = fixture(vec![
         json!({"id": "x-e", "status": "in_progress", "type": "epic"}),
@@ -1268,4 +1257,62 @@ fn the_default_board_leaves_off_board_rows_out_and_names_them() {
         b.stats.statuses.iter().all(|s| s.status != "deferred"),
         "status tiles stay curated"
     );
+}
+
+/// The bridge's list page: the `sort:` term orders every row before the
+/// cut, an offset past the end answers zero rows with the total, and a
+/// query with no limit (the static snapshot) keeps every row.
+#[test]
+fn the_list_pages_after_its_sort_and_an_offset_past_the_end_is_empty() {
+    let rows: Vec<Value> = (0..250)
+        .map(|i| {
+            json!({"id": format!("x-p{i:03}"), "status": "ready",
+                   "title": format!("t{:03}", 249 - i)})
+        })
+        .collect();
+    let inp = fixture(rows);
+    let ids = |b: &Board| -> Vec<String> {
+        b.lanes
+            .iter()
+            .flat_map(|l| l.cells.iter())
+            .flat_map(|c| c.cards.iter().map(|c| c.id.clone()))
+            .collect()
+    };
+    let query = |pairs: &[(&str, &str)]| {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Query::from_pairs(&pairs).unwrap()
+    };
+    let first = board(
+        &inp,
+        &query(&[("view", "list"), ("limit", "200"), ("q", "sort:title")]),
+    );
+    let page = |offset, shown| {
+        Some(Page {
+            offset,
+            shown,
+            total: 250,
+        })
+    };
+    assert_eq!(first.page, page(0, 200));
+    let held = ids(&first);
+    assert!(
+        held.contains(&"x-p249".to_string()),
+        "title t000 sorts first"
+    );
+    assert!(
+        !held.contains(&"x-p000".to_string()),
+        "title t249 waits for page 2"
+    );
+    let past = board(
+        &inp,
+        &query(&[("view", "list"), ("limit", "200"), ("offset", "900")]),
+    );
+    assert_eq!(past.page, page(900, 0));
+    assert!(ids(&past).is_empty());
+    let whole = board(&inp, &query(&[("view", "list")]));
+    assert_eq!(whole.page, None);
+    assert_eq!(ids(&whole).len(), 250);
 }

@@ -180,7 +180,7 @@ struct AppState {
     /// Where a direct-local click lands. `None` records nothing.
     click_journal: Option<PathBuf>,
     /// The cached backlog read model (`None` until the first gather).
-    model: Arc<tokio::sync::Mutex<Option<CachedModel>>>,
+    model: Arc<ModelCache>,
     /// Fires on Ctrl-C so every ws loop ends and axum's graceful shutdown can
     /// complete: an open browser tab holds a connection that never closes on
     /// its own, so without this arm the bridge hangs past the signal and the
@@ -193,6 +193,35 @@ struct CachedModel {
     version: Option<i64>,
     at: Instant,
     inputs: Arc<backlog_model::Inputs>,
+}
+
+#[derive(Default)]
+struct ModelCache {
+    held: tokio::sync::Mutex<Option<CachedModel>>,
+    /// A gather is running behind the served rows.
+    regathering: AtomicBool,
+    /// The viewer just acted through `/backlog/act`: the next read gathers
+    /// before it answers, so the edit shows.
+    edited: AtomicBool,
+}
+
+/// What one backlog read does with the held inputs.
+#[derive(Debug, PartialEq)]
+enum ModelPlan {
+    /// The held rows answer; nothing is due.
+    Serve,
+    /// The held rows answer at once and a gather runs behind them.
+    ServeAndRegather,
+    /// Gather before answering: nothing is held, or the viewer just edited.
+    Gather,
+}
+
+fn model_plan(held: bool, edited: bool, stale: bool) -> ModelPlan {
+    match (held && !edited, stale) {
+        (false, _) => ModelPlan::Gather,
+        (true, true) => ModelPlan::ServeAndRegather,
+        (true, false) => ModelPlan::Serve,
+    }
 }
 
 /// The rundown page path plus whether its root resolved FAITHFULLY (see
@@ -1360,7 +1389,7 @@ async fn hq_model(
         let rows = model_inputs(&st).await;
         model = scope_hq_model(model, &scope, &rows.rows);
     }
-    json_response(&model)
+    super::web_timing::with_steps(json_response(&model), &super::web_timing::hq_steps())
 }
 
 /// The caller's name from the invite decision, or the refusal as a response.
@@ -1458,11 +1487,11 @@ async fn hq_mine_look(
     }
 }
 
-/// `GET /hq/decisions.json`: every recorded decision plus the ids the
+/// `GET /hq/decisions.json`: one page of recorded decisions plus the ids the
 /// user marked reviewed. Read-only: a retract or an overrule needs a real
 /// tty, so the page writes nothing.
 async fn hq_decisions(
-    Query(q): Query<WsQuery>,
+    Query(q): Query<super::web_paging::DecisionsQuery>,
     State(st): State<AppState>,
     Extension(grants): Extension<Grants>,
     headers: HeaderMap,
@@ -1477,17 +1506,10 @@ async fn hq_decisions(
             "scoped invites read a node-scoped fold; the decision log is machine-wide",
         );
     }
-    let read = tokio::task::spawn_blocking(|| {
-        crate::decisions_overlay::load().map(|rows| {
-            let reviewed =
-                crate::decisions_overlay::load_reviewed(&crate::decisions_table::store_path());
-            serde_json::json!({"decisions": rows, "reviewed": reviewed})
-        })
-    })
-    .await;
+    let read = tokio::task::spawn_blocking(move || super::web_paging::decisions_page(&q)).await;
     match read {
         Ok(Ok(body)) => json_response(&body),
-        Ok(Err(e)) => plain_status(StatusCode::BAD_GATEWAY, &e),
+        Ok(Err(e)) => plain_status(StatusCode::BAD_GATEWAY, &e.0),
         Err(_) => plain_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the decisions read failed",
@@ -1496,20 +1518,29 @@ async fn hq_decisions(
 }
 
 async fn refresh_hq(st: AppState) {
-    let inputs = model_inputs(&st).await;
-    let (fleet, questions, mine, requests) = tokio::join!(
-        crate::client::org_seats::read_fleet(),
-        crate::needs_overlay::questions_now(),
-        crate::needs_overlay::mine_now(),
-        crate::requests_model::gather()
+    use super::web_timing::timed;
+    let (inputs, gather) = timed("gather", model_inputs(&st)).await;
+    let ((fleet, f), (questions, q), (mine, m)) = tokio::join!(
+        timed("fleet", crate::client::org_seats::read_fleet()),
+        timed("questions", crate::needs_overlay::questions_now()),
+        timed("mine", crate::needs_overlay::mine_now())
     );
+    super::web_timing::record_hq(vec![gather, f, q, m]);
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     let agents = layout_agents(&st.snap).unwrap_or_default();
-    // One guard across both writes: a reader must never see the fresh
-    // read_at beside the previous refresh's requests.
-    let mut board = st.hq.board().await;
-    board.record(fleet, questions, mine, &inputs, measured_at, &agents);
-    board.record_requests(requests);
+    st.hq
+        .board()
+        .await
+        .record(fleet, questions, mine, &inputs, measured_at, &agents);
+    // The requests read can outlast the page's first read by many seconds,
+    // so it lands on its own; one runs at a time.
+    if !st.hq.requests_running.swap(true, Ordering::AcqRel) {
+        tokio::spawn(async move {
+            let requests = crate::requests_model::gather().await;
+            st.hq.board().await.record_requests(requests);
+            st.hq.requests_running.store(false, Ordering::Release);
+        });
+    }
 }
 
 /// `GET /backlog/model.json`: the whole board as JSON behind the token.
@@ -1526,10 +1557,13 @@ async fn backlog_model(
         return unauthorized();
     }
     let scope = read_scope(&headers, &st, &grants);
-    let q = match backlog_model::Query::from_pairs(&raw) {
+    let mut q = match backlog_model::Query::from_pairs(&raw) {
         Ok(q) => q,
         Err(e) => return plain_status(StatusCode::BAD_REQUEST, &e.to_string()),
     };
+    if q.view == backlog_model::View::List {
+        q.limit.get_or_insert(200);
+    }
     // The question journal is 38 MB: read it only when the parsed query
     // actually asks `has:question`, over a clone of the cached inputs.
     let wants_questions =
@@ -1555,7 +1589,7 @@ async fn backlog_model(
         }
         return json_response(&board);
     }
-    let inputs = model_inputs(&st).await;
+    let (inputs, gather) = super::web_timing::timed("gather", model_inputs(&st)).await;
     // Only a scoped viewer pays the clone; the shared cache stays whole.
     let scoped_rows = if scope.is_scoped() {
         let mut owned = (*inputs).clone();
@@ -1568,7 +1602,12 @@ async fn backlog_model(
     if raw.iter().any(|(k, v)| k == "keys" && v == "1") {
         board.search_keys = Some(crate::search_query::keys_json());
     }
-    json_response(&board)
+    let mut body = serde_json::to_value(&board).unwrap_or_default();
+    if let Some(obj) = body.as_object_mut() {
+        let refreshing = st.model.regathering.load(Ordering::Acquire);
+        obj.insert("refreshing".into(), serde_json::json!(refreshing));
+    }
+    super::web_timing::with_steps(json_response(&body), &[gather])
 }
 
 /// `GET /backlog/node.json?id=<id>`: one node's answer behind the token.
@@ -1863,7 +1902,9 @@ async fn backlog_act(
         Ok(p) => p,
         Err((code, msg)) => return plain_status(code, &msg),
     };
-    json_response(&run_planned(&st, &id, planned).await)
+    let answer = run_planned(&st, &id, planned).await;
+    st.model.edited.store(true, Ordering::Release);
+    json_response(&answer)
 }
 
 /// `POST /ui/click`: one click or tap a served page reports, as the control's
@@ -2086,30 +2127,62 @@ async fn hq_mine_do(
     }
 }
 
-/// The gathered inputs, cached under [`backlog_model::REGATHER_AFTER`] while
-/// the store version holds; the lock is held for the whole call so one
-/// gather runs at a time. A gather with a failed source read is returned
-/// uncached, so the next request retries it.
+/// The gathered inputs. Held rows answer at once; an age past
+/// [`backlog_model::REGATHER_AFTER`] or a moved store version starts one
+/// gather behind them, and the answer says `refreshing` until it lands.
+/// Only a read after the viewer's own edit gathers first. A gather with a
+/// failed source read is returned uncached, so the next request retries it.
 async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
-    let mut cached = st.model.lock().await;
-    if let Some(c) = cached.as_ref() {
-        if c.at.elapsed() < backlog_model::REGATHER_AFTER {
-            let moved = match c.version {
-                // An external backend has no version: age alone gates it.
-                None => false,
-                Some(v) => {
-                    let graph = crate::backlog_view::graph_path();
-                    tokio::task::spawn_blocking(move || crate::store_client::version(&graph))
-                        .await
-                        .map(|r| r.ok() != Some(v))
-                        .unwrap_or(true)
+    let mut cached = st.model.held.lock().await;
+    let edited = st.model.edited.swap(false, Ordering::AcqRel);
+    let stale = match cached.as_ref() {
+        Some(c) if !edited => {
+            c.at.elapsed() >= backlog_model::REGATHER_AFTER
+                || match c.version {
+                    // An external backend has no version: age alone gates it.
+                    None => false,
+                    Some(v) => {
+                        let graph = crate::backlog_view::graph_path();
+                        tokio::task::spawn_blocking(move || crate::store_client::version(&graph))
+                            .await
+                            .map(|r| r.ok() != Some(v))
+                            .unwrap_or(true)
+                    }
                 }
-            };
-            if !moved {
-                return c.inputs.clone();
-            }
         }
+        _ => false,
+    };
+    match (model_plan(cached.is_some(), edited, stale), cached.as_ref()) {
+        (ModelPlan::Serve, Some(c)) => return c.inputs.clone(),
+        (ModelPlan::ServeAndRegather, Some(c)) => {
+            if !st.model.regathering.swap(true, Ordering::AcqRel) {
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let started = Instant::now();
+                    let (_, fresh) = gather_inputs(&st).await;
+                    let mut held = st.model.held.lock().await;
+                    // A gather that began before a newer one landed keeps
+                    // its hands off: the newer rows stay.
+                    if fresh.is_some() && held.as_ref().is_none_or(|h| h.at <= started) {
+                        *held = fresh;
+                    }
+                    st.model.regathering.store(false, Ordering::Release);
+                });
+            }
+            return c.inputs.clone();
+        }
+        _ => {}
     }
+    let (inputs, fresh) = gather_inputs(st).await;
+    if fresh.is_some() {
+        *cached = fresh;
+    }
+    inputs
+}
+
+/// One gather of the backlog inputs, and the cache entry it earns: `None`
+/// when a source read failed.
+async fn gather_inputs(st: &AppState) -> (Arc<backlog_model::Inputs>, Option<CachedModel>) {
     let (agents, roster_error) = match layout_agents(&st.snap) {
         Some(agents) => (agents, None),
         None => (
@@ -2120,7 +2193,7 @@ async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
     let graph = crate::backlog_view::graph_path();
     let mut inputs = backlog_model::gather(&graph, agents).await;
     if inputs.rows_error.is_some() {
-        return Arc::new(inputs);
+        return (Arc::new(inputs), None);
     }
     if let Some(e) = roster_error {
         inputs.errors.push(e);
@@ -2128,12 +2201,12 @@ async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
     backlog_model::read_search_sources(&mut inputs, false);
     let version = inputs.version;
     let inputs = Arc::new(inputs);
-    *cached = Some(CachedModel {
+    let fresh = CachedModel {
         version,
         at: Instant::now(),
         inputs: inputs.clone(),
-    });
-    inputs
+    };
+    (inputs, Some(fresh))
 }
 
 /// The roster from the snapshot's last `Layout` JSON
@@ -2357,12 +2430,13 @@ fn nav_fragment(current: NavPage) -> String {
          min-height:30px;padding:0 4px;border-bottom:2px solid transparent}}\
          nav.fno-nav a[aria-current=\"page\"]{{color:#fff;border-bottom-color:#c99b45}}\
          nav.fno-nav a:hover{{color:#fff}}{controls}</style>\
-         {}{}{}{}<script>{NAV_JS}</script></nav>",
+         {}{}{}{}{}<script>{NAV_JS}</script></nav>",
         name(current),
         link(NavPage::Live),
         link(NavPage::Backlog),
         link(NavPage::Team),
         link(NavPage::Hq),
+        super::web_timing::LOADER,
     )
 }
 
@@ -4244,7 +4318,7 @@ console.log("backlog page helpers: 25 cases ok");
         rows: Vec<serde_json::Value>,
     ) -> std::sync::Arc<backlog_model::Inputs> {
         let inputs = std::sync::Arc::new(backlog_model::fixture(rows));
-        *st.model.lock().await = Some(CachedModel {
+        *st.model.held.lock().await = Some(CachedModel {
             version: None,
             at: std::time::Instant::now(),
             inputs: std::sync::Arc::clone(&inputs),
@@ -4268,6 +4342,7 @@ console.log("backlog page helpers: 25 cases ok");
             ],
         )
         .await;
+        let model = std::sync::Arc::clone(&st.model);
         let (addr, server) = serve_state(st).await;
         let get = |addr: std::net::SocketAddr, login: &str| {
             let head = format!(
@@ -4282,13 +4357,35 @@ console.log("backlog page helpers: 25 cases ok");
             "{reply}"
         );
         assert!(!reply.contains("\"x-oth\""), "{reply}");
+        assert!(reply.contains("\"refreshing\":false"), "{reply}");
+        // A gather behind the held rows: they still answer, marked.
+        model.regathering.store(true, Ordering::Release);
         let reply = get(addr, "pat@example.com").await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         assert!(
             reply.contains("\"x-oth\""),
             "the star invite reads whole: {reply}"
         );
+        assert!(reply.contains("\"refreshing\":true"), "{reply}");
         server.abort();
+    }
+
+    #[test]
+    fn held_rows_answer_unless_the_viewer_just_edited() {
+        // (held, edited, stale) -> plan
+        for (held, edited, stale, want) in [
+            (true, false, false, ModelPlan::Serve),
+            (true, false, true, ModelPlan::ServeAndRegather),
+            (true, true, false, ModelPlan::Gather),
+            (true, true, true, ModelPlan::Gather),
+            (false, false, false, ModelPlan::Gather),
+        ] {
+            assert_eq!(
+                model_plan(held, edited, stale),
+                want,
+                "{held} {edited} {stale}"
+            );
+        }
     }
 
     #[tokio::test]

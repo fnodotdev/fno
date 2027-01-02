@@ -265,7 +265,7 @@ dialog.confirm .actrow span:last-child { overflow-wrap: anywhere; }
 <div id="hdr"></div>
 <div id="stats"></div>
 <div id="tiles" hidden></div>
-<div id="main"><div id="board"></div><div id="offboard" hidden></div></div>
+<div id="main"><div id="board"><p data-fno-loading>reading the board</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div><div id="offboard" hidden></div></div>
 <aside id="panel" hidden>
   <div id="panelgrip" title="drag to resize"></div>
   <div id="panelhead"><button id="panelclose" type="button">close</button></div>
@@ -975,6 +975,10 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   let board = null;
   let seenVersion;
   let pollTimer = 0;
+  // Held rows answered while the bridge gathers: the bar moves and the page
+  // looks again soon, until a fresh answer lands.
+  let refreshTimer = 0;
+  let refreshShown = false;
   let dead = false;
   let openId = initial.get("node") || "";
   // A launch link (`?node=<id>&launch=target|blueprint[&machine=<name>]`)
@@ -1176,8 +1180,16 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     if (state.all) p.set("all", "1");
     return p;
   }
+  // The list view holds its first `listLimit` rows; scrolling near the end
+  // raises it a page at a time, and the 10 s poll re-reads only what is
+  // held. A new filter, sort or view starts again at one page.
+  const LIST_PAGE = 200;
+  let listLimit = LIST_PAGE, listKey = "", listGrowing = false;
   function modelQs() {
     const p = filterParams(new URLSearchParams());
+    const key = p.toString();
+    if (key !== listKey) { listKey = key; listLimit = LIST_PAGE; }
+    if (state.view === "list") p.set("limit", String(listLimit));
     if (t) p.set("t", t);
     return p.toString();
   }
@@ -1320,7 +1332,8 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   }
   function drawHeader() {
     hdrEl.textContent = "";
-    if (!board) return;
+    // A first read that failed has no board facts to name yet.
+    if (!board || board.backend === undefined) return;
     const line = document.createElement("div");
     let text = "backend: " + board.backend + " · scope: " + board.scope;
     if (SNAPSHOT && !PUBLIC) {
@@ -1615,7 +1628,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     if (!lanes.length) {
       const p = document.createElement("p");
       p.className = "empty";
-      p.textContent = "no cards";
+      p.textContent = emptyText();
       gridEl.appendChild(p);
       return;
     }
@@ -1725,7 +1738,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     if (!lanes.length) {
       const p = document.createElement("p");
       p.className = "empty";
-      p.textContent = "no cards";
+      p.textContent = emptyText();
       gridEl.appendChild(p);
       return;
     }
@@ -1736,8 +1749,23 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     gridEl.style.width = "100%";
     gridEl.appendChild(sortHeader());
     for (const lane of lanes) gridEl.appendChild(listSection(lane));
+    const page = board.page;
+    if (page) {
+      const more = document.createElement("p");
+      more.className = "empty";
+      more.textContent = page.shown + " of " + page.total + " rows" + (page.shown < page.total ? " \u00b7 scroll for the next " + LIST_PAGE : "");
+      gridEl.appendChild(more);
+    }
     mainEl.scrollTop = top;
   }
+  mainEl.addEventListener("scroll", async () => {
+    const page = board && board.page;
+    if (state.view !== "list" || !page || listGrowing || page.shown >= page.total) return;
+    if (mainEl.scrollHeight - mainEl.scrollTop - mainEl.clientHeight > 600) return;
+    listGrowing = true;
+    listLimit = page.offset + page.shown + LIST_PAGE;
+    try { await fetchBoard(); } finally { listGrowing = false; }
+  });
   // The sticky header row of sortable column buttons, one grid like the
   // list rows. A click cycles none -> ascending -> descending -> none, rides
   // the page URL, and redraws from the answer already held (no refetch).
@@ -1781,7 +1809,7 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     th("ktag", "kind", "kind");
     th("ltitle", "title", "title");
     th("vote-pill", "encounters", "");
-    th("lstatus", "status", "each status reads with spaces");
+    th("lstatus", "status", "status");
     th("lprio", "priority", "prio");
     th("lsize", "size", "size");
     if (!PUBLIC) th("lking", "lead", "lead");
@@ -2696,6 +2724,12 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   }
   // A failed poll never wipes a good board: fold the failure through
   // mergeBoard as an errors-only answer and keep drawing.
+  // A failed first read is not an empty board: say when the next try runs.
+  function emptyText() {
+    return board && board.backend === undefined && (board.errors || []).length
+      ? "not read yet · the board asks again in 10 s"
+      : "no cards";
+  }
   function failBoard(msg) {
     board = mergeBoard(board, { errors: [msg], lanes: [] }, Date.now());
     draw();
@@ -2707,12 +2741,20 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       draw();
       return;
     }
+    const loading = window.fnoLoading;
+    const first = !board && loading;
+    if (first) loading.start("reading the board");
     let resp;
     try {
       resp = await fetch(base + "backlog/model.json?" + modelQs(), { cache: "no-store" });
     } catch (e) {
+      if (first) loading.fail("bridge unreachable");
       failBoard("bridge unreachable: " + (e && e.message ? e.message : e));
       return;
+    }
+    if (first) {
+      if (resp.ok) loading.done();
+      else loading.fail("bridge answered " + resp.status);
     }
     if (resp.status === 401) {
       stopPoll();
@@ -2745,6 +2787,13 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     seenVersion = next.version;
     if (openId && prevVersion !== undefined && next.version !== prevVersion) {
       openNode(openId);
+    }
+    clearTimeout(refreshTimer);
+    if (next.refreshing) refreshTimer = setTimeout(fetchBoard, 1500);
+    if (loading && next.refreshing !== refreshShown) {
+      refreshShown = !!next.refreshing;
+      if (refreshShown) loading.start("refreshing the board");
+      else loading.done();
     }
   }
   for (const b of controls.querySelectorAll("button[data-lanes]")) {

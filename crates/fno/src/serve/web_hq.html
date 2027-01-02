@@ -19,7 +19,7 @@
 .controls button.count{display:inline-flex;align-items:center;gap:6px;color:var(--text);font-variant-numeric:tabular-nums}.controls button.count[aria-pressed="false"]{color:var(--overlay1);border-style:dashed}
 .dot{width:7px;height:7px;flex:none;display:inline-block}.controls span.count{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;min-height:26px;border:1px solid var(--surface0);font-size:12px;font-variant-numeric:tabular-nums}
 #banners:empty{display:none}.banner{padding:4px 10px;border:1px solid var(--yellow);color:var(--yellow)}
-.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:10px}
+.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:10px}.fleet .ph{grid-column:1/-1}
 .host{display:grid;grid-template-columns:120px minmax(0,1fr);gap:16px;align-items:center;padding:10px 12px;background:var(--mantle);border:1px solid var(--surface0)}.host canvas{width:120px;height:120px}
 .hinfo{display:flex;flex-direction:column;gap:5px;min-width:0}.hname{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.hname b{font-size:14px;font-weight:700}.hname span{font-size:11px;color:var(--overlay1)}
 .live{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--green)}.live i{width:7px;height:7px;background:var(--green)}.live.stale{color:var(--yellow)}.live.stale i{background:var(--yellow)}
@@ -59,13 +59,13 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
 </style>
 </head>
 <body>
-<header class="controls bar"><span class="mark">Ｆ<b>[no]</b> hq</span><span id="age">fno fleet · reading</span>
+<header class="controls bar"><span class="mark">Ｆ<b>[no]</b> hq</span><span id="age" data-fno-loading>fno fleet · reading</span>
   <span class="lbl">state</span><div class="counts" id="counts"></div>
   <span class="lbl">view</span><div class="seg" role="tablist" aria-label="View"><button role="tab" id="tab-synapse" data-fno="tab" aria-selected="true">synapse</button><button role="tab" id="tab-table" data-fno="tab" aria-selected="false">table</button><button role="tab" id="tab-decisions" data-fno="tab" aria-selected="false">decisions</button></div></header>
 <div class="wrap">
   <div id="banners"></div>
   <section class="panel" id="mine" hidden aria-label="Mine"></section>
-  <section class="fleet" id="machines" aria-label="Machines"><p class="empty">reading the fleet</p></section>
+  <section class="fleet" id="machines" aria-label="Machines"><div class="ph"><p class="empty">reading the fleet</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div></section>
   <div class="filters" id="chips"><label>Machine</label></div>
   <div class="view" id="view-synapse">
     <section class="stage" aria-label="Fleet synapse map"><canvas id="cv"></canvas>
@@ -75,9 +75,9 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
       <div class="hint">Hover to fire · click for details · drag to pan · scroll to zoom</div>
       <div class="tip" id="tip"></div>
     </section>
-    <section class="panel" aria-label="Thoughts"><h2>Thoughts <button id="req-topics" class="chip" aria-pressed="false">by topic</button></h2><div id="requests"></div></section>
+    <section class="panel" aria-label="Thoughts"><h2>Thoughts <button id="req-topics" class="chip" aria-pressed="false">by topic</button></h2><div id="requests"><p class="empty">reading the asks</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div></section>
     <div class="board">
-      <section class="panel" aria-label="Planning"><h2>Planning</h2><div id="planning"><p class="empty">reading the plans</p></div></section>
+      <section class="panel" aria-label="Planning"><h2>Planning</h2><div id="planning"><p class="empty">reading the plans</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div></section>
       <section class="panel" aria-label="Waiting on you"><h2>Waiting on you</h2><div id="waiting"></div></section>
     </div>
   </div>
@@ -87,7 +87,7 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
   </section>
   <section class="tablewrap" id="view-decisions" hidden aria-label="Decisions">
     <div class="ttools"><select id="dec-lane" aria-label="Lane"></select><select id="dec-state" aria-label="State"></select><select id="dec-author" aria-label="Author"></select><label><input type="checkbox" id="dec-audit"> audit queue</label><span id="dec-count"></span></div>
-    <div class="tscroll"><table id="dec-table"><colgroup><col style="width:7%"><col style="width:10%"><col style="width:8%"><col style="width:9%"><col style="width:3%"><col style="width:8%"><col style="width:6%"><col style="width:13%"><col style="width:19%"><col style="width:17%"></colgroup><thead><tr><th>state</th><th>lane</th><th>date</th><th>who</th><th>Q</th><th>node</th><th>PR</th><th>description</th><th>decision</th><th>question</th></tr></thead><tbody id="dec-body"></tbody></table></div>
+    <div class="tscroll"><table id="dec-table"><colgroup><col style="width:7%"><col style="width:10%"><col style="width:8%"><col style="width:9%"><col style="width:3%"><col style="width:8%"><col style="width:6%"><col style="width:13%"><col style="width:19%"><col style="width:17%"></colgroup><thead><tr><th>state</th><th>lane</th><th>date</th><th>who</th><th>Q</th><th>node</th><th>PR</th><th>description</th><th>decision</th><th>question</th></tr></thead><tbody id="dec-body"></tbody></table></div><p class="empty" id="dec-more"></p>
   </section>
 </div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-label="Seat details">
@@ -159,11 +159,16 @@ function banners(model) {
 }
 
 let reqTopics = false;
+let reqPoll;
 function requests(model) {
   const box = document.getElementById("requests");
   box.replaceChildren();
   const btn = document.getElementById("req-topics");
   btn.onclick = () => { reqTopics = !reqTopics; btn.setAttribute("aria-pressed", String(reqTopics)); requests(model); };
+  if (model.requests_reading && !(model.requests || []).length) {
+    box.append(el("p", "empty", "reading the asks"), el("div", "fno-skel"), el("div", "fno-skel"), el("div", "fno-skel"));
+    return;
+  }
   if (model.requests_error && !(model.requests || []).length) box.append(el("p", "empty", "thoughts not read: " + model.requests_error));
   const rows = model.requests || [];
   if (!reqTopics) {
@@ -582,7 +587,7 @@ let rows = [], hiddenHosts = new Set(), hiddenStates = new Set(), sort = {col: 5
 const keyOf = (r) => r.host + "/" + (r.s.session_id || r.s.name);
 for (const [id, view] of [["tab-synapse", "view-synapse"], ["tab-table", "view-table"], ["tab-decisions", "view-decisions"]]) {
   document.getElementById(id).onclick = () => {
-    if (view === "view-decisions") loadDecisions();
+    if (view === "view-decisions") initDecisions();
     for (const t of ["synapse", "table", "decisions"]) {
       document.getElementById("tab-" + t).setAttribute("aria-selected", String("view-" + t === view));
       document.getElementById("view-" + t).hidden = "view-" + t !== view;
@@ -978,42 +983,83 @@ const decWho = (r) => ["chat_attested", "operator"].includes(r.authority_source)
 function decSelect(id, label, values) {
   const s = document.getElementById(id);
   s.replaceChildren(...["all " + label, ...values].map((v, i) => { const o = el("option", null, v); o.value = i ? v : ""; return o; }));
-  s.onchange = decPaint;
+  s.onchange = () => loadDecisions(false);
 }
-function decPaint() {
-  const pick = (id) => document.getElementById(id).value, audit = document.getElementById("dec-audit").checked;
-  const shown = decRows.filter((r) => (!pick("dec-lane") || r.lane === pick("dec-lane")) && (!pick("dec-state") || r.lifecycle === pick("dec-state")) && (!pick("dec-author") || decWho(r) === pick("dec-author")) && (!audit || ((r.lane === "unattributed" || decWho(r) === "?") && !decReviewed.has(r.decision_id)))).sort((a, b) => (a.ts < b.ts ? 1 : -1));
-  const cap = 300;
-  document.getElementById("dec-count").textContent = shown.length > cap ? "newest " + cap + " of " + shown.length : shown.length + " of " + decRows.length;
-  document.getElementById("dec-body").replaceChildren(...shown.slice(0, cap).map((r) => {
-    const tr = el("tr");
-    for (const v of [r.lifecycle, r.lane, (r.ts || "").slice(0, 10), decName(r), r.quote ? "Q" : "", r.subject_node || "", r.subject_pr || "", (r.subject_node || r.subject_pr || r.subject_text) ? r.subject_text : (r.subject || ""), r.decision, r.question || ""]) tr.append(el("td", null, v));
-    tr.children[2].style.whiteSpace = "nowrap";
-    return tr;
-  }));
+function decRow(r) {
+  const tr = el("tr");
+  for (const v of [r.lifecycle, r.lane, (r.ts || "").slice(0, 10), decName(r), r.quote ? "Q" : "", r.subject_node || "", r.subject_pr || "", (r.subject_node || r.subject_pr || r.subject_text) ? r.subject_text : (r.subject || ""), r.decision, r.question || ""]) tr.append(el("td", null, v));
+  tr.children[2].style.whiteSpace = "nowrap";
+  return tr;
 }
-async function loadDecisions() {
+// One page of 100 rows from the bridge, filtered there; the sentinel under
+// the table asks the next page as it scrolls into view.
+// A fresh read (a filter change) always runs and outdates any read in
+// flight; a next-page read waits for the one before it.
+let decTotal = 0, decAll = 0, decBusy = false, decSeq = 0;
+async function loadDecisions(more) {
+  if (more && (decBusy || decRows.length >= decTotal)) return;
+  const seq = ++decSeq;
+  decBusy = true;
+  const pick = (id) => document.getElementById(id).value;
+  const qs = new URLSearchParams({offset: more ? decRows.length : 0, limit: 100, lane: pick("dec-lane"), state: pick("dec-state"), author: pick("dec-author"), audit: document.getElementById("dec-audit").checked ? "1" : ""});
   let body;
-  try { const res = await fetch(decUrl, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
-  decRows = body.decisions || []; decReviewed = new Set(body.reviewed || []);
+  loading.start("reading decisions");
+  try { const res = await fetch(decUrl + "&" + qs, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { if (seq !== decSeq) { loading.done(); return; } decBusy = false; loading.fail("decisions not reachable: " + e.message); document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
+  loading.done();
+  // The loader ticked into the header; put the fleet's age back.
+  if (lastModel) header(lastModel);
+  if (seq !== decSeq) return;
+  decBusy = false;
+  const page = body.decisions || [];
+  decRows = more ? decRows.concat(page) : page;
+  decReviewed = new Set(body.reviewed || []); decTotal = body.total || 0; decAll = body.all || 0;
+  const tbody = document.getElementById("dec-body");
+  if (more) tbody.append(...page.map(decRow)); else tbody.replaceChildren(...page.map(decRow));
+  document.getElementById("dec-count").textContent = decRows.length + " of " + decTotal + (decTotal !== decAll ? " (" + decAll + " recorded)" : "");
+  document.getElementById("dec-more").textContent = decRows.length < decTotal ? "scroll for the next 100" : "";
+}
+let decInit = false;
+function initDecisions() {
+  if (decInit) return loadDecisions(false);
+  decInit = true;
   decSelect("dec-lane", "lanes", ["law", "coord", "grant", "unattributed"]);
   decSelect("dec-state", "states", ["live", "expired", "superseded", "retracted", "retired", "unscoped"]);
   decSelect("dec-author", "authors", ["user", "agent", "?"]);
-  document.getElementById("dec-audit").onchange = decPaint;
-  decPaint();
+  document.getElementById("dec-audit").onchange = () => loadDecisions(false);
+  new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting) && decRows.length) loadDecisions(true); }, {rootMargin: "600px"}).observe(document.getElementById("dec-more"));
+  loadDecisions(false);
 }
+const loading = window.fnoLoading || {start() {}, done() {}, fail() {}, timing() {}};
 async function load() {
   let res;
+  if (!lastModel) loading.start("fno fleet · reading");
   try { res = await fetch(url, {cache: "no-store"}); } catch (e) { res = {ok: false, status: e.message}; }
   if (!res.ok) {
     if (res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
-    document.getElementById("banners").replaceChildren(el("div", "banner", res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status));
+    const why = res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status;
+    loading.fail(why);
+    // A first read that failed: the placeholders stop saying "reading".
+    if (!lastModel) {
+      for (const p of document.querySelectorAll("p.empty")) {
+        if (!p.textContent.startsWith("reading")) continue;
+        p.textContent = "not read: " + why;
+        for (const s of p.parentElement.querySelectorAll(".fno-skel")) s.remove();
+      }
+    }
+    const retry = el("button", "chip", "retry");
+    retry.onclick = load;
+    document.getElementById("banners").replaceChildren(el("div", "banner", why + " "), retry);
     return;
   }
+  loading.timing(res);
   const model = await res.json();
+  loading.done();
   canAnswer = model.writable === true;
   lastModel = model;
   header(model); banners(model); requests(model); planning(model); waiting(model); machines(model); seats(model);
+  // The asks read lands after the rest: look again soon while it runs.
+  clearTimeout(reqPoll);
+  if (model.requests_reading) reqPoll = setTimeout(load, 5000);
   // A /hq?question=<id> link opens that card once, after the first read.
   if (wantQuestion) {
     const id = wantQuestion;

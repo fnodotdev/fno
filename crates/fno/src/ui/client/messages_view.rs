@@ -44,6 +44,39 @@ fn tab_seg(label: &str, active: bool, focused: bool) -> TSeg {
     seg(format!(" {label} "), role)
 }
 
+/// One list row of column 1.
+fn tree_row_line(row: &TreeRow) -> TLine {
+    match row {
+        TreeRow::Asks { pending } => TLine::of(&[
+            seg(
+                if *pending > 0 {
+                    format!("{pending}")
+                } else {
+                    String::new()
+                },
+                TextStyle::ERROR,
+            ),
+            seg(" ", TextStyle::Meta),
+            seg("You", TextStyle::Item),
+        ]),
+        TreeRow::Channel(scope) => TLine::of(&[seg(
+            format!("fleet:{}", channel_label(scope)),
+            TextStyle::Badge,
+        )]),
+        TreeRow::Agent { name, live, .. } => TLine::of(&[
+            seg("  ", TextStyle::Meta),
+            seg(
+                name.clone(),
+                if *live {
+                    TextStyle::Item
+                } else {
+                    TextStyle::Meta
+                },
+            ),
+        ]),
+    }
+}
+
 /// The cell span each strip tab owns, from the labels in paint order and
 /// the separator width between them. The click map reads the same spans.
 fn tab_spans(start: usize, labels: &[&str], sep: usize) -> Vec<std::ops::Range<usize>> {
@@ -437,6 +470,11 @@ pub(crate) struct MessagesBoard {
     full_inflight: Option<String>,
     /// A deep link missed the bounded window: the next read is unbounded.
     unbounded_next: bool,
+    /// The floor the list reads from once the user scrolled past its end;
+    /// `None` is the door's own 7-day window. Every later read keeps it.
+    since: Option<u64>,
+    /// Scrolling past the end asked for the wider read, until it lands.
+    widening: bool,
     unbounded_tried: bool,
     /// The transcript term of the fingerprint at the last good read. A
     /// change here alone re-reads at most once a minute.
@@ -508,6 +546,8 @@ impl MessagesBoard {
             full_rows: None,
             full_inflight: None,
             unbounded_next: false,
+            since: None,
+            widening: false,
             unbounded_tried: false,
             last_transcripts: None,
             last_read: None,
@@ -530,6 +570,29 @@ impl MessagesBoard {
     fn set_cur(&mut self, v: usize) {
         self.cursors[self.col as usize] = v;
     }
+    /// The chats the window left unread, and the floor the next widening
+    /// step reads from, as the door's `older` block names them.
+    fn older(&self) -> Option<(u64, u64, u64)> {
+        #[derive(serde::Deserialize)]
+        struct Older {
+            chats: u64,
+            since: u64,
+            next_since: Option<u64>,
+        }
+        let older =
+            <Older as serde::Deserialize>::deserialize(&self.projection()?["older"]).ok()?;
+        Some((
+            Some(older.chats).filter(|n| *n > 0)?,
+            older.since,
+            older.next_since?,
+        ))
+    }
+
+    /// A widening read is in flight: the older line's spinner needs frames.
+    pub(crate) fn widening_now(&self) -> bool {
+        self.widening
+    }
+
     fn step(&mut self, down: bool, len: usize) {
         if len == 0 {
             self.set_cur(0);
@@ -1137,9 +1200,11 @@ impl MessagesBoard {
             if self.inflight {
                 // Skeleton rows (item 1): the list's shape before the read
                 // lands.
-                lines.push(TLine::meta("reading threads (gives up after 30s)"));
+                let read = crate::lattice::reading_line("reading threads", self.last_poll);
+                lines.push(TLine::meta(format!("{read} of 30")));
+                let phase = crate::lattice::spin_epoch().map(|t0| t0.elapsed().as_millis() as u64);
                 for _ in 0..3 {
-                    lines.push(TLine::meta("\u{b7} \u{b7} \u{b7} \u{b7} \u{b7}"));
+                    lines.push(TLine::meta(super::row_meter::skeleton_cell(9, phase)));
                 }
             } else {
                 lines.extend(TLine::meta("(not read yet - opening gathers once)").wrap(wrap_w));
@@ -1174,39 +1239,29 @@ impl MessagesBoard {
         }
         lines.push(TLine::meta(""));
         for (i, row) in rows.iter().enumerate() {
-            let mut line = match row {
-                TreeRow::Asks { pending } => TLine::of(&[
-                    seg(
-                        if *pending > 0 {
-                            format!("{pending}")
-                        } else {
-                            String::new()
-                        },
-                        TextStyle::ERROR,
-                    ),
-                    seg(" ", TextStyle::Meta),
-                    seg("You", TextStyle::Item),
-                ]),
-                TreeRow::Channel(scope) => TLine::of(&[seg(
-                    format!("fleet:{}", channel_label(scope)),
-                    TextStyle::Badge,
-                )]),
-                TreeRow::Agent { name, live, .. } => TLine::of(&[
-                    seg("  ", TextStyle::Meta),
-                    seg(
-                        name.clone(),
-                        if *live {
-                            TextStyle::Item
-                        } else {
-                            TextStyle::Meta
-                        },
-                    ),
-                ]),
-            };
+            let mut line = tree_row_line(row);
             line.band = i == self.cursors[0];
             lines.push(line);
         }
+        lines.extend(self.older_line(wrap_w));
         lines
+    }
+
+    /// The list's last line while older chats sit outside the window: the
+    /// count and the day, or the wider read in flight.
+    fn older_line(&self, wrap_w: usize) -> Vec<TLine> {
+        if let Some((chats, since, _)) = self.older() {
+            let text = if self.widening {
+                crate::lattice::reading_line("reading older chats", self.last_poll)
+            } else {
+                let day = chrono::DateTime::from_timestamp(since as i64, 0)
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                format!("{chats} older chats before {day} \u{b7} j past the end reads them")
+            };
+            return TLine::meta(text).wrap(wrap_w);
+        }
+        Vec::new()
     }
 
     /// Column 2: the tab strip, then the active tab's rows. Placeholders
@@ -1874,6 +1929,7 @@ pub(crate) fn apply_gather(view: &mut View, gen: u64, mail: Result<std::sync::Ar
         return;
     };
     b.inflight = false;
+    b.widening = false;
     b.last_read = Some(Instant::now());
     let mut notice = None;
     match mail {
@@ -2049,7 +2105,8 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &MessagesTx) {
         return;
     }
     let all = std::mem::take(&mut b.unbounded_next);
-    let never_read = b.snapshot.projection.is_none() || all;
+    let never_read = b.snapshot.projection.is_none() || all || b.widening;
+    let since = b.since;
     let since_read = b.last_read.map(|t| t.elapsed());
     // A failed read waits out its backoff, a never-read board included.
     if b.fails > 0
@@ -2087,7 +2144,9 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &MessagesTx) {
         let mail = if all {
             crate::messages_model::gather_all().await.map_err(|e| e.0)
         } else {
-            crate::messages_model::gather().await
+            crate::messages_model::gather_since(since)
+                .await
+                .map_err(|e| e.0)
         }
         .map(std::sync::Arc::new);
         if let Ok(v) = &mail {
@@ -2281,6 +2340,11 @@ pub(crate) async fn keys(
             }
             ModalKey::Down | ModalKey::Byte(b'j') => {
                 let len = column_len(b, b.col);
+                let at_end = b.col == Col::Tree && b.cur() + 1 >= len;
+                if let Some((_, _, next)) = b.older().filter(|_| at_end && !b.inflight) {
+                    b.since = Some(next);
+                    b.widening = true;
+                }
                 b.step(true, len);
             }
             // The filter row's keys (item 5).

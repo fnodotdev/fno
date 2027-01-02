@@ -438,6 +438,27 @@ impl BoardView {
 /// persistence; the board reads it from there.
 pub(crate) use crate::view_store::BoardLayout;
 
+impl BoardView {
+    /// The line a pane paints before the first gather lands: a spin frame
+    /// and the seconds the read has run.
+    pub(crate) fn reading_line(&self) -> TLine {
+        TLine::meta(crate::lattice::reading_line(
+            "reading board",
+            self.last_probe,
+        ))
+    }
+
+    /// The board as it paints while its first read runs, begun at `started`.
+    /// The snapshot's loading view shoots this state.
+    pub(crate) fn mark_first_read(&mut self, started: Instant) {
+        self.inputs = None;
+        self.body = None;
+        self.errors.clear();
+        self.inflight = true;
+        self.last_probe = Some(started);
+    }
+}
+
 /// At most ONE fold in flight, armed by `want` or by the 2 s probe clock
 /// (the feed fold's discipline). Runs each run-loop turn beside
 /// `feed_view::maybe_kick`.
@@ -813,7 +834,7 @@ pub(crate) fn render(b: &BoardView, w: usize) -> (Vec<TLine>, Option<usize>) {
     let mut follow: Option<usize> = None;
     let Some(board) = b.body.as_ref() else {
         if b.errors.is_empty() {
-            lines.push(TLine::plain("reading board..."));
+            lines.push(b.reading_line());
         } else {
             for e in &b.errors {
                 lines.push(TLine::meta(format!("! {e}")));

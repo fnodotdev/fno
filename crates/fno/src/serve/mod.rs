@@ -57,4 +57,8 @@ pub(crate) mod web_invites;
 #[cfg(feature = "web")]
 pub(crate) mod web_mine;
 #[cfg(feature = "web")]
+pub(crate) mod web_paging;
+#[cfg(feature = "web")]
+pub(crate) mod web_timing;
+#[cfg(feature = "web")]
 pub(crate) mod web_trace;

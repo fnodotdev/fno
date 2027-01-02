@@ -114,6 +114,14 @@ pub(crate) fn spin_frame(elapsed_ms: u64) -> char {
         .unwrap_or('\u{25cf}')
 }
 
+/// A loading line that moves: the spin frame, the label and the seconds the
+/// read has run, so a slow read never reads as a hang.
+pub(crate) fn reading_line(label: &str, started: Option<std::time::Instant>) -> String {
+    let secs = started.map_or(0, |t| t.elapsed().as_secs());
+    let frame = spin_epoch().map_or('\u{25cf}', |t0| spin_frame(t0.elapsed().as_millis() as u64));
+    format!("{frame} {label} \u{b7} {secs}s")
+}
+
 /// The status-cell glyph: a spin frame for a Working row while the spin
 /// runs, else the lattice glyph.
 pub(crate) fn status_glyph(s: LatticeState) -> char {

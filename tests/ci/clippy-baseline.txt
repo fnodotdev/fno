@@ -12567,7 +12567,6 @@ crates/fno/src/ui/client/tests/agent_launcher_tests.rs	clippy::indexing_slicing	
 crates/fno/src/ui/client/tests/agent_launcher_tests.rs	clippy::indexing_slicing	parsed["harness"][harness]["models"]
 crates/fno/src/ui/client/tests/agent_launcher_tests.rs	clippy::indexing_slicing	super::agent_launcher::merge_model_choices(&mut merged, &pins["claude"]);
 crates/fno/src/ui/client/tests/backlog_board_tests.rs	clippy::indexing_slicing	assert_eq!(l.draft.projects[idx], "/r/footnote");
-crates/fno/src/ui/client/tests/backlog_board_tests.rs	clippy::indexing_slicing	assert_eq!(lines[0], "reading board...");
 crates/fno/src/ui/client/tests/backlog_board_tests.rs	clippy::indexing_slicing	frame.cells[r * cols + c]
 crates/fno/src/ui/client/tests/backlog_board_tests.rs	clippy::indexing_slicing	inp.order[1] = "x-24c8".into();
 crates/fno/src/ui/client/tests/backlog_board_tests.rs	clippy::indexing_slicing	let stats = &lines[0];

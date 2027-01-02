@@ -228,15 +228,12 @@ fn recipient_key(to: &str, idx: &RegistryIndex) -> String {
 /// row wins), and a short id that is a unique prefix of exactly one observed
 /// full id joins that id. An ended session's tail-8 handle, its full UUID and
 /// its role name then fold to one participant.
-fn store_aliases(texts: &[String], idx: &RegistryIndex) -> BTreeMap<String, String> {
+fn store_aliases(files: &[ChatLines], idx: &RegistryIndex) -> BTreeMap<String, String> {
     let mut named: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut full: std::collections::BTreeSet<String> = Default::default();
     let mut short: std::collections::BTreeSet<String> = Default::default();
-    for line in texts.iter().flat_map(|t| t.lines()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if parse::<de::BusLineTail>(&v)
+    for v in parsed(files) {
+        if parse::<de::BusLineTail>(v)
             .ty
             .as_ref()
             .and_then(Value::as_str)
@@ -340,16 +337,13 @@ fn expires_at(line: &Value) -> Option<String> {
 /// mark is read only for a message with no `state` row: a reached send also
 /// writes `hosted`, which would otherwise turn a parked message accepted.
 fn delivery_states(
-    texts: &[String],
+    files: &[ChatLines],
 ) -> std::collections::HashMap<String, fno_mail::state::DeliveryState> {
     use fno_mail::state::{DeliveryState, Evidence};
     let mut out: std::collections::HashMap<String, DeliveryState> = Default::default();
     let mut stated: std::collections::HashSet<String> = Default::default();
-    for line in texts.iter().flat_map(|t| t.lines()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let l: de::BusLineTail = parse(&v);
+    for v in parsed(files) {
+        let l: de::BusLineTail = parse(v);
         if l.ty.as_ref().and_then(Value::as_str) != Some("delivery") {
             continue;
         }
@@ -395,13 +389,10 @@ fn delivery_states(
 /// How many delivery lines read `failed` for each message: one failure is
 /// the first send, more mean a retry failed too, and the tab then offers the
 /// copy rung.
-fn failure_counts(texts: &[String]) -> std::collections::HashMap<String, u64> {
+fn failure_counts(files: &[ChatLines]) -> std::collections::HashMap<String, u64> {
     let mut out: std::collections::HashMap<String, u64> = Default::default();
-    for line in texts.iter().flat_map(|t| t.lines()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let l: de::BusLineTail = parse(&v);
+    for v in parsed(files) {
+        let l: de::BusLineTail = parse(v);
         if l.ty.as_ref().and_then(Value::as_str) == Some("delivery")
             && l.how.as_deref() == Some("failed")
         {
@@ -430,251 +421,356 @@ fn state_word(
     }
 }
 
-/// The projection of one chats store. `now` decides which announcements
-/// still stand.
-pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
-    let mut participants: BTreeMap<String, Value> = BTreeMap::new();
+/// One chat file's lines, each parsed once; `None` is a line that is not
+/// JSON.
+type ChatLines = Vec<Option<Value>>;
+
+/// Every parsed line of every file, in store order.
+fn parsed(files: &[ChatLines]) -> impl Iterator<Item = &Value> {
+    files.iter().flatten().flatten()
+}
+
+/// The chat files a list read left unopened: those last written before its
+/// `since`.
+#[derive(Debug, Default, PartialEq)]
+struct Older {
+    chats: usize,
+    newest_mtime: u64,
+}
+
+impl Older {
+    /// The answer's `older` block. `next_since` steps the window back 7
+    /// days, or further to the newest unopened file, so a step over a quiet
+    /// stretch still adds a chat.
+    fn to_json(&self, since: u64) -> Value {
+        let next = since.saturating_sub(7 * 86_400).min(self.newest_mtime);
+        json!({
+            "chats": self.chats,
+            "since": since,
+            "newest_mtime": self.newest_mtime,
+            "next_since": (self.chats > 0).then_some(next),
+        })
+    }
+}
+
+/// Read the store's chat files: every one, or with `since` only those
+/// written at or after it. A file's mtime is never older than its newest
+/// row, so a thread whose `last_ts` is inside the window is always read.
+fn read_chats(chats: &Path, since: Option<u64>) -> Option<(Vec<ChatLines>, Older)> {
+    let rd = std::fs::read_dir(chats).ok()?;
+    let mut older = Older::default();
+    let mut files: Vec<ChatLines> = Vec::new();
+    for entry in rd.flatten() {
+        if entry.file_name().into_string().is_err() {
+            continue;
+        }
+        let path = entry.path().join("messages.jsonl");
+        if let Some(since) = since {
+            let Ok(meta) = path.metadata() else { continue };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            if mtime < since {
+                older.chats += 1;
+                older.newest_mtime = older.newest_mtime.max(mtime);
+                continue;
+            }
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        files.push(
+            text.lines()
+                .map(|l| serde_json::from_str::<Value>(l).ok())
+                .collect(),
+        );
+    }
+    Some((files, older))
+}
+
+/// The facts every row of one projection pass consults, read once.
+struct WalkCtx<'a> {
+    registry: &'a [Value],
+    index: RegistryIndex,
+    aliases: BTreeMap<String, String>,
+    states: std::collections::HashMap<String, fno_mail::state::DeliveryState>,
+    failures: std::collections::HashMap<String, u64>,
+    tokens: std::collections::HashMap<String, String>,
+    now: u64,
+}
+
+/// What the walk over the chat files gathers before the threads are built.
+#[derive(Default)]
+struct Walk {
+    participants: BTreeMap<String, Value>,
     // Counterparty scope counts and latest row per ended participant (R3).
-    let mut scope_votes: BTreeMap<String, BTreeMap<String, (usize, String)>> = BTreeMap::new();
+    scope_votes: BTreeMap<String, BTreeMap<String, (usize, String)>>,
     // Each participant's most recent row ts (item 8's sort key).
-    let mut last_seen: BTreeMap<String, String> = BTreeMap::new();
+    last_seen: BTreeMap<String, String>,
     // Pair rows keyed by the resolved, sorted participant pair; the threads
     // themselves are built once, after the walk, so both store dirs of an
     // exchange merge into one conversation.
-    let mut pair_rows: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut system: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut channels: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut announcements: Vec<Value> = Vec::new();
-    let mut unreadable = 0usize;
-    let registry_index = RegistryIndex::build(registry);
+    pair_rows: BTreeMap<String, Vec<Value>>,
+    system: BTreeMap<String, Vec<Value>>,
+    channels: BTreeMap<String, Vec<Value>>,
+    announcements: Vec<Value>,
+    unreadable: usize,
+}
 
-    let rd = match std::fs::read_dir(chats) {
-        Ok(rd) => rd,
-        Err(_) => {
-            return json!({
-                "participants": [],
-                "threads": [],
-                "system": {},
-                "channels": [],
-                "announcements": [],
-                "unreadable": 0,
-            })
-        }
+/// The projection of one chats store, over every chat file or with `since`
+/// only those written at or after it, and what that cut left out. `now`
+/// decides which announcements still stand.
+fn project_at(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) -> (Value, Older) {
+    let Some((files, older)) = read_chats(chats, since) else {
+        let empty = json!({
+            "participants": [],
+            "threads": [],
+            "system": {},
+            "channels": [],
+            "announcements": [],
+            "unreadable": 0,
+        });
+        return (empty, Older::default());
     };
-    let texts: Vec<String> = rd
-        .flatten()
-        .filter(|entry| entry.file_name().into_string().is_ok())
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("messages.jsonl")).ok())
-        .collect();
-    let aliases = store_aliases(&texts, &registry_index);
-    let states = delivery_states(&texts);
-    let failures = failure_counts(&texts);
-    let tokens = crate::numbers::mail_tokens_held();
-    for text in &texts {
+    let index = RegistryIndex::build(registry);
+    let ctx = WalkCtx {
+        registry,
+        aliases: store_aliases(&files, &index),
+        index,
+        states: delivery_states(&files),
+        failures: failure_counts(&files),
+        tokens: crate::numbers::mail_tokens_held(),
+        now,
+    };
+    let mut walk = Walk::default();
+    for lines in &files {
+        walk.file(lines, &ctx);
+    }
+    walk.archive_scopes(&ctx);
+    let projection = json!({
+        "participants": walk.participants.into_values().collect::<Vec<_>>(),
+        "threads": pair_threads(walk.pair_rows),
+        "system": walk.system,
+        "channels": walk.channels.into_iter().map(|(scope, rows)| json!({"scope": scope, "rows": rows})).collect::<Vec<_>>(),
+        "announcements": walk.announcements,
+        "unreadable": walk.unreadable,
+        "you": you_section(registry),
+    });
+    (projection, older)
+}
+
+impl Walk {
+    /// One chat file: its pair rows join the conversation their resolved
+    /// participant pair keys.
+    fn file(&mut self, lines: &[Option<Value>], ctx: &WalkCtx<'_>) {
         let mut rows: Vec<Value> = Vec::new();
-        for line in text.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                unreadable += 1;
+        for line in lines {
+            let Some(v) = line else {
+                self.unreadable += 1;
                 continue;
             };
-            let l: de::BusLineTail = parse(&v);
-            if l.ty.as_ref().and_then(Value::as_str) != Some("message") {
-                continue; // a delivery receipt, not a conversation row
-            }
-            let from = l.from.as_deref().unwrap_or("");
-            let from_session = l.from_session.as_deref().unwrap_or("");
-            let to = l.to.as_deref().unwrap_or("");
-            if is_hold_sender(from) {
-                continue; // R8: the digest never appears
-            }
-            let from_key = fold(
-                participant_key(from_session, from, &registry_index),
-                &aliases,
-                &registry_index,
-            );
-            let to_key = fold(
-                recipient_key(to, &registry_index),
-                &aliases,
-                &registry_index,
-            );
-            // The join reads the RESOLVED key, so a prefix-resolved short id
-            // takes its row's display name, not the raw id (item 3).
-            let reg_from = registry_index.lookup(registry, &from_key);
-            let reg_to = registry_index.lookup(registry, &to_key);
-            // A `fleet:` address is a broadcast group, never an agent (the
-            // operator's 2026-10-05 screenshots): it names no participant and
-            // holds no last-seen vote.
-            let to_is_broadcast = to.starts_with("fleet:");
-            // A sender that mailed under a bare id still signed its header
-            // with its name; a header carrying this row's own id is trusted.
-            let signed = header_name(&v);
-            note(
-                &mut participants,
-                &from_key,
-                reg_from,
-                Some(signed.as_deref().unwrap_or(from)),
-            );
-            if !to_is_broadcast {
-                note(&mut participants, &to_key, reg_to, None);
-            }
-            let ts = l.ts.as_deref().unwrap_or("");
-            let seen_keys: Vec<&String> = if to_is_broadcast {
-                vec![&from_key]
-            } else {
-                vec![&from_key, &to_key]
-            };
-            for key in seen_keys {
-                match last_seen.get_mut(key) {
-                    Some(seen) if seen.as_str() >= ts => {}
-                    _ => {
-                        last_seen.insert(key.clone(), ts.to_string());
-                    }
-                }
-            }
-            let system_row = crate::system_sender::is_system_sender(from);
-            let raw_body = l.body.as_deref().unwrap_or("");
-            let body = crate::mail_header::display_body(raw_body);
-            let mut row = json!({
-                "id": l.id.as_deref().unwrap_or(""),
-                "ts": l.ts.as_deref().unwrap_or(""),
-                "from": crate::system_sender::canonical(from),
-                "from_key": from_key,
-                "to_key": to_key,
-                "to": to,
-                "summary": crate::mail_header::summary_of(&body),
-                "subject": l.subject.as_deref(),
-                "body": body,
-                "expires": expires_at(&v),
-                "in_reply_to": l.in_reply_to.as_deref(),
-                "delivery": l.delivery.as_deref(),
-                "state": state_word(&states, &v),
-                "state_reason": l.id.as_deref()
-                    .and_then(|id| states.get(id))
-                    .and_then(|s| s.reason()),
-                "state_failures": l.id.as_deref()
-                    .and_then(|id| failures.get(id))
-                    .copied()
-                    .unwrap_or(0),
-                "system": system_row,
-            });
-            if let (Some(number), Some(obj)) = (
-                l.id.as_deref().and_then(|id| tokens.get(id)),
-                row.as_object_mut(),
-            ) {
-                obj.insert("number".into(), json!(number));
-            }
-            match l.kind.as_deref() {
-                Some("announce") => {
-                    let scope = scope_of(&v);
-                    let sender_is_incident =
-                        matches!(from, "fleet-incident" | "fno/fleet-incident");
-                    if sender_is_incident {
-                        if standing(&v, now) {
-                            announcements.push(row);
-                        }
-                    } else if standing(&v, now) {
-                        if let Some(obj) = row.as_object_mut() {
-                            obj.insert("scope".into(), json!(scope));
-                        }
-                        channels.entry(scope).or_default().push(row);
-                    }
-                }
-                _ => {
-                    // A pair row. Vote its counterparty scope for R3 and,
-                    // when the sender is a system arm, land it in the
-                    // receiving session's System row (AC14-HP, inbound only).
-                    if system_row {
-                        system.entry(to_key.clone()).or_default().push(row.clone());
-                    } else {
-                        let receiver_row = reg_to.map(parse::<de::RegistryRowTail>);
-                        let receiver_scope =
-                            receiver_row.as_ref().and_then(|r| r.role_scope.as_deref());
-                        let sender_row = reg_from.map(parse::<de::RegistryRowTail>);
-                        let sender_scope =
-                            sender_row.as_ref().and_then(|r| r.role_scope.as_deref());
-                        let ts = l.ts.as_deref().unwrap_or("");
-                        if let Some(scope) = sender_scope.filter(|_| !system_row) {
-                            vote(&mut scope_votes, &to_key, scope, ts);
-                        }
-                        if let Some(scope) = receiver_scope {
-                            vote(&mut scope_votes, &from_key, scope, ts);
-                        }
-                    }
-                    rows.push(row);
-                }
+            if let Some(row) = self.row(v, ctx) {
+                rows.push(row);
             }
         }
         if rows.is_empty() {
-            continue;
+            return;
         }
-        let keys = {
-            let mut k: Vec<String> = rows
-                .iter()
-                .filter_map(|r| parse::<de::BusLineTail>(r).from_key)
-                .chain(
-                    rows.iter()
-                        .filter_map(|r| parse::<de::BusLineTail>(r).to_key),
-                )
-                .filter(|k| participants.contains_key(k.as_str()))
-                .collect();
-            k.sort_unstable();
-            k.dedup();
-            k
-        };
-        pair_rows
+        let mut keys: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r["from_key"].as_str())
+            .chain(rows.iter().filter_map(|r| r["to_key"].as_str()))
+            .filter(|k| self.participants.contains_key(*k))
+            .map(str::to_string)
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        self.pair_rows
             .entry(keys.join("\u{1}"))
             .or_default()
             .extend(rows);
     }
-    // R3: an ended participant archives under the scope its registry row
-    // still holds, else the scope it mailed most, latest on a tie.
-    for (key, p) in participants.iter_mut() {
-        let reg = registry_index.lookup(registry, key);
-        let reg_v = reg.map(parse::<de::RegistryRowTail>);
-        let held = reg_v
-            .as_ref()
-            .and_then(|r| r.role_scope.as_deref())
-            .filter(|_| {
-                reg_v.as_ref().map(|r| r.liveness.as_deref()) != Some(Some("alive"))
-                    && reg_v.as_ref().map(|r| r.status.as_deref()) != Some(Some("live"))
-            });
-        let scope: Option<String> = held
-            .map(str::to_string)
-            .or_else(|| scope_votes.get(key).and_then(|votes| best_scope(votes)));
-        if let Some(scope) = scope {
-            if let Some(obj) = p.as_object_mut() {
-                obj.insert("archive_scope".into(), json!(scope));
-            }
+
+    /// One stored line. An announce lands in its channel or the standing
+    /// announcements; a pair row comes back for its thread.
+    fn row(&mut self, v: &Value, ctx: &WalkCtx<'_>) -> Option<Value> {
+        let l: de::BusLineTail = parse(v);
+        if l.ty.as_ref().and_then(Value::as_str) != Some("message") {
+            return None; // a delivery receipt, not a conversation row
+        }
+        let from = l.from.as_deref().unwrap_or("");
+        let from_session = l.from_session.as_deref().unwrap_or("");
+        let to = l.to.as_deref().unwrap_or("");
+        if is_hold_sender(from) {
+            return None; // R8: the digest never appears
+        }
+        let idx = &ctx.index;
+        let from_key = fold(participant_key(from_session, from, idx), &ctx.aliases, idx);
+        let to_key = fold(recipient_key(to, idx), &ctx.aliases, idx);
+        // The join reads the RESOLVED key, so a prefix-resolved short id
+        // takes its row's display name, not the raw id (item 3).
+        let reg_from = idx.lookup(ctx.registry, &from_key);
+        let reg_to = idx.lookup(ctx.registry, &to_key);
+        // A `fleet:` address is a broadcast group, never an agent (the
+        // operator's 2026-10-05 screenshots): it names no participant and
+        // holds no last-seen vote.
+        let to_is_broadcast = to.starts_with("fleet:");
+        // A sender that mailed under a bare id still signed its header
+        // with its name; a header carrying this row's own id is trusted.
+        let signed = header_name(v);
+        note(
+            &mut self.participants,
+            &from_key,
+            reg_from,
+            Some(signed.as_deref().unwrap_or(from)),
+        );
+        if !to_is_broadcast {
+            note(&mut self.participants, &to_key, reg_to, None);
+        }
+        let ts = l.ts.as_deref().unwrap_or("");
+        let seen_keys: Vec<&String> = if to_is_broadcast {
+            vec![&from_key]
         } else {
-            // No scope ever named this participant: an ended sender with no
-            // registry row (a leaked test fixture) or a dead agent whose scope
-            // is gone reads as Archive, never as live-list pollution. The
-            // operator's own journal voice stays out of the bucket.
-            let live = parse::<de::ParticipantTail>(p).live.unwrap_or(false);
-            if !live && key != "user" {
-                if let Some(obj) = p.as_object_mut() {
-                    obj.insert("archive_scope".into(), json!("unresolved"));
+            vec![&from_key, &to_key]
+        };
+        for key in seen_keys {
+            match self.last_seen.get_mut(key) {
+                Some(seen) if seen.as_str() >= ts => {}
+                _ => {
+                    self.last_seen.insert(key.clone(), ts.to_string());
                 }
             }
         }
-        if let Some(ts) = last_seen.get(key) {
-            if let Some(obj) = p.as_object_mut() {
-                obj.insert("last_ts".into(), json!(ts));
+        let system_row = crate::system_sender::is_system_sender(from);
+        let mut row = row_json(v, &l, &from_key, &to_key, system_row, ctx);
+        if l.kind.as_deref() == Some("announce") {
+            let scope = scope_of(v);
+            let sender_is_incident = matches!(from, "fleet-incident" | "fno/fleet-incident");
+            if sender_is_incident {
+                if standing(v, ctx.now) {
+                    self.announcements.push(row);
+                }
+            } else if standing(v, ctx.now) {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("scope".into(), json!(scope));
+                }
+                self.channels.entry(scope).or_default().push(row);
+            }
+            return None;
+        }
+        // A pair row. Vote its counterparty scope for R3 and, when the
+        // sender is a system arm, land it in the receiving session's System
+        // row (AC14-HP, inbound only).
+        if system_row {
+            self.system.entry(to_key).or_default().push(row.clone());
+        } else {
+            let receiver_row = reg_to.map(parse::<de::RegistryRowTail>);
+            let receiver_scope = receiver_row.as_ref().and_then(|r| r.role_scope.as_deref());
+            let sender_row = reg_from.map(parse::<de::RegistryRowTail>);
+            let sender_scope = sender_row.as_ref().and_then(|r| r.role_scope.as_deref());
+            if let Some(scope) = sender_scope {
+                vote(&mut self.scope_votes, &to_key, scope, ts);
+            }
+            if let Some(scope) = receiver_scope {
+                vote(&mut self.scope_votes, &from_key, scope, ts);
+            }
+        }
+        Some(row)
+    }
+
+    /// R3: an ended participant archives under the scope its registry row
+    /// still holds, else the scope it mailed most, latest on a tie.
+    fn archive_scopes(&mut self, ctx: &WalkCtx<'_>) {
+        for (key, p) in self.participants.iter_mut() {
+            let reg = ctx.index.lookup(ctx.registry, key);
+            let reg_v = reg.map(parse::<de::RegistryRowTail>);
+            let held = reg_v
+                .as_ref()
+                .and_then(|r| r.role_scope.as_deref())
+                .filter(|_| {
+                    reg_v.as_ref().map(|r| r.liveness.as_deref()) != Some(Some("alive"))
+                        && reg_v.as_ref().map(|r| r.status.as_deref()) != Some(Some("live"))
+                });
+            let scope: Option<String> = held.map(str::to_string).or_else(|| {
+                self.scope_votes
+                    .get(key)
+                    .and_then(|votes| best_scope(votes))
+            });
+            if let Some(scope) = scope {
+                if let Some(obj) = p.as_object_mut() {
+                    obj.insert("archive_scope".into(), json!(scope));
+                }
+            } else {
+                // No scope ever named this participant: an ended sender with
+                // no registry row (a leaked test fixture) or a dead agent
+                // whose scope is gone reads as Archive, never as live-list
+                // pollution. The operator's own journal voice stays out of
+                // the bucket.
+                let live = parse::<de::ParticipantTail>(p).live.unwrap_or(false);
+                if !live && key != "user" {
+                    if let Some(obj) = p.as_object_mut() {
+                        obj.insert("archive_scope".into(), json!("unresolved"));
+                    }
+                }
+            }
+            if let Some(ts) = self.last_seen.get(key) {
+                if let Some(obj) = p.as_object_mut() {
+                    obj.insert("last_ts".into(), json!(ts));
+                }
             }
         }
     }
-    // One conversation per unordered agent pair: rows the store holds in
-    // separate per-direction dirs interleave here by ts, and the chat id keys
-    // off the RESOLVED pair (fno_id on both sides), never the dir name, so
-    // read marks and selections survive the merge.
+}
+
+/// One message row as the tab reads it.
+fn row_json(
+    v: &Value,
+    l: &de::BusLineTail,
+    from_key: &str,
+    to_key: &str,
+    system_row: bool,
+    ctx: &WalkCtx<'_>,
+) -> Value {
+    let from = l.from.as_deref().unwrap_or("");
+    let body = crate::mail_header::display_body(l.body.as_deref().unwrap_or(""));
+    let id = l.id.as_deref();
+    let mut row = json!({
+        "id": id.unwrap_or(""),
+        "ts": l.ts.as_deref().unwrap_or(""),
+        "from": crate::system_sender::canonical(from),
+        "from_key": from_key,
+        "to_key": to_key,
+        "to": l.to.as_deref().unwrap_or(""),
+        "summary": crate::mail_header::summary_of(&body),
+        "subject": l.subject.as_deref(),
+        "body": body,
+        "expires": expires_at(v),
+        "in_reply_to": l.in_reply_to.as_deref(),
+        "delivery": l.delivery.as_deref(),
+        "state": state_word(&ctx.states, v),
+        "state_reason": id.and_then(|id| ctx.states.get(id)).and_then(|s| s.reason()),
+        "state_failures": id.and_then(|id| ctx.failures.get(id)).copied().unwrap_or(0),
+        "system": system_row,
+    });
+    if let (Some(number), Some(obj)) = (id.and_then(|id| ctx.tokens.get(id)), row.as_object_mut()) {
+        obj.insert("number".into(), json!(number));
+    }
+    row
+}
+
+/// One conversation per unordered agent pair: rows the store holds in
+/// separate per-direction dirs interleave here by ts, and the chat id keys
+/// off the RESOLVED pair (fno_id on both sides), never the dir name, so read
+/// marks and selections survive the merge. Oldest conversation first.
+fn pair_threads(pair_rows: BTreeMap<String, Vec<Value>>) -> Vec<Value> {
     let mut threads: Vec<Value> = pair_rows
         .into_iter()
         .map(|(pair, mut rows)| {
-            rows.sort_by(|a, b| {
-                parse::<de::BusLineTail>(a)
-                    .ts
-                    .cmp(&parse::<de::BusLineTail>(b).ts)
-            });
+            // The rows are this walk's own, so `ts` is a string; reading it
+            // in place keeps the sort from copying every body per compare.
+            rows.sort_by(|a, b| a["ts"].as_str().cmp(&b["ts"].as_str()));
             let keys: Vec<String> = pair.split('\u{1}').map(str::to_string).collect();
             let first = keys.first().cloned().unwrap_or_default();
             let second = keys.get(1).cloned().unwrap_or_else(|| first.clone());
@@ -695,11 +791,14 @@ pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
             .last_ts
             .cmp(&parse::<de::BusLineTail>(b).last_ts)
     });
-    // The You section rides the same projection: one row per session whose
-    // transcript carries typed turns, named through the registry when it
-    // can be. Fail-open: without a resolvable home the section reads as
-    // absent.
-    let you = crate::paths::AgentsHome::from_env_opt()
+    threads
+}
+
+/// The You section rides the same projection: one row per session whose
+/// transcript carries typed turns, named through the registry when it can
+/// be. Fail-open: without a resolvable home the section reads as absent.
+fn you_section(registry: &[Value]) -> Vec<Value> {
+    crate::paths::AgentsHome::from_env_opt()
         .map(|home| {
             crate::you_threads::project_you(&crate::you_threads::YouInputs {
                 registry,
@@ -712,16 +811,7 @@ pub(crate) fn project_at(chats: &Path, registry: &[Value], now: u64) -> Value {
                 .unwrap_or_else(|| home.root().join("operator-capture")),
             })
         })
-        .unwrap_or_default();
-    json!({
-        "participants": participants.values().cloned().collect::<Vec<_>>(),
-        "threads": threads,
-        "system": system,
-        "channels": channels.into_iter().map(|(scope, rows)| json!({"scope": scope, "rows": rows})).collect::<Vec<_>>(),
-        "announcements": announcements,
-        "unreadable": unreadable,
-        "you": you,
-    })
+        .unwrap_or_default()
 }
 
 /// One participant row: the registry join over `key`. `extra` is the
@@ -835,11 +925,16 @@ fn best_scope(votes: &BTreeMap<String, (usize, String)>) -> Option<String> {
 
 /// The list read's bounds: threads older than `window_days` drop and each
 /// thread or system arm keeps its newest `rows` rows. `0` lifts a bound.
-/// `thread` swaps the list for one thread's every row.
+/// `since` (epoch secs) replaces the window's floor; a chat file last
+/// written before the floor is never opened. `thread` swaps the list for
+/// one thread's every row, read over the whole store. `timings` prints one
+/// stderr line per stage.
 struct ReadBounds {
     window_days: u64,
     rows: usize,
+    since: Option<u64>,
     thread: Option<String>,
+    timings: bool,
 }
 
 /// A flag the list read could not take, in the words the caller sees.
@@ -851,10 +946,16 @@ impl ReadBounds {
         let mut bounds = Self {
             window_days: (crate::mail_bus::MAIL_TTL_SECS / 86_400) as u64,
             rows: 50,
+            since: None,
             thread: None,
+            timings: false,
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
+            if flag == "--timings" {
+                bounds.timings = true;
+                continue;
+            }
             let value = it
                 .next()
                 .ok_or_else(|| BoundsError(format!("{flag} needs a value")))?;
@@ -866,11 +967,41 @@ impl ReadBounds {
             match flag.as_str() {
                 "--window-days" => bounds.window_days = number()?,
                 "--rows" => bounds.rows = number()? as usize,
+                "--since" => bounds.since = Some(number()?),
                 "--thread" => bounds.thread = Some(value.clone()),
                 other => return Err(BoundsError(format!("unknown flag {other}"))),
             }
         }
         Ok(bounds)
+    }
+
+    /// The oldest instant the list keeps, or `None` for the whole store.
+    fn floor(&self, now: u64) -> Option<u64> {
+        if self.thread.is_some() {
+            return None;
+        }
+        self.since.or_else(|| {
+            (self.window_days > 0).then(|| now.saturating_sub(self.window_days * 86_400))
+        })
+    }
+}
+
+/// `--timings`: one `mail-threads timing <stage> <ms>` stderr line per
+/// stage, each timed from the previous mark.
+struct Stages {
+    on: bool,
+    at: std::time::Instant,
+}
+
+impl Stages {
+    fn mark(&mut self, stage: &str) {
+        if self.on {
+            eprintln!(
+                "mail-threads timing {stage} {}",
+                self.at.elapsed().as_millis()
+            );
+            self.at = std::time::Instant::now();
+        }
     }
 }
 
@@ -878,7 +1009,7 @@ impl ReadBounds {
 /// channels and announcements stay whole. Each thread carries `rows_total`;
 /// `system_totals` holds the same count per system arm.
 fn bound_projection(projection: &mut Value, now: u64, bounds: &ReadBounds) {
-    let floor = (bounds.window_days > 0).then(|| now.saturating_sub(bounds.window_days * 86_400));
+    let floor = bounds.floor(now);
     let keep_tail = |rows: &mut Vec<Value>| -> usize {
         let total = rows.len();
         if bounds.rows > 0 && total > bounds.rows {
@@ -950,14 +1081,23 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
                     return 2;
                 }
             };
+            let mut stages = Stages {
+                on: bounds.timings,
+                at: std::time::Instant::now(),
+            };
             // The reader folds the stray bus-dir chats too, so mail the old
             // send lanes parked there shows before the next send runs.
             let chats = chats_dir();
             if let Some(stray_root) = crate::mail_paths::live_bus_log().parent() {
                 crate::chats::fold_stray_chats(&chats, stray_root);
             }
+            stages.mark("fold_stray_chats");
             let registry = registry_rows();
-            let mut projection = project_at(&chats, &registry, now_secs());
+            stages.mark("registry");
+            let now = now_secs();
+            let floor = bounds.floor(now);
+            let (mut projection, older) = project_at(&chats, &registry, now, floor);
+            stages.mark("project");
             let (mut here, seen) = crate::mail_arm::local_bus_facts();
             // Mail this store never saw rides the shared bus. No store, or an
             // unreachable one, leaves the local projection as it is.
@@ -995,6 +1135,7 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
                     Err(e) => eprintln!("mail-threads: mail carrier: {e}"),
                 }
             }
+            stages.mark("bus");
             canonical_hosts(&mut projection, &here);
             if let Some(id) = &bounds.thread {
                 match one_thread(&projection, id) {
@@ -1005,16 +1146,21 @@ pub fn run_mail_threads(args: &[String]) -> i32 {
                     }
                 }
             } else {
-                bound_projection(&mut projection, now_secs(), &bounds);
+                bound_projection(&mut projection, now, &bounds);
+                if let (Some(since), Some(obj)) = (floor, projection.as_object_mut()) {
+                    obj.insert("older".into(), older.to_json(since));
+                }
             }
+            stages.mark("bound");
             println!("{}", serde_json::to_string(&projection).unwrap_or_default());
+            stages.mark("serialize");
             0
         }
         "details" => run_details(&args[1..]),
         "journal-reply" => run_journal_reply(&args[1..]),
         "retry" => crate::mail_cli::send::retry::run(&args[1..]),
         _ => {
-            eprintln!("usage: fno-agent mail-threads [--format json | details --session <id> | journal-reply --to <name> --to-session <id> --in-reply-to <msg-id> | retry <msg-id>]");
+            eprintln!("usage: fno-agent mail-threads [--format json [--window-days <n>] [--rows <n>] [--since <epoch-secs>] [--thread <id>] [--timings] | details --session <id> | journal-reply --to <name> --to-session <id> --in-reply-to <msg-id> | retry <msg-id>]");
             2
         }
     }
@@ -1865,7 +2011,7 @@ mod tests {
         let broken = root.join("chats").join("chat-eeeeeeeeeeeeeeee");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("messages.jsonl"), "{not json\n").unwrap();
-        let projection = project_at(&chats, &registry, now);
+        let (projection, _) = project_at(&chats, &registry, now, None);
         let threads = projection.get("threads").and_then(Value::as_array).unwrap();
         let participants = projection
             .get("participants")
@@ -2115,10 +2261,11 @@ mod tests {
         assert_eq!(reply["meta"]["lane"], "mux-reply");
         assert_eq!(reply["word_count"], 3);
         assert_eq!(reply["body"], "re: user reply");
-        let journaled = project_at(
+        let (journaled, _) = project_at(
             &crate::chats::chats_dir(),
             &[],
             crate::state::rfc3339_like_to_secs("2026-10-02T12:00:00Z").unwrap(),
+            None,
         );
         let projected = journaled["threads"]
             .as_array()
@@ -2208,5 +2355,95 @@ mod tests {
         assert_eq!(len(&whole, "/threads/0/rows"), Some(120));
         assert!(one_thread(&projection, "ghost").is_none());
         assert!(ReadBounds::parse(&["--rows".into()]).is_err());
+    }
+
+    /// A chat older than the window is never opened by the first page, the
+    /// answer counts it, and one widening step reaches it across a quiet
+    /// month.
+    #[test]
+    fn an_old_chat_waits_outside_the_window_and_one_step_reaches_it() {
+        let now = crate::state::rfc3339_like_to_secs("2026-12-26T12:00:00Z").unwrap();
+        let day = 86_400;
+        let root = temp_root("since");
+        let chats = root.join("chats");
+        write_chat(
+            &chats,
+            "chat-1111111111111111",
+            &[msg(
+                "fmail-new",
+                "2026-12-26T11:00:00Z",
+                "s-a",
+                "s-b",
+                "new",
+            )],
+        );
+        write_chat(
+            &chats,
+            "chat-2222222222222222",
+            &[msg(
+                "fmail-old",
+                "2026-11-20T11:00:00Z",
+                "s-c",
+                "s-d",
+                "old",
+            )],
+        );
+        let stamp = |id: &str, secs: u64| {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let f = std::fs::File::options()
+                .write(true)
+                .open(chats.join(id).join("messages.jsonl"))
+                .unwrap();
+            f.set_modified(at).unwrap();
+        };
+        let old_mtime = now - 36 * day;
+        stamp("chat-1111111111111111", now - 3600);
+        stamp("chat-2222222222222222", old_mtime);
+        let ids = |p: &Value| -> Vec<String> {
+            p["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|t| t["rows"].as_array().unwrap().iter())
+                .map(|r| r["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let first_since = now - 7 * day;
+        let (first, older) = project_at(&chats, &[], now, Some(first_since));
+        assert_eq!(ids(&first), ["fmail-new"]);
+        assert_eq!(
+            older,
+            Older {
+                chats: 1,
+                newest_mtime: old_mtime
+            }
+        );
+        let next = old_mtime;
+        assert_eq!(
+            older.to_json(first_since),
+            json!({
+                "chats": 1,
+                "since": first_since,
+                "newest_mtime": old_mtime,
+                "next_since": next,
+            }),
+            "the list says older chats exist, and a quiet month steps to the newest older chat, not 7 days"
+        );
+
+        let (widened, rest) = project_at(&chats, &[], now, Some(next));
+        assert_eq!(ids(&widened), ["fmail-old", "fmail-new"]);
+        assert_eq!(rest.chats, 0);
+        assert_eq!(
+            rest.to_json(next),
+            json!({
+                "chats": 0,
+                "since": next,
+                "newest_mtime": 0,
+                "next_since": null,
+            }),
+            "nothing older: the list ends"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
