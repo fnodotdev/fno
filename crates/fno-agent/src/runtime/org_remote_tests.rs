@@ -23,6 +23,10 @@ fn org_remote_units_guard_their_contracts() {
         plan.pending.predecessor_session.as_deref(),
         Some("sess-123")
     );
+    // The argv's first word is the program: the hop is never `ssh ssh ...`.
+    let hop = plan.command();
+    assert_eq!(hop.get_program(), "ssh");
+    assert_eq!(hop.get_args().next(), Some(std::ffi::OsStr::new("-o")));
     let line = plan.ssh_argv.join(" ");
     assert!(line.contains("record-succession"));
     assert!(line.contains("'--scope'"));
@@ -36,4 +40,28 @@ fn org_remote_units_guard_their_contracts() {
         Some("fno.org")
     );
     assert_eq!(scope_of(&["x".into()]), None);
+    // The remote grant has no terminal. Only an ssh server above it, over a
+    // fully read ancestry, stands in for one.
+    let over_ssh = |parent: &str| {
+        let row = |pid, ppid, command: &str| {
+            (
+                pid,
+                crate::proc_table::ProcRow {
+                    pid,
+                    ppid,
+                    state: 'S',
+                    elapsed_s: 0,
+                    cpu_pct: 0.0,
+                    rss_kb: 0,
+                    command: command.into(),
+                },
+            )
+        };
+        let table: std::collections::BTreeMap<_, _> =
+            [row(9, 1, parent), row(1, 0, "/sbin/launchd")].into();
+        crate::spawn_context::ancestry_names_sshd_from_table(&table, &|_| None, 9)
+    };
+    assert!(over_ssh("sshd-session: u@notty"));
+    assert!(over_ssh("/usr/sbin/sshd -D"));
+    assert!(!over_ssh("-zsh"));
 }

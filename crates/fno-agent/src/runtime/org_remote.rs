@@ -26,6 +26,15 @@ pub struct HandoffPlan {
     pub pending: PendingSuccession,
 }
 
+impl HandoffPlan {
+    /// The hop itself: the argv's first word is the program.
+    fn command(&self) -> std::process::Command {
+        let mut hop = std::process::Command::new(&self.ssh_argv[0]);
+        hop.args(&self.ssh_argv[1..]);
+        hop
+    }
+}
+
 /// Parse and plan the hand-off: pure, so tests cover the shapes without a
 /// network. Refuses the cases the plan declares: no `@host` target and a
 /// predecessor row with no session id (the retro's join key). `holder` is
@@ -123,7 +132,8 @@ fn vacate_scope_holder(
 }
 
 /// The remote leg, run ON the target host by the ssh hop: grant through the
-/// machine's own command, then attach the pending record. Grant first, record
+/// machine's own promote door (an ssh command has no terminal, so the ssh
+/// arrival stands in for it), then attach the pending record. Grant first, record
 /// only on grant success; a grant failure refuses having written nothing,
 /// and a record failure after a successful grant exits non-zero with a loud
 /// warning (the sending machine then holds, both seated).
@@ -148,20 +158,8 @@ fn cmd_record_succession(args: &mut dyn Iterator<Item = String>) -> i32 {
         eprintln!("{}", usage());
         return 2;
     };
-    let grant_argv = [
-        "agent".to_string(),
-        "hq".to_string(),
-        "promote".to_string(),
-        successor.clone(),
-        "--scope".to_string(),
-        scope.clone(),
-    ];
-    let granted = std::process::Command::new(crate::mail_remote::fno_binary())
-        .args(&grant_argv)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !granted {
+    let grant_argv = [successor.clone(), "--scope".to_string(), scope.clone()];
+    if crate::role_grant::run_relayed_role(&grant_argv) != 0 {
         eprintln!(
             "org-remote: the remote grant exited non-zero; the pending record was not written"
         );
@@ -218,8 +216,8 @@ fn cmd_promote(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let relay_exit = std::process::Command::new("ssh")
-        .args(&plan.ssh_argv)
+    let relay_exit = plan
+        .command()
         .status()
         .map(|s| s.code().unwrap_or(1))
         .unwrap_or(-1);

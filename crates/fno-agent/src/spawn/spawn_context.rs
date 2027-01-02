@@ -7,6 +7,41 @@ use crate::paths::AgentsHome;
 pub use crate::self_identity::*;
 use serde_json::{json, Value};
 
+/// Whether an ssh server sits above `start_pid`.
+pub fn ancestry_names_sshd_from_table(
+    table: &std::collections::BTreeMap<u32, crate::proc_table::ProcRow>,
+    hidden: &dyn Fn(u32) -> Option<(u32, String)>,
+    start_pid: u32,
+) -> bool {
+    let mut pid = start_pid;
+    for _ in 0..32 {
+        let row = table.get(&pid).map(|r| (r.ppid, r.command.clone()));
+        let Some((ppid, command)) = row.or_else(|| hidden(pid)) else {
+            return false;
+        };
+        let exe = command.split_whitespace().next().unwrap_or("");
+        if exe.rsplit('/').next().unwrap_or("").starts_with("sshd") {
+            return true;
+        }
+        if ppid == 0 || ppid == pid {
+            return false;
+        }
+        pid = ppid;
+    }
+    false
+}
+
+/// An ssh command with no harness anywhere above it. A process that detached
+/// from its session loses the ssh server too, so it reads false.
+pub fn arrived_over_ssh() -> bool {
+    walk_finds_no_harness_ambient()
+        && ancestry_names_sshd_from_table(
+            &ancestry_table(),
+            &crate::proc_table::hidden_process,
+            unsafe { libc::getppid() } as u32,
+        )
+}
+
 /// [`crate::self_identity::resolve_self_identity`] over the registry `home`
 /// names.
 pub fn resolve_self_identity(

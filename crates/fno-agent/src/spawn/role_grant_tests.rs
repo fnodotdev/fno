@@ -95,7 +95,7 @@ fn a_holder_promote_over_own_scope_succeeds() {
         (1, 0, "launchd"),
     ]);
     let home = crate::paths::AgentsHome::from_env();
-    let receipt = promote(&home, "lucia", &["x-own".to_string()], None)
+    let receipt = promote(&home, "lucia", &["x-own".to_string()], None, false)
         .expect("the holder hands its own scope over");
     assert_eq!(
         receipt
@@ -184,7 +184,7 @@ fn a_session_cannot_promote_itself() {
         (1, 0, "launchd"),
     ]);
     let home = crate::paths::AgentsHome::from_env();
-    let err = promote(&home, "valentina", &["x-own".to_string()], None)
+    let err = promote(&home, "valentina", &["x-own".to_string()], None, false)
         .expect_err("a session cannot role itself");
     std::env::set_current_dir(prior_cwd).unwrap();
     // No graph epic names "x-own" here, so `team_widen::resolve`'s own
@@ -356,8 +356,14 @@ fn a_user_hands_a_role_to_a_live_session() {
         crate::claims::proof_tests::TtyGuard
     };
     let home = crate::paths::AgentsHome::from_env();
-    let receipt = promote(&home, "lucia", &["x-own".to_string()], Some("valentina"))
-        .expect("the user hands a live holder's scope to a live session");
+    let receipt = promote(
+        &home,
+        "lucia",
+        &["x-own".to_string()],
+        Some("valentina"),
+        false,
+    )
+    .expect("the user hands a live holder's scope to a live session");
     std::env::set_current_dir(prior_cwd).unwrap();
     assert_eq!(
         receipt.get("succession_vacated").and_then(Value::as_str),
@@ -463,7 +469,7 @@ fn a_refused_hand_off_changes_nothing() {
         .to_string(),
     );
     let before = role_picture(&home, tmp.path(), &agents);
-    let err = promote(&home, "lucia", &["x-own".to_string()], Some("ghost"))
+    let err = promote(&home, "lucia", &["x-own".to_string()], Some("ghost"), false)
         .expect_err("a holder that names no live row is refused");
     assert!(err.contains("--hand-off-from"), "{err}");
     assert_eq!(
@@ -486,8 +492,14 @@ fn a_refused_hand_off_changes_nothing() {
         .to_string(),
     );
     let before = role_picture(&home, tmp.path(), &agents);
-    let err = promote(&home, "nadia", &["x-own".to_string()], Some("valentina"))
-        .expect_err("a target with no session id is refused");
+    let err = promote(
+        &home,
+        "nadia",
+        &["x-own".to_string()],
+        Some("valentina"),
+        false,
+    )
+    .expect_err("a target with no session id is refused");
     assert!(err.contains("hand-off target must be live"), "{err}");
     assert_eq!(
         role_picture(&home, tmp.path(), &agents),
@@ -542,7 +554,7 @@ fn agent_refusal_cases(
         .to_string(),
     );
     let before = role_picture(home, root, agents);
-    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
+    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"), false)
         .expect_err("a peer caller cannot take a peer holder's role");
     assert!(err.contains("never from a peer"), "{err}");
     assert_eq!(
@@ -569,7 +581,7 @@ fn agent_refusal_cases(
         .to_string(),
     );
     let before = role_picture(home, root, agents);
-    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
+    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"), false)
         .expect_err("the caller does not outrank the target's own role");
     assert!(err.contains("y-other"), "{err}");
     assert_eq!(
@@ -596,7 +608,7 @@ fn agent_refusal_cases(
         .to_string(),
     );
     let before = role_picture(home, root, agents);
-    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
+    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"), false)
         .expect_err("a caller holding the granted scope cannot name a different holder");
     assert!(err.contains("still holds"), "{err}");
     assert_eq!(

@@ -48,6 +48,17 @@ Options:
 
 /// `status --role HANDLE --scope S... | --reclaim [HANDLE]`.
 pub fn run_role(args: &[String]) -> i32 {
+    run_role_as(args, false)
+}
+
+/// [`run_role`] for the far leg of a cross-machine hand-off. An ssh command
+/// has no terminal, so a harness-free call under an ssh server reads as the
+/// user: whoever holds the ssh key to this account already could take one.
+pub(crate) fn run_relayed_role(args: &[String]) -> i32 {
+    run_role_as(args, true)
+}
+
+fn run_role_as(args: &[String], relayed: bool) -> i32 {
     let args = crate::client_commands::expand_eq(args);
     let (mut handle, mut scopes, mut reclaim, mut hand_off_from) =
         (String::new(), Vec::new(), false, None);
@@ -107,7 +118,7 @@ pub fn run_role(args: &[String]) -> i32 {
         eprintln!("role: HANDLE and at least one --scope are required");
         return 2;
     }
-    match promote(&home, &handle, &scopes, hand_off_from.as_deref()) {
+    match promote(&home, &handle, &scopes, hand_off_from.as_deref(), relayed) {
         Ok(receipt) => {
             let fields: Vec<(&str, Value)> = vec![
                 ("name", receipt["promoted"].clone()),
@@ -463,6 +474,7 @@ pub fn promote(
     handle: &str,
     scopes: &[String],
     hand_off_from: Option<&str>,
+    relayed: bool,
 ) -> Result<Value, String> {
     let projects = projects();
     let entries = graph_entries();
@@ -475,7 +487,13 @@ pub fn promote(
     let level = resolved["level"].as_u64().unwrap_or(0) as u32;
     let scope = resolved["scope"].as_str().unwrap_or("").to_string();
 
-    let calling = calling_row(home);
+    let mut calling = calling_row(home);
+    if relayed
+        && matches!(calling, Calling::Unproven(_))
+        && crate::spawn_context::arrived_over_ssh()
+    {
+        calling = Calling::Human;
+    }
     let resolved_target = resolve_target(home, handle)
         .map_err(|e| format!("{e}. `fno agent session list` shows every handle you can role."))?;
     let resolved_holder = match hand_off_from {
