@@ -1,7 +1,8 @@
 //! The client loop's frame timer: when to wake an otherwise idle terminal
-//! (nothing else redraws there) so a timed animation advances. Four sources:
-//! the Working-row spin, the metrics skeleton's breathe, the need-input pulse
-//! and HQ's empty-state mark, which plays once and then stops waking. Re-armed each loop pass; with none running
+//! (nothing else redraws there) so a timed animation advances. The sources:
+//! the Working-row spin, the metrics skeleton's breathe, the need-input pulse,
+//! HQ's empty-state mark, which plays once and then stops waking, and a pane
+//! thumbnail settling or encoding. Re-armed each loop pass; with none running
 //! there is no deadline and no wakeup.
 
 use super::*;
@@ -39,6 +40,7 @@ impl View {
             .map(|(t0, step)| next_boundary(t0, step))
             .chain(mark)
             .chain(persona_edit.map(|(t0, step)| next_boundary(t0, step)))
+            .chain(self.pane_images.deadline())
             .min()
     }
 

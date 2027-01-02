@@ -678,7 +678,6 @@ fn layout(plan: &Plan, v: &FileViewer, md: Option<&[TLine]>) -> OverlayLayout {
 
 /// Paint the viewer into the frame: after the panes, before the modals.
 pub(super) fn draw(view: &View, cells: &mut [Cell], rows: usize, cols: usize) {
-    image_layer::clear();
     if let Some(review) = &view.viewer.review {
         let (top, left, h, w, beside) = view.review_rect();
         let rect = (top, left, h, w);
@@ -1281,7 +1280,7 @@ mod tests {
         let frame = v.compose();
         assert!(frame.cells.iter().any(|c| c.c == '▀'), "half-blocks paint");
         assert!(!frame.cells.contains(&image_layer::HOLE));
-        assert!(image_layer::take().is_none(), "half-blocks stage no layer");
+        assert!(image_layer::take().is_empty(), "half-blocks stage no layer");
         let text = crate::vt::frame_text(&frame);
         assert!(text.contains("40x40 px"));
         assert!(

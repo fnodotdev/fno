@@ -48,6 +48,7 @@ export * from "./ObserverRow";
 export * from "./ObserverVia";
 export * from "./PaneExitDetail";
 export * from "./PaneHost";
+export * from "./PaneImage";
 export * from "./PaneInfo";
 export * from "./PaneInputRequest";
 export * from "./PaneInputResult";

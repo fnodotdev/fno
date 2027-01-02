@@ -89,6 +89,7 @@ mod grid_reconcile;
 mod held_focus;
 mod human_input;
 pub(crate) mod image_refs;
+pub(crate) mod image_spots;
 mod input_echo;
 mod keeper_adopt;
 pub(crate) mod lifecycle_target;
@@ -549,6 +550,8 @@ pub(crate) enum CoreMsg {
         pane: u64,
         event: MouseEvent,
     },
+    /// (v144) An image spot lookup asked for or finished; see `image_spots`.
+    PaneImages(image_spots::SpotMsg),
     /// (v56, hover affordance) One link-span lookup for the requester's hover
     /// underline. Read-only and initiator-only: the core resolves the pane's
     /// link match and answers THIS client with coordinates alone, so it is not
@@ -1650,6 +1653,7 @@ pub(crate) struct Core {
     /// Per-pane claimed click pair; see [`Core::claim_click`]. Purged with
     /// the pane, `wheel_gate`'s pattern.
     click_claims: HashMap<u64, open_link::ClickClaim>,
+    image_spots: image_spots::Spots,
     /// Failed `human_touch` emits (AC4-ERR): counted, never raised to the
     /// steering path; read by the scoreboard stats answer (v78).
     touch_emit_failures: Arc<AtomicU64>,
@@ -7488,17 +7492,9 @@ impl Core {
             c.visible = frame_ids.iter().copied().collect();
             if reemit {
                 // Flush-then-re-emit: geometry changed, so queued frames are
-                // stale - drop them and re-seed every visible pane in one
-                // locked pass, so every frame the client draws after this is
-                // consistent with the Layout generation it just received.
-                //
-                // A focus-only push (reemit=false) must NOT flush: rects are
-                // unchanged, so queued frames stay valid (the contract in
-                // this function's doc) - and a quiet pane's pending output
-                // frame has no other copy. Clearing it between the output's
-                // dirty-insert and the writer's drain blanked the pane until
-                // its NEXT output (broadcast_pane only fires on output),
-                // which for an idle shell is never: the CI flake.
+                // stale; re-seed all visible panes in one locked pass. A
+                // focus-only push must NOT flush: a quiet pane's pending frame
+                // has no other copy, so clearing it blanks an idle shell.
                 let mut d = c.dirty.lock().unwrap();
                 d.clear();
                 for pid in &frame_ids {
@@ -7507,7 +7503,9 @@ impl Core {
                             .stats
                             .frames_composited
                             .fetch_add(1, Ordering::Relaxed);
-                        d.insert(*pid, entry.vt.frame());
+                        let mut frame = entry.vt.frame();
+                        self.image_spots.attach(*pid, &mut frame, &self.self_tx);
+                        d.insert(*pid, frame);
                     }
                 }
                 drop(d);
@@ -7772,15 +7770,11 @@ impl Core {
             return;
         };
         let t0 = Instant::now();
-        let frame = entry.vt.frame();
+        let mut frame = entry.vt.frame();
+        self.image_spots.attach(pid, &mut frame, &self.self_tx);
         for c in &self.clients {
             if c.visible.contains(&pid) {
-                // Per-VIEWING-CLIENT enqueue, matching frames_emitted's
-                // per-client wire write one-for-one (a shared frame fanned
-                // out to two clients is 2 composites and 2 emits when
-                // nothing drops). Counting the shared build once would make
-                // composited > emitted meaningless exactly when several
-                // clients watch one pane.
+                // Per viewing client, so this stays comparable to frames_emitted.
                 entry
                     .stats
                     .frames_composited
@@ -9704,7 +9698,8 @@ impl Core {
                     return Flow::Continue;
                 };
                 let (rows, cols) = entry.vt.size();
-                let frame = entry.vt.frame();
+                let mut frame = entry.vt.frame();
+                self.image_spots.attach(pid, &mut frame, &self.self_tx);
                 entry.pty.nudge_winch(rows, cols);
                 let mut seeded = 0usize;
                 for c in &mut self.clients {
@@ -9891,6 +9886,10 @@ impl Core {
                 if !notice.is_empty() {
                     self.notice(id, notice);
                 }
+                Flow::Continue
+            }
+            CoreMsg::PaneImages(msg) => {
+                self.pane_images(msg);
                 Flow::Continue
             }
             CoreMsg::FrameRefused { id, reason } => {

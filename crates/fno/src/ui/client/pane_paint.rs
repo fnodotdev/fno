@@ -112,6 +112,9 @@ impl View {
         for (pid, rect) in &self.layout.panes {
             self.paint_frame(cells, cols, origin_r, origin_c, clip_r, clip_c, *pid, *rect);
         }
+        // Thumbnails sit on blank content cells, under every affordance.
+        let (origin, clip) = ((origin_r, origin_c), (clip_r, clip_c));
+        super::pane_images::paint(self, cells, cols, origin, clip, now);
         // (hover affordance) Underline the accepted link span, client-local:
         // OR UNDERLINE into exactly the pane-local cells the server named,
         // after the blit (content is in place) and before the grip/indicator/

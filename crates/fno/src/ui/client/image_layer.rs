@@ -1,9 +1,10 @@
-//! Terminal graphics for the file viewer: the protocol this terminal speaks,
-//! an image encoded for one rect, and the one placement a frame carries.
+//! Terminal graphics for the viewer, the question page and pane thumbnails:
+//! the protocol this terminal speaks, an image encoded for one rect, and the
+//! placements a frame carries.
 //!
 //! A `proto::Cell` holds one char, and kitty needs a placeholder plus
 //! combining marks in every cell while iTerm2 and sixel put kilobytes in one.
-//! So those three ride a layer: the viewer fills its rect with [`HOLE`] cells
+//! So those three ride a layer: a painter fills its rect with [`HOLE`] cells
 //! and stages a [`Placement`], and the compositor writes the bytes after the
 //! cell diff. Half-blocks are plain cells and go straight into the frame.
 
@@ -34,9 +35,30 @@ pub(super) const HOLE: Cell = Cell {
     flags: 0,
 };
 
-/// The kitty delete for every placement and its data. The mux client places
-/// no other images, so all of them are ours.
-pub(super) const KITTY_DELETE: &[u8] = b"\x1b_Ga=d,d=A,q=2\x1b\\";
+/// The kitty delete for every placement and its data, for an image whose id
+/// the bytes do not show.
+const KITTY_DELETE_ALL: &[u8] = b"\x1b_Ga=d,d=A,q=2\x1b\\";
+
+/// The kitty delete for the image `bytes` transmit, and whether it deletes
+/// every image because the id is unreadable.
+pub(super) fn kitty_delete(bytes: &[u8]) -> (Vec<u8>, bool) {
+    match kitty_id(bytes) {
+        Some(id) => (
+            format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").into_bytes(),
+            false,
+        ),
+        None => (KITTY_DELETE_ALL.to_vec(), true),
+    }
+}
+
+/// The image id ratatui-image's transmit names: `_Gq=2,i=<id>,a=T`.
+fn kitty_id(bytes: &[u8]) -> Option<u32> {
+    let tag = b"_Gq=2,i=";
+    let at = bytes.windows(tag.len()).position(|w| w == tag)? + tag.len();
+    let digits = bytes.get(at..)?.iter().take_while(|b| b.is_ascii_digit());
+    let text: String = digits.map(|b| char::from(*b)).collect();
+    text.parse().ok()
+}
 
 static PICKER: OnceLock<Picker> = OnceLock::new();
 
@@ -50,7 +72,7 @@ pub(super) fn painted() -> bool {
 }
 
 /// Terminal cells: top-left corner and size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Rect {
     pub row: u16,
     pub col: u16,
@@ -66,7 +88,7 @@ pub(super) enum Rendered {
     Escape { bytes: Arc<[u8]>, kitty: bool },
 }
 
-/// The escape-protocol image one frame shows.
+/// One escape-protocol image a frame shows.
 #[derive(Clone, Debug)]
 pub(super) struct Placement {
     pub rect: Rect,
@@ -82,10 +104,10 @@ impl Placement {
 }
 
 thread_local! {
-    /// What the current compose placed. The viewer clears and fills it inside
-    /// `View::compose`, and `Compositor::draw` takes it in the same expression,
-    /// with no await between, so both run on one thread.
-    static STAGED: RefCell<Option<Placement>> = const { RefCell::new(None) };
+    /// What the current compose placed. `View::compose` clears it first and
+    /// the painters fill it, and `Compositor::draw` takes it in the same
+    /// expression, with no await between, so all run on one thread.
+    static STAGED: RefCell<Vec<Placement>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Pick the protocol once, for this process's terminal. It must run before
@@ -245,6 +267,11 @@ pub(super) fn render(img: &DynamicImage, rect: Rect) -> Option<Rendered> {
     render_with(picker(), img, rect)
 }
 
+/// Whether images draw as pixels, not half-block cells.
+pub(super) fn pixels() -> bool {
+    picker().protocol_type() != ProtocolType::Halfblocks
+}
+
 /// The terminal's cell size in device pixels, so a PDF page renders at the
 /// panel's pixel size. The fallback picker (tests, snapshot renderer) reads
 /// 10x20.
@@ -327,7 +354,7 @@ pub(super) fn paint(r: &Rendered, rect: Rect, cells: &mut [Cell], cols: usize) {
                 }
             }
             STAGED.with(|s| {
-                *s.borrow_mut() = Some(Placement {
+                s.borrow_mut().push(Placement {
                     rect,
                     bytes: bytes.clone(),
                     kitty: *kitty,
@@ -337,15 +364,15 @@ pub(super) fn paint(r: &Rendered, rect: Rect, cells: &mut [Cell], cols: usize) {
     }
 }
 
-/// Forget the last compose's placement. The viewer calls it first on every
-/// compose, so a closed viewer stages nothing.
+/// Forget the last compose's placements. Every compose calls it first, so a
+/// closed painter stages nothing.
 pub(super) fn clear() {
-    STAGED.with(|s| *s.borrow_mut() = None);
+    STAGED.with(|s| s.borrow_mut().clear());
 }
 
-/// The placement the last compose staged, once.
-pub(super) fn take() -> Option<Placement> {
-    STAGED.with(|s| s.borrow_mut().take())
+/// The placements the last compose staged, once.
+pub(super) fn take() -> Vec<Placement> {
+    STAGED.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
 #[cfg(test)]
@@ -394,6 +421,13 @@ mod tests {
         };
         let (kitty, is_kitty) = escape(ProtocolType::Kitty);
         assert!(is_kitty);
+        let (delete, all) = kitty_delete(kitty.as_bytes());
+        let id = kitty_id(kitty.as_bytes()).expect("the transmit names its id");
+        assert!(!all, "one image goes by its own id");
+        assert_eq!(
+            delete,
+            format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\").into_bytes()
+        );
         assert!(
             kitty.contains("\x1b_G") && kitty.contains("U=1"),
             "{kitty:?}"

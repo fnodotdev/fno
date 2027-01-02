@@ -504,6 +504,7 @@ fn persistence_malformed_frame_is_rejected_not_panicked() {
                 scroll_offset: 0,
                 history_lines: 0,
                 blocks: Vec::new(),
+                images: Vec::new(),
             };
             let _ = write_msg_sync(
                 &mut conn,

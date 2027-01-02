@@ -1015,6 +1015,10 @@ pub(super) async fn mouse_pre_pass(
             }
         }
         if let Some((pane, prow, pcol)) = view.hit_test(rep.row, rep.col) {
+            // A thumbnail click goes to its reference's cell.
+            let Some((prow, pcol)) = view.pane_images.route(pane, prow, pcol, rep.kind) else {
+                continue;
+            };
             // A content click is an explicit pane focus: only the press moves
             // the owner (motion during a selection never steals typing), and
             // the press refocuses the server the way a border click does, so

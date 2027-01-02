@@ -666,6 +666,7 @@ mod tests {
             scroll_offset: 0,
             history_lines: 0,
             blocks: Vec::new(),
+            images: Vec::new(),
         };
         let dark = theme_by_name("dark").unwrap();
         assert_eq!(

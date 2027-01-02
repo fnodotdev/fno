@@ -109,6 +109,8 @@ impl View {
         let (rows, cols) = self.term;
         let (rows, cols) = (rows.max(1) as usize, cols.max(1) as usize);
         let mut cells = vec![Cell::default(); rows * cols];
+        // Thumbnails, the viewer and the question page stage images below.
+        image_layer::clear();
         // The card paints inside the sideline and records its editor cursor
         // there when no picker holds the keyboard; last frame's is stale.
         self.card_cursor.set(None);
