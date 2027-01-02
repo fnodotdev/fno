@@ -207,15 +207,23 @@ impl View {
                 }
             }
         }
-        let cwd = self
-            .layout
-            .squads
-            .iter()
-            .find(|s| s.id == self.layout.active_squad)
-            .map(|s| abbrev_home(&s.canonical_cwd))
-            .unwrap_or_default();
-        for ch in format!("│ {cwd} ").chars() {
-            put(cells, c, ch, cell_flags::DIM);
+        // The first-task tip takes the folder cell while there is no work:
+        // the pane's own prompt already shows the folder.
+        let (lead, flags) = match self.first_task_cell(c, cols) {
+            Some(tip) => (tip, cell_flags::BOLD),
+            None => {
+                let cwd = self
+                    .layout
+                    .squads
+                    .iter()
+                    .find(|s| s.id == self.layout.active_squad)
+                    .map(|s| abbrev_home(&s.canonical_cwd))
+                    .unwrap_or_default();
+                (format!("│ {cwd} "), cell_flags::DIM)
+            }
+        };
+        for ch in lead.chars() {
+            put(cells, c, ch, flags);
             c += 1;
         }
         // Provenance cell for the focused pane: config-free `⚑ <node>`,

@@ -27,6 +27,8 @@ fno config setup run --yes
 
 These steps use Claude Code. On another harness, see the [command matrix](harness-command-matrix.md) for its form of the command.
 
+On a machine with no work yet, the `fno` status row names this step: `Next: run claude here, then type /fno:target with one small task`.
+
 Your repo needs a GitHub remote, and `gh` must be signed in. Check with `gh auth status`.
 
 Your repo also needs CI. With no checks on the PR, the loop blocks and says so, because it never reads "no checks" as green. A one-job GitHub Actions workflow is enough.
