@@ -32,11 +32,11 @@ CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. U
 | `fno inbox notify TITLE BODY` | OS notification. |
 | `fno do state` | State files. The target manifest is write-once after init; AGENTS.md carries the one legal exception. |
 | `fno agent loop run --driver target` | The unified Rust loop; front door `scripts/run-target-loop.sh`. |
-| `fno whoami\|status` | Self-introspection; run when confused after compaction. |
-| `fno mail send\|reply\|unread\|ack\|hold` | Cross-project jsonl messaging; live-inject-first, durable fallback. |
-| `fno agent spawn\|ask\|peek\|attach\|resume\|wait` | Cross-CLI agent lifecycle; per-harness support in `docs/harness-command-matrix.md`. |
+| `fno whoami status` | Self-introspection; run when confused after compaction. |
+| `fno mail send\|reply\|unread\|ack\|admin hold` | Cross-project jsonl messaging; live-inject-first, durable fallback. |
+| `fno agent spawn`, `fno mail ask`, `fno agent session peek\|attach\|resume\|wait` | Cross-CLI agent lifecycle; per-harness support in `docs/harness-command-matrix.md`. |
 | `fno backlog carveout add` | Last resort: work too big for this PR. Else fix it here. |
-| `fno outstanding` / `fno backlog` | Awaiting a human: carve-outs + questions; `ask`/`clear`/`snooze`. `snooze <qid> --until <date|reply>` parks a question the user said can wait; it stays on the list, and a held question is never relayed as news. `clear --answer` prints per-id receipts, resumes the same answer, and mails the asker or explains why. `backlog decide` records a ruling; `backlog decisions` recovers it (no subject = recent). A user-board ask (or climb) prints a `claude-push:` line. Its hook turns it into one PushNotification from the filing lead's session. The tap opens the session and the user answers in chat. Workers never push. ntfy stays the second path. |
+| `fno inbox outstanding` / `fno inbox decide` | Awaiting a human: carve-outs + questions; `ask`/`clear`/`snooze`. `snooze <qid> --until <date|reply>` parks a question the user said can wait; it stays on the list, and a held question is never relayed as news. `clear --answer` prints per-id receipts, resumes the same answer, and mails the asker or explains why. `fno inbox decide` records a ruling; `fno inbox decisions` recovers it (no subject = recent). A user-board ask (or climb) prints a `claude-push:` line. Its hook turns it into one PushNotification from the filing lead's session. The tap opens the session and the user answers in chat. Workers never push. ntfy stays the second path. |
 
 **Discovery:** `fno --help` for the catalog, `fno <command> --help` for call shapes.
 

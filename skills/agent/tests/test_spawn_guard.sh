@@ -27,6 +27,7 @@ field() { printf '%s\n' "$1" | sed -n "s/^result=\\([^ ]*\\).*/\\1/p;q"; }
 STUBDIR="$TMP/bin"; mkdir -p "$STUBDIR"
 cat > "$STUBDIR/fno" <<'STUB'
 #!/usr/bin/env bash
+[ "${1:-}" = agents ] && { echo 'fno agents is now fno agent. Nothing ran.' >&2; exit 2; }
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
 echo "CALL: $*" >> "$STUB_LOG"
 # The nested agents spellings answer like the flat commands they forward to.
@@ -376,6 +377,24 @@ out="$(STUB_VERDICT="$DISP" STUB_CAPABILITIES_FAIL=1 \
 ok 'capability read failure -> failed' "$(field "$out")" 'failed'
 no 'capability read failure did not spawn' "$(calllog)" 'agents spawn'
 
+# No substrate given is a thread: a Codex receipt with no short_id and no mux
+# coordinates launches on the full session.
+out="$(STUB_VERDICT="$DISP" STUB_CODEX_THREAD=1 STUB_THREAD_SESSION_ID="$CODEX_THREAD_SESSION" \
+  run --name codex-thread --provider codex --message 'Implement x')"
+ok  'codex default lane -> launched' "$(field "$out")" 'launched'
+has 'codex default lane session'     "$out" "fno agent session logs $CODEX_THREAD_SESSION"
+
+# A live Codex pane may carry a full session_id and an empty short_id.
+out="$(STUB_MUX=1 STUB_MUX_NAME=paneE STUB_MUX_PROVIDER=codex STUB_MUX_STATUS=live \
+  STUB_MUX_SESSION=main STUB_MUX_SESSION_ID=019fb024-2327-75f3-8b80-06e9d5ade05f \
+  run --name paneE --provider codex --message 'Implement x' --substrate pane)"
+ok  'pane empty short_id, full session -> launched' "$(field "$out")" 'launched'
+
+out="$(STUB_MUX=1 STUB_MUX_NAME=paneD STUB_MUX_PROVIDER=codex STUB_MUX_STATUS=live \
+  STUB_MUX_SESSION=main STUB_MUX_SHORT_ID=deadbeef STUB_MUX_SESSION_ID=019fb024-2327-75f3-8b80-06e9d5ade05f \
+  run --name paneD --provider codex --message 'Implement x' --substrate pane)"
+ok  'pane short_id disagreeing with session -> failed' "$(field "$out")" 'failed'
+
 # --- pane worker observability hint (PR #341 delta) --------------------------
 # A matched mux-pane receipt launches (main's verified-identity path), but a pane
 # row has no log_path -- the report must point at `fno mux attach <session>`, not
@@ -405,6 +424,7 @@ out="$(STUB_MUX=1 STUB_MUX_NAME=paneB STUB_MUX_PROVIDER=codex STUB_MUX_STATUS=li
   STUB_MUX_SESSION=main STUB_MUX_SHORT_ID=deadbeef \
   run --name paneB --provider codex --message 'Implement x')"
 ok  'pane live partial identity -> failed' "$(field "$out")" 'failed'
+has 'refused receipt warns a worker may run' "$out" 'a worker may be running, look before you start again'
 
 out="$(STUB_MUX=1 STUB_MUX_NAME=paneT STUB_MUX_PROVIDER=codex STUB_MUX_STATUS=spawning \
   STUB_MUX_SESSION=main STUB_MUX_SHORT_ID=deadbeef \

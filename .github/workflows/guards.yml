@@ -474,6 +474,19 @@ jobs:
         timeout-minutes: 5
         run: bash tests/skills/test_pr_oos_tracking_contract.sh
 
+      # The agent skill's scripts run against a stand-in fno that refuses the
+      # retired command names, as the real binary does.
+      - name: Agent skill start-script tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          rc=0
+          for t in skills/agent/tests/test_*.sh tests/skills/test_agent_receipt.sh; do
+            echo "== $t"
+            bash "$t" || rc=1
+          done
+          exit $rc
+
       # From the screenshot-leak reform: OCR every image changed against the
       # base and refuse uuid-shaped session ids and home-path prefixes.
       # Machine names stay a capture-time check (`fno mux pane run --shot`

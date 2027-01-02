@@ -237,7 +237,7 @@ function sessionForRow(projection, row) {
 
 async function readPeek($, sessionId) {
   const result = await $.process.run(
-    ['fno', 'agents', 'peek', sessionId, '--lines', '30', '--json'],
+    ['fno', 'agent', 'session', 'peek', sessionId, '--lines', '30', '--json'],
     { timeoutMs: COMMAND_TIMEOUT_MS },
   )
   if (result.exitCode === 13) throw new Error('Session is not in the local registry')

@@ -32,6 +32,7 @@ _run_stub="$(mktemp -d)"
 # with the stub dir first on PATH, `command -v fno` would find the stub).
 cat > "$_run_stub/fno" <<EOF
 #!/usr/bin/env bash
+[ "\${1:-}" = agents ] && { echo 'fno agents is now fno agent. Nothing ran.' >&2; exit 2; }
 [ "\${1:-}" = agent ] && set -- agents "\${@:2}"
 # The nested agents spellings answer like the flat commands they forward to.
 case "\$1 \$2" in
@@ -68,6 +69,7 @@ _de43_stub="$(mktemp -d)"
 # fail-closed posture property still holds suite-wide.
 cat > "$_de43_stub/fno" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = agents ] && { echo 'fno agents is now fno agent. Nothing ran.' >&2; exit 2; }
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
 # The nested agents spellings answer like the flat commands they forward to.
 case "$1 $2" in

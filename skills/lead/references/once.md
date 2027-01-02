@@ -240,7 +240,7 @@ Wiring `blocked_by` *after* linking loses that race and stampedes a wave that wa
 
 Read the user's lane before the graph.
 
-`fno outstanding` prints its count and top item at session start, in every session, and `fno inbox board` lists it as the first queue, above `undispatched`.
+`fno inbox outstanding` prints its count and top item at session start, in every session, and `fno inbox board` lists it as the first queue, above `undispatched`.
 
 Nothing on the lane is claimable until you file it: run `fno backlog idea "<text>" --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --parent <epic-id>` and stamp the returned id onto that line as `-> <id>`. New work follows [A finding names its epic](check-in.md#a-finding-names-its-epic).
 

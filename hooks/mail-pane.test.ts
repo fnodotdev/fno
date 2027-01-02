@@ -147,7 +147,7 @@ test('delivered sender and message buttons resolve the canonical session and thr
     if (e.argv[0] === 'fno-agent' && e.argv[1] === 'mail-threads') {
       return { value: { exitCode: 0, stdout: JSON.stringify(thread), stderr: '' } }
     }
-    if (e.argv[0] === 'fno' && e.argv[1] === 'agents' && e.argv[2] === 'peek') {
+    if (e.argv[0] === 'fno' && e.argv[1] === 'agent' && e.argv[2] === 'session' && e.argv[3] === 'peek') {
       return {
         value: {
           exitCode: peekExitCode,
@@ -204,7 +204,7 @@ test('delivered sender and message buttons resolve the canonical session and thr
 
   await message.press({ key: senderKey })
   expect(paneOpen).toMatchObject({ id: PANE_ID, focus: true, closeOnEscape: true })
-  expect(commands.some(argv => argv[0] === 'fno' && argv[1] === 'agents' && argv[2] === 'peek' && argv[3] === SESSION_ID)).toBe(true)
+  expect(commands.some(argv => argv[0] === 'fno' && argv[1] === 'agent' && argv[2] === 'session' && argv[3] === 'peek' && argv[4] === SESSION_ID)).toBe(true)
   const peerPane = await $.ui.mount(pane())
   if (!await peerPane.find({ type: 'Text', text: /peer turn body/ })) throw new Error('peer transcript was not rendered')
   await peerPane.unmount()
@@ -230,7 +230,7 @@ test('delivered sender and message buttons resolve the canonical session and thr
   if (!await systemPane.find({ type: 'Text', text: /System messages do not have a peer session/ })) {
     throw new Error('system sender did not show an unavailable state')
   }
-  expect(commands.some(argv => argv[0] === 'fno' && argv[1] === 'agents' && argv[2] === 'peek' && argv[3] === 'fno/fleet-incident')).toBe(false)
+  expect(commands.some(argv => argv[0] === 'fno' && argv[1] === 'agent' && argv[2] === 'session' && argv[3] === 'peek' && argv[4] === 'fno/fleet-incident')).toBe(false)
   await systemPane.unmount()
   paneIsOpen = false
   await systemMessage.unmount()
@@ -270,7 +270,7 @@ test('delivered sender and message buttons resolve the canonical session and thr
   if (!await unreadablePane.find({ type: 'Text', text: /Session is not in the local registry/ })) {
     throw new Error('unreadable peer was not reported')
   }
-  expect(commands.some(argv => argv[0] === 'fno' && argv[1] === 'agents' && argv[2] === 'peek' && argv[3] === 'old-label')).toBe(false)
+  expect(commands.some(argv => argv[0] === 'fno' && argv[1] === 'agent' && argv[2] === 'session' && argv[3] === 'peek' && argv[4] === 'old-label')).toBe(false)
   await unreadablePane.unmount()
   paneIsOpen = false
   await unreadable.unmount()
