@@ -34,6 +34,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 use super::lead_guard::lex;
+use crate::test_command::{crate_dir, CratePath};
 use crate::test_run::cargo_test_selects_whole_suite;
 
 /// Wrappers that are transparent to command position: `sudo pytest ...`
@@ -390,7 +391,8 @@ fn refused_head(head: &str, argv: &[String]) -> Option<Kind> {
 }
 
 /// The cargo argv an `fno doctor test rust` invocation forwards, when `argv`
-/// is that door's shape: `doctor test`, then `rust`, with the transport
+/// is that door's shape: `doctor test`, then `rust` (or a `crates/<name>`
+/// path, which the command routes to the same door), with the transport
 /// flags `--stream` and `--log`/`--log=<path>` dropped wherever they sit.
 /// None for any other shape - the classifier is never fed a guessed argv.
 fn doctor_test_rust_cargo_argv(argv: &[String]) -> Option<Vec<String>> {
@@ -414,6 +416,15 @@ fn doctor_test_rust_cargo_argv(argv: &[String]) -> Option<Vec<String>> {
             saw_rust = true;
             i += 1;
             continue;
+        }
+        if !saw_rust {
+            if let CratePath::Dir(dir) = crate_dir(tok) {
+                saw_rust = true;
+                tail.push("--manifest-path".to_string());
+                tail.push(format!("{dir}/Cargo.toml"));
+                i += 1;
+                continue;
+            }
         }
         tail.push(tok.clone());
         i += 1;
