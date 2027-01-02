@@ -132,3 +132,49 @@ fn no_declared_server_means_no_boot_document() {
     assert_eq!(boot_providers(&dir, &|_| None), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_server_with_no_named_key_never_names_the_openai_variable() {
+    let (dir, _guard) = fixture(
+        "[model_routing.providers.own]\n\
+         openai = { base_url = \"http://10.0.0.2:6464/v1\" }\n\
+         [model_routing.providers.own.models.\"m\"]\ncontext = 1000\n\
+         [model_routing.providers.real]\n\
+         openai = { base_url = \"https://api.openai.com/v1\" }\n\
+         [model_routing.providers.real.models.\"m\"]\ncontext = 1000\n",
+    );
+    let env = |k: &str| (k == "OPENAI_API_KEY").then(|| "dummy-openai".to_string());
+    let native: BTreeSet<String> = BTreeSet::new();
+    let own = resolve(&dir, "own/m", Some(&native), &env)
+        .unwrap()
+        .expect("a declared server resolves");
+    let carried = format!("{:?}", own.env);
+    assert!(!carried.contains("OPENAI_API_KEY"), "{carried}");
+    assert!(!carried.contains("dummy-openai"), "{carried}");
+    let real = resolve(&dir, "real/m", Some(&native), &env)
+        .unwrap()
+        .expect("a declared server resolves");
+    assert!(real.env.iter().any(|(_, v)| v == "dummy-openai"));
+    let boot = boot_providers(&dir, &env).expect("two declared servers");
+    assert_eq!(boot.keys.len(), 1, "{}", boot.document);
+    assert_eq!(boot.document.matches("{env:OPENAI_API_KEY}").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_named_variable_that_is_not_set_is_still_the_one_named() {
+    let (dir, _guard) = fixture(STUDIO);
+    let env = |k: &str| (k == "OPENAI_API_KEY").then(|| "dummy-openai".to_string());
+    let local = resolve(
+        &dir,
+        "studio64/qwen4-35b-a3b-splash",
+        Some(&BTreeSet::new()),
+        &env,
+    )
+    .unwrap()
+    .expect("a declared server resolves");
+    let carried = format!("{:?}", local.env);
+    assert!(carried.contains("{env:STUDIO64_API_KEY}"), "{carried}");
+    assert!(!carried.contains("dummy-openai"), "{carried}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

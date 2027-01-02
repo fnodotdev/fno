@@ -281,3 +281,30 @@ fn a_project_only_provider_refuses_on_claude_codex_and_opencode() {
     assert!(opencode_refused, "{opencode:?}");
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
+
+#[test]
+fn a_server_with_no_named_key_never_reads_the_openai_variable() {
+    let fx = fixture();
+    fx.write(
+        "[model_routing.providers.own]\nprotocol = \"openai\"\n\
+         base_url = \"http://10.0.0.2:6464/v1\"\n\
+         [model_routing.providers.alike]\nprotocol = \"openai\"\n\
+         base_url = \"https://api.openai.com.example.net/v1\"\n\
+         [model_routing.providers.real]\nprotocol = \"openai\"\n\
+         base_url = \"https://api.openai.com/v1\"\n",
+    );
+    let saved = std::env::var_os("OPENAI_API_KEY");
+    std::env::set_var("OPENAI_API_KEY", "dummy-openai");
+    for server in ["own", "alike"] {
+        let err = resolve_codex_route(fx.cwd(), server, "m").unwrap_err();
+        assert!(err.message().contains("api_key_env"), "{err}");
+        assert!(!err.message().contains("dummy-openai"), "{err}");
+    }
+    let real = resolve_codex_route(fx.cwd(), "real", "m").unwrap();
+    assert!(real.env.iter().any(|(_, v)| v == "dummy-openai"));
+    match saved {
+        Some(v) => std::env::set_var("OPENAI_API_KEY", v),
+        None => std::env::remove_var("OPENAI_API_KEY"),
+    }
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}

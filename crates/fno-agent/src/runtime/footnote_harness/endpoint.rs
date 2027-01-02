@@ -62,16 +62,33 @@ fn record_endpoint(cwd: &Path, provider: String) -> Result<EndpointSpec, String>
     let base_url = field("base_url")
         .filter(|v| !v.is_empty())
         .ok_or_else(|| format!("provider {provider:?} has no base_url"))?;
-    let key_env = field("api_key_env").unwrap_or_else(|| {
-        if openai {
-            "OPENAI_API_KEY"
+    let (default_env, vendor_host) = if openai {
+        ("OPENAI_API_KEY", "api.openai.com")
+    } else {
+        ("ANTHROPIC_API_KEY", "api.anthropic.com")
+    };
+    // A default variable is for the vendor's own host. Another server gets a
+    // key only from a variable or a file the config names.
+    let named = field("api_key_env");
+    let env_allowed =
+        named.is_some() || crate::provider_route::is_vendor_host(&base_url, vendor_host);
+    let key_env = named.unwrap_or_else(|| default_env.to_string());
+    let file = field("api_key_file");
+    let key = if env_allowed {
+        crate::provider_key::resolve_key(&key_env, file.as_deref())
+    } else {
+        crate::provider_route::resolve_key_with(&|_| None, &key_env, file.as_deref())
+    }
+    .ok_or_else(|| {
+        if env_allowed {
+            format!("provider {provider:?} has no API key under {key_env:?}")
         } else {
-            "ANTHROPIC_API_KEY"
+            format!(
+                "provider {provider:?} names no key for its server: add \
+                 api_key_env = \"<VARIABLE>\" under [model_routing.providers.{provider}]"
+            )
         }
-        .into()
-    });
-    let key = crate::provider_key::resolve_key(&key_env, field("api_key_file").as_deref())
-        .ok_or_else(|| format!("provider {provider:?} has no API key under {key_env:?}"))?;
+    })?;
     Ok(EndpointSpec {
         base_url,
         key,

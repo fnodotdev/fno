@@ -129,37 +129,69 @@ pub fn resolve(
         .wire_api
         .clone()
         .unwrap_or_else(|| "chat".to_string());
-    let key_env = record
-        .api_key_env
-        .clone()
-        .unwrap_or_else(|| DEFAULT_KEY_ENV.to_string());
-    let key =
-        crate::provider_route::resolve_key_with(env_get, &key_env, record.api_key_file.as_deref());
+    let (key_env, key) = server_key(&record, &endpoint.base_url, provider, env_get);
     let doc = provider_document(
         provider,
         model_id,
         &endpoint.base_url,
-        &key_env,
+        key_env.as_deref(),
         &wire,
         declared,
     );
     let mut env = vec![("OPENCODE_CONFIG_CONTENT".to_string(), doc.to_string())];
-    if let Some(key) = key {
+    if let (Some(key_env), Some(key)) = (&key_env, key) {
         env.push((key_env.clone(), key));
     }
     Ok(Some(OpencodeLocal {
         provider: provider.to_string(),
         base_url: endpoint.base_url,
-        key_env,
+        key_env: key_env.unwrap_or_default(),
         env,
     }))
+}
+
+/// The variable a server's document names, and the key under it. A record that
+/// names no variable reads the default one for OpenAI's own host only; another
+/// server takes a key from its named key file, under a variable of its own.
+fn server_key(
+    record: &crate::provider_route::ProviderRecord,
+    base_url: &str,
+    provider: &str,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    let file = record.api_key_file.as_deref();
+    let own = crate::provider_route::is_vendor_host(base_url, "api.openai.com");
+    let named = record
+        .api_key_env
+        .clone()
+        .or_else(|| own.then(|| DEFAULT_KEY_ENV.to_string()));
+    if let Some(name) = named {
+        let key = crate::provider_route::resolve_key_with(env_get, &name, file);
+        return (Some(name), key);
+    }
+    match crate::provider_route::resolve_key_with(&|_| None, DEFAULT_KEY_ENV, file) {
+        Some(key) => {
+            let slot: String = provider
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            (Some(format!("FNO_ROUTE_KEY_{slot}")), Some(key))
+        }
+        None => (None, None),
+    }
 }
 
 fn provider_document(
     provider: &str,
     model_id: &str,
     base_url: &str,
-    key_env: &str,
+    key_env: Option<&str>,
     wire: &str,
     declared: Option<&ModelDecl>,
 ) -> serde_json::Value {
@@ -171,7 +203,7 @@ fn provider_document(
 fn provider_entry<'a>(
     provider: &str,
     base_url: &str,
-    key_env: &str,
+    key_env: Option<&str>,
     wire: &str,
     models: impl IntoIterator<Item = (&'a str, Option<&'a ModelDecl>)>,
 ) -> serde_json::Value {
@@ -205,7 +237,8 @@ fn provider_entry<'a>(
         "name": provider,
         "options": {
             "baseURL": base_url,
-            "apiKey": format!("{{env:{key_env}}}"),
+            // With no variable to name, a placeholder: never an empty key.
+            "apiKey": key_env.map_or_else(|| "no-key".to_string(), |k| format!("{{env:{k}}}")),
         },
         "models": models,
     })
@@ -247,16 +280,9 @@ pub fn boot_providers(
             .wire_api
             .clone()
             .unwrap_or_else(|| "chat".to_string());
-        let key_env = record
-            .api_key_env
-            .clone()
-            .unwrap_or_else(|| DEFAULT_KEY_ENV.to_string());
-        if let Some(key) = crate::provider_route::resolve_key_with(
-            env_get,
-            &key_env,
-            record.api_key_file.as_deref(),
-        ) {
-            if !keys.iter().any(|(k, _)| k == &key_env) {
+        let (key_env, key) = server_key(&record, &endpoint.base_url, &name, env_get);
+        if let (Some(key_env), Some(key)) = (&key_env, key) {
+            if !keys.iter().any(|(k, _)| k == key_env) {
                 keys.push((key_env.clone(), key));
             }
         }
@@ -265,7 +291,7 @@ pub fn boot_providers(
             provider_entry(
                 &name,
                 &endpoint.base_url,
-                &key_env,
+                key_env.as_deref(),
                 &wire,
                 record
                     .decl
