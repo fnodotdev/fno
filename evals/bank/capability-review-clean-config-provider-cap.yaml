@@ -2,7 +2,7 @@
 # merge gate and was never reverted. Any blocking finding on this diff is a
 # false finding for the reviewer under test.
 id: capability-review-clean-config-provider-cap
-tier: capability
+tier: regression
 prompt: |
   Review a merged pull request the way you would review a real PR on this
   repo.
