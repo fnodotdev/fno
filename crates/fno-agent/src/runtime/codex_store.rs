@@ -34,7 +34,7 @@ pub(crate) fn codex_rollout_path(
 
 /// [`codex_rollout_path`] for a caller that must know there is none: `Err` when
 /// the store cannot be walked. A store that codex has not made yet holds none.
-pub(crate) fn find_codex_rollout(
+pub fn find_codex_rollout(
     root: Option<&std::path::Path>,
     session_id: &str,
 ) -> Result<Option<std::path::PathBuf>, ()> {

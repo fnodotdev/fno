@@ -547,6 +547,10 @@ event_types:
         harness:
           type: string
           description: "The emitting session's harness (claude | codex | gemini | opencode | agy), stamped by the event writer from session context. session_id still names the target run. Omitted when the emitting harness is unresolved."
+        read_files:
+          type: array
+          description: "On a clean code-review pass only: one entry per file of the round's scope, each `{path, proof}`, where proof `transcript` means the emitting session's harness transcript holds every hunk of that file in text a tool returned. Stamped by the emit chokepoint (`fno doctor event emit`), never taken from the caller. A later round starts at this head only when this field is present. OPTIONAL: its absence means the event predates the field or the record is not a clean code-review pass."
+          items: { type: object }
         repo:
           type: string
           description: "Full repository identity `host/owner/repo`, lowercased, from the git remote. Present ONLY on the copy mirrored into the cross-project global log (`fno.events.cli` GLOBAL_MIRROR_TYPES); the project-log copy needs no scoping and omits it. Same producer and same meaning as `review_coverage.repo`: one parser, `fno.paths.repo_identity_from_remote_url`, in parity with `repo_identity_from_remote_url` in crates/fno-agent/src/gate/finalize.rs. It is the FULL identity, never the last path segment, because `org-a/widget` and `org-b/widget` would otherwise share a key. Without it a global-log reader can match only on `head_sha`, and a fork shares those. Omitted (never null) when no remote resolves or it has fewer than two path segments; a reader must then decline to match the row rather than guess."

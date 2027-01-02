@@ -5,10 +5,12 @@
 //! emit data: a later round starts at the newest attested head that also has
 //! a receipt, else at the merge base. A clean `code-review` attestation needs
 //! a receipt from the same session at the same head whose sha256 matches a
-//! fresh computation of the scoped diff.
+//! fresh computation of the scoped diff, and the round's scope must have
+//! reached the session's context: the tool results its harness recorded must
+//! hold every hunk of every file (see `review_read_proof`). A large scope can
+//! be read one file at a time with `--file`; the reads add up.
 //!
-//! A receipt proves the diff was served to this session. It does not prove
-//! the diff was read or understood.
+//! The proof shows the diff arrived. It does not show it was understood.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,7 +19,14 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use super::review_read_proof::{self as proof, Unproven};
+
+/// How long the emit may spend reading the session's transcripts.
+const PROOF_SECS: u64 = 60;
+/// The most unread files a refusal names before it counts the rest.
+const NAMED: usize = 10;
 
 /// What one `fno do review read` run records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,7 +201,8 @@ fn receipt_base_branch(head: &str) -> Option<String> {
 }
 
 /// The newest attested head that also has a receipt and is an ancestor of
-/// `head` and a descendant of the merge base: where a later round starts.
+/// `head` and a descendant of the merge base: where a later round starts. Its
+/// record must carry a proven read, or the round starts at the merge base.
 fn prior_base(branch: &str, head: &str, merge_base: &str) -> Result<Option<String>, ScopeError> {
     let mut journals = crate::config_cli::history::event_journals();
     for journal in &journals {
@@ -204,7 +214,8 @@ fn prior_base(branch: &str, head: &str, merge_base: &str) -> Result<Option<Strin
     let found = super::review_prior_head::resolve_prior_head(branch, head, &journals)
         .map_err(|lines| ScopeError::Journal(lines.join("; ")))?;
     let Some(prior) = found else { return Ok(None) };
-    let carried = !receipts_for(&prior.sha).is_empty()
+    let carried = prior.proven
+        && !receipts_for(&prior.sha).is_empty()
         && git_bytes(&["merge-base", "--is-ancestor", &prior.sha, head]).is_some()
         && git_bytes(&["merge-base", "--is-ancestor", merge_base, &prior.sha]).is_some();
     Ok(carried.then_some(prior.sha))
@@ -459,34 +470,139 @@ pub(crate) fn check(
     Some(format!("a clean code-review pass needs a receipt from `fno do review read` for this session and head, and {why}. Run `fno do review read`, read all of its output, then emit."))
 }
 
-/// The emit's check: refusal text, or none when the receipt holds.
-pub(crate) fn emit_refusal(session: &str, claim: &Claim<'_>) -> Option<String> {
+/// Why the emit refuses a clean code-review record.
+pub(crate) struct Refusal(pub String);
+
+/// The emit's check: the files proven read, or the refusal.
+pub(crate) fn emit_refusal(
+    session: &str,
+    harness: &str,
+    claim: &Claim<'_>,
+) -> Result<Vec<String>, Refusal> {
+    let refuse = |why: String| Err(Refusal(why));
     let Some(head) = git_text(&["rev-parse", "HEAD"]) else {
-        return Some("git gave no answer for HEAD. Run fno do review read".into());
+        return refuse("git gave no answer for HEAD. Run fno do review read".into());
     };
     let receipt = receipts_dir()
         .and_then(|dir| std::fs::read_to_string(dir.join(receipt_file(&head, session))).ok())
         .and_then(|text| serde_json::from_str::<Receipt>(&text).ok());
     let Some(recorded) = receipt.as_ref() else {
-        return Some("this session has no receipt for this head. Run fno do review read".into());
+        return refuse("this session has no receipt for this head. Run fno do review read".into());
     };
     if recorded.base_branch.is_empty() {
-        return Some("the receipt has no base branch. Run fno do review read".into());
+        return refuse("the receipt has no base branch. Run fno do review read".into());
     }
     let scope = match scope_from_branch(recorded.base_branch.clone()) {
         Ok(scope) => scope,
         Err(error) => {
-            return Some(format!("a clean code-review pass needs a receipt from `fno do review read`, and {error}. Run it again once git and the journals answer."));
+            return refuse(format!("a clean code-review pass needs a receipt from `fno do review read`, and {error}. Run it again once git and the journals answer."));
         }
     };
-    let fresh = match serve(&scope) {
-        Ok(served) => Some(served.sha),
+    let served = match serve(&scope) {
+        Ok(served) => Some(served),
         Err(ScopeError::Store(why)) => {
-            return Some(format!("a clean code-review pass needs the scoped diff again, and it could not be read: {why}"));
+            return refuse(format!("a clean code-review pass needs the scoped diff again, and it could not be read: {why}"));
         }
         Err(_) => None,
     };
-    check(receipt.as_ref(), session, &scope, fresh.as_deref(), claim)
+    let fresh = served.as_ref().map(|s| s.sha.as_str());
+    if let Some(why) = check(receipt.as_ref(), session, &scope, fresh, claim) {
+        return refuse(why);
+    }
+    let Some(served) = served else {
+        return refuse("git gave no answer for the scoped diff. Run fno do review read".into());
+    };
+    let diff = String::from_utf8_lossy(&served.diff);
+    let sections = proof::sections(&diff, &served.files);
+    let deadline = Instant::now() + Duration::from_secs(PROOF_SECS);
+    let unread = transcripts(session, harness)
+        .and_then(|paths| proof::unread(&sections, &paths, deadline, PROOF_SECS));
+    match unread {
+        Ok(unread) if unread.is_empty() => Ok(served.files.iter().map(|f| proof::unquote(f)).collect()),
+        Ok(unread) => refuse(not_found(&unread)),
+        Err(why) => refuse(format!("a clean code-review pass needs proof that the round's scope reached this review's context, and {why}. A read that cannot be checked never passes. {}", unproven_next(&why))),
+    }
+}
+
+/// The refusal for files the session's tool results do not hold whole.
+fn not_found(unread: &[String]) -> String {
+    let mut named = unread
+        .iter()
+        .take(NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if unread.len() > NAMED {
+        named.push_str(&format!(" (+{} more)", unread.len() - NAMED));
+    }
+    format!("a clean code-review pass needs the round's scope to have reached this review's context, and this session's tool results do not hold these files whole: {named}. Next: `fno do review read --file {}`, one call per file named, read all of its output, then emit again.", unread.first().map_or("<path>", String::as_str))
+}
+
+fn unproven_next(why: &Unproven) -> &'static str {
+    match why {
+        Unproven::NoReader(_) => "fno reads tool results from claude and codex sessions only.",
+        Unproven::NoTranscript(_) | Unproven::Store(_) => {
+            "The pass is checked against the emitting session's own transcript."
+        }
+        Unproven::Read { .. } | Unproven::OutOfTime(_) => {
+            "Next: emit again once the transcript can be read in full."
+        }
+    }
+}
+
+/// Every transcript file that holds this session's tool results. Claude
+/// keeps `<session>.jsonl` under a projects dir, and a subagent's under
+/// `<session>/subagents/`; every projects dir is read, since one session id
+/// can sit under two. Codex keeps one rollout.
+fn transcripts(session: &str, harness: &str) -> Result<Vec<PathBuf>, Unproven> {
+    let claude = || {
+        let mut roots = fno_agent::claude_drive::claude_projects_dirs();
+        roots.extend(
+            fno_agent::claude_roster::isolated_account_dirs()
+                .into_iter()
+                .map(|(_, dir)| dir.join("projects")),
+        );
+        let mut found = Vec::new();
+        for project in roots.iter().filter_map(|root| std::fs::read_dir(root).ok()) {
+            for dir in project.flatten().map(|entry| entry.path()) {
+                let main = dir.join(format!("{session}.jsonl"));
+                if !main.is_file() {
+                    continue;
+                }
+                found.push(main);
+                let subagents = std::fs::read_dir(dir.join(session).join("subagents"));
+                found.extend(
+                    subagents
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl")),
+                );
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    };
+    let codex = || {
+        fno_agent::codex_store::find_codex_rollout(None, session)
+            .map(|found| found.into_iter().collect::<Vec<_>>())
+            .map_err(|()| Unproven::Store("the codex session store could not be walked"))
+    };
+    let found = match harness {
+        "claude" => claude(),
+        "codex" => codex()?,
+        "" => match claude() {
+            found if found.is_empty() => codex()?,
+            found => found,
+        },
+        other => return Err(Unproven::NoReader(other.to_string())),
+    };
+    if found.is_empty() {
+        return Err(Unproven::NoTranscript(session.to_string()));
+    }
+    Ok(found)
 }
 
 fn attester_session() -> Option<String> {
@@ -561,8 +677,32 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
+/// The part of the served diff that `--file <path>` prints, or the exit
+/// code that refuses it.
+fn file_part(bytes: &[u8], files: &[String], path: &str) -> Result<Vec<u8>, i32> {
+    let text = String::from_utf8_lossy(bytes);
+    let sections = proof::sections(&text, files);
+    let part = sections
+        .iter()
+        .find(|s| s.path == path)
+        .and_then(|s| text.get(s.start..s.end));
+    if let Some(part) = part {
+        return Ok(part.as_bytes().to_vec());
+    }
+    let names: Vec<String> = files.iter().map(|f| proof::unquote(f)).collect();
+    if names.iter().any(|f| f == path) {
+        eprintln!("error: the scoped diff has no section for {path}");
+        return Err(3);
+    }
+    eprintln!(
+        "error: {path} is not a file of this round's scope. Files in scope:\n{}",
+        names.join("\n")
+    );
+    Err(2)
+}
+
 const HELP: &str =
-    "Usage: fno do review read [--base | --print-branch | --receipt | --resolve [<review args>]]
+    "Usage: fno do review read [--file <path> | --base | --print-branch | --receipt | --resolve [<review args>]]
 
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
@@ -571,6 +711,10 @@ const HELP: &str =
 
   When the PR on GitHub has this head, its file list must match the range. If
   the two differ, the command refuses and names both counts.
+
+  --file <path> prints only that file's part of the same diff and records
+  the same receipt. A path outside the round's scope exits 2, records
+  nothing, and lists the files in scope.
 
   --base prints only the branch the scope is measured from, and records
   nothing. A receipt for this head answers it. With no receipt, it is the
@@ -589,8 +733,13 @@ const HELP: &str =
   rounds left, and the reference to open next. It records nothing, so it
   never stands in for a review.
 
-  A clean code-review attestation needs this receipt. The receipt proves the
-  diff was served to this session. It does not prove it was read.
+  A clean code-review attestation needs this receipt, and the round's scope
+  must have reached this session's context: the tool results the harness
+  recorded must hold every hunk of every file. A read that was cut, counted,
+  filtered or discarded does not count, and neither does text the session
+  typed itself. Reads in windows or one file at a time add up. The emit
+  names each file it did not find whole. Claude and codex sessions are
+  checked. On any other harness, a clean record is refused.
 
 Exit codes: 0 served and recorded, 2 bad usage or a refused request, 3 git, the journals or the
 session identity gave no answer, or the range is not the PR.
@@ -615,12 +764,16 @@ pub fn run(args: &[OsString]) -> i32 {
     if args == ["--receipt"] {
         return print_receipt();
     }
-    if !args.is_empty() {
-        eprintln!(
-            "error: this command takes only --base, --print-branch, --receipt or --resolve; the scope comes from git"
-        );
-        return 2;
-    }
+    let file = match args {
+        [] => None,
+        [flag, path] if flag == "--file" => Some(path.to_string_lossy().into_owned()),
+        _ => {
+            eprintln!(
+                "error: this command takes only --file <path>, --base, --print-branch, --receipt or --resolve; the scope comes from git"
+            );
+            return 2;
+        }
+    };
     let Some(session) = attester_session() else {
         eprintln!("error: cannot resolve this session's identity, so no receipt can be recorded");
         return 3;
@@ -642,12 +795,17 @@ pub fn run(args: &[OsString]) -> i32 {
     // Asked first, so what this session reads is what the daemon vouches for.
     let bounded = fno_agent::trust_store::is_bounded();
     let brokered = bounded.then(|| brokered_diff(&session, &scope)).flatten();
+    let bytes = brokered.as_deref().unwrap_or(&served.diff);
+    let part = file
+        .as_deref()
+        .map(|path| file_part(bytes, &served.files, path));
+    let part = match part.transpose() {
+        Ok(part) => part,
+        Err(code) => return code,
+    };
+    let shown = part.as_deref().unwrap_or(bytes);
     let mut out = std::io::stdout().lock();
-    if out
-        .write_all(brokered.as_deref().unwrap_or(&served.diff))
-        .and_then(|()| out.flush())
-        .is_err()
-    {
+    if out.write_all(shown).and_then(|()| out.flush()).is_err() {
         eprintln!("error: could not write the diff");
         return 3;
     }
