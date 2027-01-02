@@ -52,6 +52,15 @@ const RAISE_POLL: Duration = Duration::from_millis(16);
 /// color precision re-arms on a present.
 const RAISE_SETTLE: Duration = Duration::from_millis(50);
 
+/// The overlay the shot opens. A front older than `--ui mail` cannot name that
+/// state, so a file name that starts with `mail` picks it too.
+fn picked_ui(named: Option<crate::UiShot>, out: &std::path::Path) -> Option<crate::UiShot> {
+    let mail = out
+        .file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().starts_with("mail"));
+    named.or(mail.then_some(crate::UiShot::Mail))
+}
+
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
     SHOT_SIZE.get_or_init(|| opts.size);
@@ -83,7 +92,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let cmd = opts.cmd;
     let tap = opts.tap;
     let keys = opts.keys.clone();
-    let ui = opts.ui;
+    let ui = picked_ui(opts.ui, &out);
     let sheet = opts.sheet;
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
@@ -553,6 +562,21 @@ async fn settle_then_tap(
         wait_frames_quiet(cx, handle).await;
         handle.update(cx, |_, window, _| window.refresh()).ok();
     }
+    // The unread read lands after the board; a seed painted before it would
+    // be overwritten by the demo world's empty inbox.
+    if ui == Some(crate::UiShot::Mail) {
+        let deadline = std::time::Instant::now() + MAIL_READ_BUDGET;
+        while std::time::Instant::now() < deadline
+            && matches!(
+                handle.update(cx, |root, _, _| {
+                    root.mail_unread.is_none() || root.mail_threads.is_none()
+                }),
+                Ok(true)
+            )
+        {
+            cx.background_executor().timer(SETTLE_POLL).await;
+        }
+    }
     // The overlay opens through the same Root method a click calls.
     if let Some(ui) = ui {
         handle
@@ -585,6 +609,10 @@ async fn settle_then_tap(
     }
     true
 }
+
+/// The longest the mail shot waits for the first mail reads: just past the
+/// door's own 20 s timeout.
+const MAIL_READ_BUDGET: Duration = Duration::from_secs(21);
 
 /// How long the frame count must hold still for a pane to count as quiet.
 const KEYS_QUIET: Duration = Duration::from_millis(600);
@@ -1165,7 +1193,112 @@ impl crate::window::Root {
             // phase scrolls the pane back through a real frame.
             crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
             crate::UiShot::PrSheet => self.open_demo_pr_sheet(cx),
+            crate::UiShot::Mail => self.shot_mail(cx),
         }
+    }
+
+    /// `--shot-ui mail`: three unread rows for the badge and panel, and a
+    /// chat that ends on a mail band with its first card open.
+    fn shot_mail(&mut self, cx: &mut gpui::Context<Self>) {
+        use fno::app_api::mail_door::UnreadRow;
+        use fno::proto::chat_event::{ChatBody, ChatEvent, ContentPart, SourceRef, UserOrigin};
+        let mails = [
+            (
+                "zenobia",
+                "fmail-1a2b3c4d5e6f",
+                "The review is posted; two findings need a look.",
+            ),
+            ("candor", "fmail-2b3c4d5e6f7a", "CI is green on the head."),
+            (
+                "atticus",
+                "fmail-3c4d5e6f7a8b",
+                "Merged the base; ready for your pass.",
+            ),
+        ];
+        let row = |from: &str, to: &str, id: &str, body: &str| UnreadRow {
+            id: id.into(),
+            thread: format!("thread-{id}"),
+            from: from.into(),
+            to: to.into(),
+            kind: "note".into(),
+            ts: "2026-12-19T09:00:00Z".into(),
+            in_reply_to: None,
+            body: body.into(),
+        };
+        // The focused demo agent, so its section has a thread.
+        let focused = self
+            .layout
+            .agents
+            .iter()
+            .find(|a| a.pane_id == Some(self.layout.focus))
+            .map_or_else(|| "zenobia".to_string(), |a| a.name.clone());
+        self.mail_unread = Some(
+            mails
+                .iter()
+                .map(|(from, id, body)| row(from, "fno", id, body))
+                .collect(),
+        );
+        let mut threads = self.mail_unread.clone().unwrap_or_default();
+        threads.push(row(
+            "candor",
+            &focused,
+            "fmail-4d5e6f7a8b9c",
+            "Your branch is behind main.",
+        ));
+        threads.push(row(
+            "atticus",
+            "candor",
+            "fmail-5e6f7a8b9c0d",
+            "Taking the docs PR.",
+        ));
+        self.mail_threads = Some(threads);
+        for (from, id, body) in mails.iter().take(2) {
+            let seq = self.chat.conv.events;
+            self.chat.conv.push(ChatEvent {
+                seq,
+                at_ms: Some(1_766_134_800_000 + seq as i64 * 60_000),
+                source: SourceRef::Line { offset: seq },
+                body: ChatBody::UserMessage {
+                    id: format!("shot-{id}"),
+                    origin: UserOrigin::Mail {
+                        sender: (*from).into(),
+                        id: (*id).into(),
+                    },
+                    parts: vec![ContentPart::Text {
+                        text: format!("`@{from} · {id}`\n{body}"),
+                    }],
+                },
+            });
+        }
+        // A held release under the live band: its one group line, opened.
+        let window = "sent 17:24 to 18:23 · held 9m";
+        for (n, (from, id, body)) in mails.iter().enumerate() {
+            let seq = self.chat.conv.events;
+            self.chat.conv.push(ChatEvent {
+                seq,
+                at_ms: Some(1_766_134_800_000 + seq as i64 * 60_000),
+                source: SourceRef::Line { offset: seq },
+                body: ChatBody::UserMessage {
+                    id: fno_mail::delivered::held_row_id(mails.len(), window, "shot", n),
+                    origin: UserOrigin::Mail {
+                        sender: (*from).into(),
+                        id: (*id).into(),
+                    },
+                    parts: vec![ContentPart::Text {
+                        text: (*body).into(),
+                    }],
+                },
+            });
+        }
+        let release = self.chat.conv.items.len().saturating_sub(1);
+        self.chat.conv.band_open.insert(release);
+        let band = release.saturating_sub(1);
+        self.chat.conv.band_open.insert(band);
+        self.chat.conv.mail_open.insert((band, 0));
+        self.chat.list.reset(self.chat.conv.items.len());
+        self.right.mode = crate::right_pane::Mode::Mail;
+        self.right.saved.open = true;
+        cx.notify();
     }
 
     /// `--shot-keys`: the script lands in the focused pane as typed.

@@ -8,6 +8,7 @@
 use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, Stateful};
 
 use super::link::Layout;
+use super::mail_act::MailAct;
 use super::mux_modes;
 use super::ui::{self, Role};
 use super::window::{Action, MainView, Root};
@@ -273,6 +274,9 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
             .child("Search");
     let mut modes = div().flex().flex_row().flex_none().items_center().gap_1();
     modes = modes.child(search);
+    // The mail entry: the unread badge rides the poller, the click opens
+    // the Mail panel.
+    modes = modes.child(mail_button(root, cx));
     modes = modes.child(mode(2, questions, MainView::Inbox, root, cx));
     for (i, (name, view)) in PANELS.into_iter().enumerate() {
         modes = modes.child(mode(3 + i, name.into(), view, root, cx));
@@ -302,6 +306,29 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
             bar.child(waiting_pill(waiting, root, cx))
         })
         .child(modes)
+}
+
+/// The mail entry: an envelope glyph with the unread count beside the view
+/// switch. No unread mail and a broken read both hide the badge; the panel
+/// tells the two apart. A click opens the Mail panel.
+fn mail_button(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
+    let p = root.palette;
+    let unread = root.mail_unread.as_ref().map_or(0, |rows| rows.len());
+    div()
+        .id("mail-icon")
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(p.hover)))
+        .on_click(cx.listener(move |root, _, _, cx| root.act(Action::MailUi(MailAct::Open), cx)))
+        .child(ui::role(div(), Role::Body, &p).child("✉"))
+        .when(unread > 0, |d| {
+            d.child(ui::text(unread.to_string(), Role::Meta, &p))
+        })
 }
 
 /// The next-waiting pill: shown only while an agent waits on the user. A

@@ -47,7 +47,9 @@ pub mod proto {
 }
 
 pub mod mail_door {
-    pub use crate::serve::mail_door::{send, MailVerdict, FROM, FROM_CHAT};
+    pub use crate::serve::mail_door::{
+        reply, send, threads, unread, MailVerdict, UnreadRow, FROM, FROM_CHAT,
+    };
 }
 
 pub mod fno_link {

@@ -266,6 +266,8 @@ enum ShotUi {
     Scrolled,
     /// The demo row's read-only PR sheet, as an alt-click opens it.
     PrSheet,
+    /// The Mail panel with unread rows beside a chat holding an open mail card.
+    Mail,
 }
 
 /// The --shot-settings values.
@@ -353,6 +355,7 @@ fn main() {
                 ShotUi::TabRename => fno_app::UiShot::TabRename,
                 ShotUi::Scrolled => fno_app::UiShot::Scrolled,
                 ShotUi::PrSheet => fno_app::UiShot::PrSheet,
+                ShotUi::Mail => fno_app::UiShot::Mail,
             }),
             settings: args.shot_settings.map(|s| match s {
                 ShotSettings::Panel => fno_app::SettingsShot::Panel,

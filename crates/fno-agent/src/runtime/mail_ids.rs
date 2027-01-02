@@ -3,60 +3,21 @@
 //! hash-id lookup is passed in), so build.rs copies it into fno, whose front
 //! door answers `mail sent` in process.
 
-/// The header's inner span and what follows it: the opening backtick through
-/// the first closing backtick whose remainder is the line's end, the
-/// transcript's one-line body separator " ⏎ " (a legacy stored turn renders
-/// on ONE physical line, header then separator then body), or one space -
-/// the `NewlineRule::OneLine` keystrokes (`fno_mail::turn::one_line`),
-/// which collapse every whitespace run, the header's new line included, to
-/// one space; the law form is two physical lines. `None` when no closer
-/// reads.
+/// The header's inner span and what follows it. One reader lives in
+/// `fno_mail::delivered`; this crate and `fno` call it.
 pub fn split_header_span(trimmed: &str) -> Option<(&str, &str)> {
-    let rest = trimmed.strip_prefix('`')?;
-    let mut from = 0;
-    while let Some(rel) = rest[from..].find('`') {
-        let close = from + rel;
-        let tail = &rest[close + 1..];
-        if tail.is_empty() || tail.starts_with(' ') {
-            return Some((&rest[..close], tail));
-        }
-        from = close + 1;
-    }
-    None
+    fno_mail::delivered::split_header_span(trimmed)
 }
 
-/// The span's fields: sender, id, and an optional subject - the law's
-/// two-field form carries none. A three-field span keeps the subject as
-/// everything after the second separator, not the third split field: it
-/// may itself carry a backtick or a " · " separator.
+/// The span's fields: sender, id, and an optional subject.
 pub fn header_fields(inner: &str) -> Option<(&str, &str, Option<&str>)> {
-    let mut parts = inner.splitn(3, " · ");
-    Some((parts.next()?, parts.next()?, parts.next()))
+    fno_mail::delivered::header_fields(inner)
 }
 
-/// True when the whole line reads as a delivered-mail header: one backticked
-/// span of `sender · id` (the law form) or `sender · id · subject` (the
-/// legacy stored form), the sender `@name` or `name` with no spaces, the
-/// id `fmail-` plus 12 hex (the message-id form the mux-messages group
-/// rules on) or a legacy `msg-…` token that still resolves. The span
-/// closes at the line's end or before the " ⏎ " body separator; a subject
-/// may carry a backtick or " · " and must be nonempty. This is the
-/// reader's shape test and the forged-body detector.
+/// True when the whole line reads as a delivered-mail header; the shape test
+/// and the forged-body detector.
 pub fn is_header_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    let Some((inner, _tail)) = split_header_span(trimmed) else {
-        return false;
-    };
-    let Some((sender, id, subject)) = header_fields(inner) else {
-        return false;
-    };
-    let bare = sender.strip_prefix('@').unwrap_or(sender);
-    if bare.is_empty() || bare.chars().any(|c| c.is_whitespace()) {
-        return false;
-    }
-    let id_ok = fno_mail::address::is_mail_id(id)
-        || id.strip_prefix("msg-").is_some_and(|rest| !rest.is_empty());
-    id_ok && subject.map_or(true, |s| !s.trim().is_empty())
+    fno_mail::delivered::is_header_line(line)
 }
 
 /// True when `head` starts with `tag` at a delimiter (space, `>`, newline,

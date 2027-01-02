@@ -149,6 +149,17 @@ pub enum Reply {
     /// The composer's send verdict: the porcelain's own line, or why the
     /// send never left.
     Mailed { ok: bool, text: String },
+    /// The reply door's verdict. The reply comes back with it, so a refusal
+    /// can hand the text to the composer again.
+    MailReplied {
+        reply: MailReply,
+        verdict: fno::app_api::mail_door::MailVerdict,
+    },
+    /// The user's unread rows, `None` when the read broke: the badge hides
+    /// on a broken read rather than showing a lying zero.
+    MailUnread(Option<Vec<fno::app_api::mail_door::UnreadRow>>),
+    /// The newest bus messages for the thread list, `None` when the read broke.
+    MailThreads(Option<Vec<fno::app_api::mail_door::UnreadRow>>),
     /// The chat composer's mail-door send verdict for session `to`, echoed
     /// back so a reply for a chat the window has since left is dropped
     /// rather than applied to whatever chat now shows.
@@ -184,24 +195,7 @@ async fn mail_hq(board: &Board, text: String) -> Reply {
             text: "no lead on this machine".into(),
         },
         Some(lead) => {
-            let sent =
-                fno::app_api::mail_door::send(&lead, fno::app_api::mail_door::FROM, &text).await;
-            match sent {
-                fno::app_api::mail_door::MailVerdict::Sent(receipt)
-                | fno::app_api::mail_door::MailVerdict::Queued(receipt) => Reply::Mailed {
-                    ok: true,
-                    text: receipt,
-                },
-                fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
-                    ok: false,
-                    text: "Delivery outcome unknown. Check the recipient before sending again."
-                        .into(),
-                },
-                fno::app_api::mail_door::MailVerdict::Refused(reason) => Reply::Mailed {
-                    ok: false,
-                    text: reason,
-                },
-            }
+            mailed(fno::app_api::mail_door::send(&lead, fno::app_api::mail_door::FROM, &text).await)
         }
     }
 }
@@ -249,6 +243,15 @@ enum Ask {
         to: SessionKey,
         text: String,
     },
+    MailReply(MailReply),
+}
+
+/// One reply to a mail card: who wrote the mail, its id, and the answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MailReply {
+    pub sender: String,
+    pub id: String,
+    pub text: String,
 }
 
 /// Read the fleet and the questions, and the backlog unless `backlog` is
@@ -277,6 +280,44 @@ pub async fn read(
     board.record(fleet, questions, mine, &backlog, measured_at, agents);
     board.record_requests(requests);
     backlog
+}
+
+/// What the user reads when the door cannot say whether the mail left.
+pub(crate) const UNKNOWN_OUTCOME: &str =
+    "Delivery outcome unknown. Check the recipient before sending again.";
+
+/// A mail door's verdict as the reply the window shows.
+fn mailed(verdict: fno::app_api::mail_door::MailVerdict) -> Reply {
+    use fno::app_api::mail_door::MailVerdict;
+    match verdict {
+        MailVerdict::Sent(text) | MailVerdict::Queued(text) => Reply::Mailed { ok: true, text },
+        MailVerdict::Unknown => Reply::Mailed {
+            ok: false,
+            text: UNKNOWN_OUTCOME.into(),
+        },
+        MailVerdict::Refused(text) => Reply::Mailed { ok: false, text },
+    }
+}
+
+/// The user's mail rides the board's beat: the unread rows for the badge and
+/// the recent rows for the thread list. A broken read sends `None`. False
+/// when the window is gone.
+async fn send_mail(out: &UnboundedSender<Reply>) -> bool {
+    let unread = fno::app_api::mail_door::unread(None).await;
+    if out.send(Reply::MailUnread(unread)).is_err() {
+        return false;
+    }
+    let threads = fno::app_api::mail_door::threads().await;
+    out.send(Reply::MailThreads(threads)).is_ok()
+}
+
+/// One card reply, beside the poll loop so a slow door never holds a read.
+fn spawn_mail_reply(out: UnboundedSender<Reply>, reply: MailReply) {
+    tokio::spawn(async move {
+        let verdict = fno::app_api::mail_door::reply(&reply.id, &reply.text).await;
+        // A closed window has nobody left to tell.
+        out.send(Reply::MailReplied { reply, verdict }).ok();
+    });
 }
 
 /// The poll thread's handle. Dropping it stops the thread at its next wake.
@@ -336,6 +377,9 @@ impl Poller {
                             if out.send(Reply::Board(Box::new(board.clone()))).is_err() {
                                 return;
                             }
+                            if !send_mail(&out).await {
+                                return;
+                            }
                         }
                         due = match tokio::time::timeout_at(next, ask_rx.recv()).await {
                             Ok(None) => return,
@@ -363,6 +407,10 @@ impl Poller {
                                 if out.send(mail_hq(&board, text).await).is_err() {
                                     return;
                                 }
+                                true
+                            }
+                            Ok(Some(Ask::MailReply(reply))) => {
+                                spawn_mail_reply(out.clone(), reply);
                                 true
                             }
                             Ok(Some(Ask::ChatMail { to, text })) => {
@@ -426,6 +474,13 @@ impl Poller {
     /// receipt that never lands.
     pub fn mail(&self, text: String) -> bool {
         self.asks.send(Ask::Mail { text }).is_ok()
+    }
+
+    /// Route one card reply through the reply door, off the UI thread. The
+    /// verdict comes back as [`Reply::MailReplied`]. Same refusal posture as
+    /// [`Poller::mail`].
+    pub fn mail_reply(&self, reply: MailReply) -> bool {
+        self.asks.send(Ask::MailReply(reply)).is_ok()
     }
 
     /// Route one chat composer send to session `to`'s own mailbox, off the

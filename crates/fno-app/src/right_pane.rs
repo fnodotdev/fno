@@ -16,8 +16,9 @@ use super::link::Layout;
 use super::palette::Palette;
 use super::ui::{self, Role};
 use super::window::{Action, MainView, Root};
+use fno::app_api::mail_door::UnreadRow;
 use fno::proto::chat_event::SessionKey;
-use fno::proto::AgentRow;
+use fno::proto::{AgentRow, Command};
 
 /// The panel's one width, fixed until the pane edges learn to drag.
 pub const WIDTH: f32 = 320.0;
@@ -91,10 +92,21 @@ pub struct Diffstat {
     pub files: Vec<(String, u64, u64)>,
 }
 
+/// Which pane the right side shows: the focused session's facts, or the
+/// mail threads. The mode is runtime state; the session facts stay saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Session,
+    Mail,
+}
+
 /// The panel's live state: the saved part plus the last diff read.
 #[derive(Debug, Default)]
 pub struct Panel {
     pub saved: Saved,
+    /// Which pane the right side shows; the mail icon's click lands here.
+    pub mode: Mode,
     /// The cwd the last read ran in and what it found.
     changes: Option<(String, Result<Diffstat, DiffFailed>)>,
     read_at: Option<Instant>,
@@ -112,6 +124,8 @@ pub enum PanelAct {
     Close(String),
     Add(String),
     ToggleAdd,
+    /// Leave the Mail panel for the session cards.
+    CloseMail,
     /// Open a URL or a file with the system handler.
     Open(String),
 }
@@ -125,9 +139,170 @@ impl PanelAct {
             PanelAct::Close(_) => "session_panel_close",
             PanelAct::Add(_) => "session_panel_add",
             PanelAct::ToggleAdd => "session_panel_add_list",
+            PanelAct::CloseMail => "mail_panel_close",
             PanelAct::Open(_) => "session_panel_open",
         }
     }
+}
+
+/// The Mail panel: its title and close control over the unread threads. The
+/// close control returns the pane to the session cards.
+fn mail_panel(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
+    let p = root.palette;
+    let header = div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .px_3()
+        .pt_3()
+        .pb_2()
+        .child(ui::clamp("Mail", Role::Heading, &p))
+        .child(
+            div()
+                .id("mail-panel-close")
+                .px_2()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(ui::text("×", Role::Meta, &p))
+                .on_click(cx.listener(|root, _, _, cx| root.act_panel(PanelAct::CloseMail, cx))),
+        );
+    div()
+        .id("mail-panel")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(mail_threads(root, cx))
+}
+
+/// The user's own bus name, the one `fno mail unread` reads by default.
+const ME: &str = "fno";
+
+/// Threads a section shows before the older ones drop.
+const SECTION_CAP: usize = 20;
+
+/// The panel's three sections, in the order it paints them.
+pub(super) const SECTIONS: [&str; 3] = ["To you", "Focused agent", "Between agents"];
+
+/// Each thread's newest row, sorted into [`SECTIONS`], newest first. `focused`
+/// is the focused agent's name and session id; a bus address is either one or
+/// a session handle that starts the id.
+pub(super) fn mail_sections<'a>(
+    rows: &'a [UnreadRow],
+    focused: Option<(&str, Option<&str>)>,
+) -> [Vec<&'a UnreadRow>; 3] {
+    let is_focused = |addr: &str| {
+        let addr = addr.trim_start_matches('@');
+        focused.is_some_and(|(name, sid)| {
+            addr == name
+                || sid.is_some_and(|sid| addr == sid || (addr.len() >= 8 && sid.starts_with(addr)))
+        })
+    };
+    let mut newest: Vec<&UnreadRow> = rows.iter().collect();
+    newest.sort_by(|a, b| b.ts.cmp(&a.ts));
+    let mut seen = std::collections::HashSet::new();
+    let mut out: [Vec<&UnreadRow>; 3] = Default::default();
+    for r in newest {
+        if !seen.insert(r.thread.as_str()) {
+            continue;
+        }
+        let at = if r.to == ME {
+            0
+        } else if is_focused(&r.to) || is_focused(&r.from) {
+            1
+        } else {
+            2
+        };
+        if let Some(section) = out.get_mut(at) {
+            if section.len() < SECTION_CAP {
+                section.push(r);
+            }
+        }
+    }
+    out
+}
+
+/// The recent threads the poller carries, in three sections. A click on a row
+/// opens its sender's pane.
+fn mail_threads(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
+    let p = root.palette;
+    let mut col = div()
+        .id("mail-threads")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px_3()
+        .pb_3()
+        .gap_2();
+    let Some(rows) = root.mail_threads.as_ref() else {
+        // Not read yet, or the last read broke: the next poll tries again.
+        return col.child(ui::quiet("mail not loaded, retrying each minute", &p));
+    };
+    let focused = subject(root).map(|a| (a.name.as_str(), a.harness_session_id.as_deref()));
+    for (title, threads) in SECTIONS.into_iter().zip(mail_sections(rows, focused)) {
+        col = col.child(ui::role(div(), Role::Label, &p).child(title));
+        if threads.is_empty() {
+            col = col.child(ui::quiet("no mail", &p));
+        }
+        for r in threads {
+            col = col.child(mail_row(r, p, cx));
+        }
+    }
+    col
+}
+
+fn mail_row(r: &UnreadRow, p: Palette, cx: &mut Context<Root>) -> Stateful<Div> {
+    let from = r.from.trim_start_matches('@').to_string();
+    let who = if r.to == ME {
+        r.from.clone()
+    } else {
+        format!("{} → {}", r.from, r.to)
+    };
+    div()
+        .id(ElementId::NamedInteger("mail-row".into(), hash_id(&r.id)))
+        .flex()
+        .flex_row()
+        .w_full()
+        .min_w_0()
+        .cursor_pointer()
+        .on_click(cx.listener(move |root, _, _, cx| {
+            // A row opens the sender's agent row: by name, else by the
+            // session handle mail addresses use.
+            let pane = root
+                .layout
+                .agents
+                .iter()
+                .find(|a| {
+                    a.name == from
+                        || a.harness_session_id
+                            .as_deref()
+                            .is_some_and(|sid| sid.starts_with(&from))
+                })
+                .and_then(|a| a.pane_id);
+            match pane {
+                Some(id) => root.act(Action::Send(Command::FocusPane(id)), cx),
+                None => root.say(format!("no pane for {from}: launch it from Workspaces"), cx),
+            }
+        }))
+        .child(ui::clamp(
+            format!("{who} · {}", super::chat::first_words(&r.body)),
+            Role::Body,
+            &p,
+        ))
+}
+
+/// A small stable id from a msg id so a row's element id survives re-renders.
+fn hash_id(id: &str) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for b in id.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
 }
 
 /// Whether the panel takes a column in this view.
@@ -571,6 +746,7 @@ pub fn act(root: &mut Root, act: PanelAct) {
             root.right.adding = false;
         }
         PanelAct::ToggleAdd => root.right.adding = !root.right.adding,
+        PanelAct::CloseMail => root.right.mode = Mode::Session,
         PanelAct::Open(target) => {
             // A short-lived `open`; waited on its own thread, so no zombie.
             std::thread::spawn(move || {
@@ -622,6 +798,9 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
 
 fn body(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
+    if root.right.mode == Mode::Mail {
+        return mail_panel(root, cx);
+    }
     let mut col = div()
         .id("right-pane-body")
         .flex()
@@ -1224,5 +1403,31 @@ index 3333333..4444444 100644
                 },
             ]
         );
+    }
+
+    #[test]
+    fn mail_threads_sort_into_the_three_sections() {
+        let row = |thread: &str, from: &str, to: &str, ts: &str| UnreadRow {
+            id: format!("{thread}-{ts}"),
+            thread: thread.into(),
+            from: from.into(),
+            to: to.into(),
+            kind: String::new(),
+            ts: ts.into(),
+            in_reply_to: None,
+            body: String::new(),
+        };
+        let rows = [
+            row("a", "candor", "fno", "1"),
+            row("b", "atticus", "1a2b3c4d", "2"),
+            row("c", "candor", "atticus", "3"),
+            row("c", "atticus", "candor", "4"),
+        ];
+        let [you, focused, between] =
+            mail_sections(&rows, Some(("zenobia", Some("1a2b3c4d-0000"))));
+        assert_eq!(you.len(), 1);
+        assert_eq!(focused.len(), 1);
+        assert_eq!(between.len(), 1);
+        assert_eq!(between.first().map(|r| r.ts.as_str()), Some("4"));
     }
 }

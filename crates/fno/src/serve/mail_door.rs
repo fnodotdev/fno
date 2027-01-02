@@ -1,7 +1,8 @@
-//! The HQ composer's mail door: one bounded shell of the `fno` porcelain,
-//! the same verdict shape the web share shows. It lives in the fno crate so
-//! the argv, timeout and error policy stay in one place; the app reaches it
-//! through `fno::app_api`.
+//! The HQ composer's mail door: a send is one bounded shell of the `fno`
+//! porcelain, a reply and an unread read run in process, and all answer in the
+//! verdict shape the web share shows. It lives in the fno crate so the argv,
+//! timeout and error policy stay in one place; the app reaches it through
+//! `fno::app_api`.
 
 use crate::sessions::process_admission::spawn_failure;
 use std::ffi::OsString;
@@ -166,6 +167,84 @@ fn verdict(code: Option<i32>, stdout: &str, stderr: &str, target: &str) -> MailV
             &format!("mail {target}: failed"),
         ))
     }
+}
+
+/// Run one reply in process, bounded, with the same sanitize as [`send`]. The
+/// reply routes by the answered message's lane, so the id is the only address.
+/// A reply that outlives the bound keeps running, so its outcome is `Unknown`.
+pub async fn reply(id: &str, body: &str) -> MailVerdict {
+    let body = match crate::mux::server::agent_actions::sanitize_mail_text(body) {
+        Ok(body) => body,
+        Err(why) => return MailVerdict::Refused(why),
+    };
+    let to = id.to_string();
+    let run = tokio::task::spawn_blocking(move || {
+        fno_agent::mail_cli::reply::reply_in_process(&to, &body)
+    });
+    match tokio::time::timeout(MAIL_TIMEOUT, run).await {
+        Err(_) | Ok(Err(_)) => MailVerdict::Unknown,
+        Ok(Ok(outcome)) => reply_verdict(id, outcome),
+    }
+}
+
+/// The door's verdict from one in-process reply.
+fn reply_verdict(
+    id: &str,
+    outcome: Result<(), fno_agent::mail_cli::reply::ReplyRefusal>,
+) -> MailVerdict {
+    match outcome {
+        Ok(()) => MailVerdict::Sent(format!("replied to {id}")),
+        Err(refusal) if refusal.code == 14 => MailVerdict::Queued("reply queued".into()),
+        Err(refusal) => MailVerdict::Refused(match refusal.why {
+            Some(why) => format!("reply {id}: {why}"),
+            None => format!("reply {id}: refused (exit {})", refusal.code),
+        }),
+    }
+}
+
+/// One unread bus row, exactly the keys `fno agent mail unread --json`
+/// prints: sender, addressing, thread key, timestamps and the body.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct UnreadRow {
+    pub id: String,
+    pub thread: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub kind: String,
+    pub ts: String,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// Read one name's unread rows in process (`None` reads the CLI's default
+/// name). A read that dies or a row of another shape is `None`, never
+/// empty-as-success: a name with no mail reads as `Some` of an empty list.
+pub async fn unread(name: Option<&str>) -> Option<Vec<UnreadRow>> {
+    let name = name.unwrap_or("fno").to_string();
+    read_rows(move || crate::mail_unread::rows(&name)).await
+}
+
+/// The newest bus messages between any two names, for the thread list.
+pub async fn threads() -> Option<Vec<UnreadRow>> {
+    const RECENT: usize = 200;
+    read_rows(|| crate::mail_unread::recent_rows(RECENT)).await
+}
+
+/// Raw bus rows through the CLI's own row renderer, which fills the keys a
+/// row may omit (`thread` falls back to the id).
+async fn read_rows(
+    read: impl FnOnce() -> Vec<serde_json::Value> + Send + 'static,
+) -> Option<Vec<UnreadRow>> {
+    tokio::task::spawn_blocking(move || {
+        let rows = read();
+        let refs: Vec<&serde_json::Value> = rows.iter().collect();
+        serde_json::from_str(&crate::bus_read::json_array(&refs)).ok()
+    })
+    .await
+    .ok()?
 }
 
 #[cfg(test)]

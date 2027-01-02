@@ -51,7 +51,7 @@ pub struct ChatEvent {
     pub body: ChatBody,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +60,15 @@ pub enum UserOrigin {
     Typed,
     /// Harness-injected text: meta rows, hook output, AGENTS.md context.
     Meta,
+    /// A delivered mail turn: the stream classified the backtick header
+    /// line, so every client paints the sender without re-deriving it.
+    Mail {
+        /// The sender without its `@`.
+        sender: String,
+        /// The message id the card's Reply answers (`fmail-…`, legacy
+        /// `msg-…` kept).
+        id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -389,6 +398,16 @@ mod tests {
                 name: "poll_vote".into(),
                 raw: serde_json::json!({"kind": "poll_vote", "n": 2})
             }
+        );
+
+        // An origin a build does not know, such as `mail` before this one,
+        // turns the whole user message into an unknown row, never an error.
+        let newer_origin = r#"{"seq":1,"source":{"type":"row","id":"r"},"body":{"kind":"user_message","id":"u","origin":{"telex":{}},"parts":[]}}"#;
+        let event: ChatEvent = serde_json::from_str(newer_origin).unwrap();
+        assert!(
+            matches!(event.body, ChatBody::Unknown { ref name, .. } if name == "user_message"),
+            "{:?}",
+            event.body
         );
     }
 }

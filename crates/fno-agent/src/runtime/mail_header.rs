@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use crate::mail_ids::{ascii_lower, attr_in, header_fields, opens_tag, split_header_span};
 pub use crate::mail_ids::{delivered_msg_id_with, ids_in_text_with, is_header_line};
+use fno_mail::delivered::{held_release_count, held_release_fold_count};
 
 /// The summary cut: at most this many words of the body's first sentence.
 pub const SUMMARY_MAX_WORDS: usize = 12;
@@ -529,7 +530,7 @@ pub fn header_third_field(subject: Option<&str>, body: &str) -> Option<String> {
 /// True when any line of `body` is shaped like a delivered header. A send
 /// carrying one refuses: a body cannot forge a second message's first line.
 pub fn body_holds_header_line(body: &str) -> bool {
-    body.lines().any(is_header_line)
+    fno_mail::delivered::body_holds_header_line(body)
 }
 
 /// True when the whole line reads as a held-release fold line: one
@@ -566,64 +567,6 @@ pub enum Framing {
 /// trailing fold lines the validator counts through their `x<count>`.
 pub fn is_held_release_line(line: &str) -> bool {
     held_release_count(line).is_some()
-}
-
-fn held_release_count(line: &str) -> Option<usize> {
-    let trimmed = line.trim();
-    let rest = trimmed.strip_suffix('m')?;
-    let mut parts = rest.split(" · ");
-    let (head, sent, held) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    let held_ok = held
-        .strip_prefix("held ")
-        .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()));
-    let (count, tail) = head.split_once(" held messages")?;
-    if !held_ok
-        || !sent.starts_with("sent ")
-        || !tail.is_empty()
-        || count.is_empty()
-        || !count.chars().all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-    count.parse().ok().filter(|count| *count > 0)
-}
-
-/// The fold line a repeated held message renders as: one backticked span
-/// `` `fno-lead-wake x26, newest 119m` `` - the user's own form. The shape
-/// can never read as a header (no ` · `-separated id field) and never as a
-/// framing line (no ` held messages · `), so the parser negatives hold
-/// structurally; the backticked span must cover the whole line.
-fn held_release_fold_count(line: &str) -> Option<usize> {
-    let trimmed = line.trim();
-    let inner = trimmed.strip_prefix('`')?.strip_suffix('`')?;
-    if inner.contains('`') {
-        return None;
-    }
-    let (summary, ids) = inner
-        .split_once(", ids ")
-        .map_or((inner, None), |(summary, ids)| (summary, Some(ids)));
-    let rest = summary.strip_suffix('m')?;
-    let (head, newest) = rest.split_once(", newest ")?;
-    let (name, count) = head.split_once(" x")?;
-    if name.is_empty() || name.chars().any(|c| c.is_whitespace()) {
-        return None;
-    }
-    let digits = |value: &str| !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
-    if !digits(count) || !digits(newest) {
-        return None;
-    }
-    let count: usize = count.parse().ok().filter(|count| *count > 0)?;
-    if ids.is_some_and(|ids| {
-        ids.split(',')
-            .any(|id| id.is_empty() || id.chars().any(char::is_whitespace))
-            || ids.split(',').count() != count
-    }) {
-        return None;
-    }
-    Some(count)
 }
 
 pub(crate) fn held_release_fold_ids(line: &str) -> Vec<String> {

@@ -7,7 +7,10 @@
 
 use std::io::IsTerminal;
 
-use crate::bus_read::{json_array, read_cursor_file, str_field, unread_listing};
+use crate::bus_read::{
+    json_array, read_cursor_file, str_field, unread_listing, withdrawn_ids, LANDED_KIND,
+    WITHDRAW_KIND,
+};
 use crate::config_doctor::{bus_dir, Settings};
 use fno_mail::log::read_bus_segments;
 
@@ -83,14 +86,48 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-fn list(name: &str, json_out: bool) -> i32 {
+/// `name`'s unread bus rows, oldest first: the listing this leaf prints and
+/// the one an in-process caller reads.
+pub fn rows(name: &str) -> Vec<serde_json::Value> {
     let bus = bus_dir(&Settings::load());
     let msgs = read_bus_segments(&bus.join("messages.jsonl"));
     let (cursor, warnings) = read_cursor_file(&bus.join("cursors").join(format!("{name}.json")));
     for warning in &warnings {
         eprintln!("{warning}");
     }
-    let unread = unread_listing(&msgs, name, cursor.as_deref());
+    unread_listing(&msgs, name, cursor.as_deref())
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// The newest `limit` messages on the bus between any two names, oldest first:
+/// no control rows, no withdrawn mail, one row per id. Delivered mail counts,
+/// so a thread shows after its recipient read it.
+pub fn recent_rows(limit: usize) -> Vec<serde_json::Value> {
+    let bus = bus_dir(&Settings::load());
+    let msgs = read_bus_segments(&bus.join("messages.jsonl"));
+    let retracted = withdrawn_ids(&msgs);
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<serde_json::Value> = msgs
+        .iter()
+        .rev()
+        .filter(|m| {
+            let id = str_field(m, "id");
+            let control = matches!(str_field(m, "kind"), WITHDRAW_KIND | LANDED_KIND)
+                || str_field(m, "kind") == fno_mail::state::STATE_KIND;
+            !id.is_empty() && !control && !retracted.contains(id) && seen.insert(id.to_string())
+        })
+        .take(limit)
+        .cloned()
+        .collect();
+    out.reverse();
+    out
+}
+
+fn list(name: &str, json_out: bool) -> i32 {
+    let owned = rows(name);
+    let unread: Vec<&serde_json::Value> = owned.iter().collect();
 
     if json_out || !std::io::stdout().is_terminal() {
         println!("{}", json_array(&unread));

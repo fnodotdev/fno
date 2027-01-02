@@ -18,7 +18,8 @@ mod harness_tests;
 
 use crate::harness::{AsHarness, Harness};
 use crate::proto::chat_event::{
-    ChatBody, ChatEvent, ContentPart, ImageRef, SessionKey, SourceRef, CHAT_IMAGE_INLINE_MAX,
+    ChatBody, ChatEvent, ContentPart, ImageRef, SessionKey, SourceRef, UserOrigin,
+    CHAT_IMAGE_INLINE_MAX,
 };
 use crate::proto::{read_msg_sync, write_msg_sync, ClientMsg, ProtoError, ServerMsg};
 use std::io::{Read, Seek, SeekFrom};
@@ -335,7 +336,12 @@ impl SessionReader {
             Source::Store(store) => store.poll()?,
         };
         let mut out = Vec::with_capacity(mapped.len());
-        for (source, mut item) in mapped {
+        let split = mapped.into_iter().flat_map(|(source, item)| {
+            split_held(item)
+                .into_iter()
+                .map(move |item| (source.clone(), item))
+        });
+        for (source, mut item) in split {
             if !self.whole_images {
                 cap_images(&mut item.body);
             }
@@ -401,6 +407,64 @@ pub(crate) fn iso_ms(text: Option<&str>) -> Option<i64> {
 pub(crate) fn injected_text(text: &str) -> bool {
     let text = text.trim_start();
     text.starts_with('<') || text.starts_with("# AGENTS.md instructions")
+}
+
+/// The origin for a non-meta user text turn: a header-led turn is delivered
+/// mail from the named sender, anything else a person typed. The stream
+/// knows mail turns here, once, so no client re-derives the header test.
+pub(crate) fn typed_or_mail(text: &str) -> UserOrigin {
+    let first = text.lines().next().unwrap_or("");
+    match fno_mail::delivered::header_of(first) {
+        Some(fields) => UserOrigin::Mail {
+            sender: fields.sender,
+            id: fields.id,
+        },
+        None => UserOrigin::Typed,
+    }
+}
+
+/// A held-release turn as one mail turn per held mail, so every client paints
+/// senders; the row ids keep the release together. Any other body passes.
+fn split_held(item: Mapped) -> Vec<Mapped> {
+    let held = match &item.body {
+        ChatBody::UserMessage {
+            id,
+            origin: UserOrigin::Typed,
+            parts,
+        } => fno_mail::delivered::held_release(first_text(parts)).map(|held| (id.clone(), held)),
+        _ => None,
+    };
+    let Some((base, held)) = held else {
+        return vec![item];
+    };
+    held.mails
+        .into_iter()
+        .enumerate()
+        .map(|(n, mail)| {
+            Mapped::new(
+                item.at_ms,
+                ChatBody::UserMessage {
+                    id: fno_mail::delivered::held_row_id(held.count, &held.window, &base, n),
+                    origin: UserOrigin::Mail {
+                        sender: mail.sender,
+                        id: mail.id,
+                    },
+                    parts: vec![ContentPart::Text { text: mail.body }],
+                },
+            )
+        })
+        .collect()
+}
+
+/// The first text part's text, for origin classification on a parts list.
+pub(crate) fn first_text(parts: &[ContentPart]) -> &str {
+    parts
+        .iter()
+        .find_map(|p| match p {
+            ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap_or("")
 }
 
 pub const IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);

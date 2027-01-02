@@ -130,7 +130,7 @@ function content(node,items){for(const p of items||[]){if(p.type==='text')markdo
 function toolSheet(tool){const output=tool.output;const text=Array.isArray(output)&&output.every(p=>p.type==='text')?output.map(p=>p.text).join('\n'):typeof output==='string'?output:JSON.stringify(output??'Running…',null,2);$('sheet-title').textContent=tool.name;$('sheet-body').textContent='Input\n'+(typeof tool.input==='string'?tool.input:JSON.stringify(tool.input,null,2))+'\n\nOutput\n'+text;if(!$('sheet').open)$('sheet').showModal();}
 function renderEvent(event){
   const b=event.body,kind=b.kind,box=$('events');
-  if(kind==='user_message'){let node=el('div',undefined,'turn user');if(b.origin==='meta'){node=el('details',undefined,'turn muted');node.append(el('summary','Session context'));}else node.append(el('small','You','muted you'));content(node,b.parts);box.append(node);}
+  if(kind==='user_message'){let node=el('div',undefined,'turn user');if(b.origin==='meta'){node=el('details',undefined,'turn muted');node.append(el('summary','Session context'));}else if(b.origin&&b.origin.mail){node.className='turn';node.append(el('small','Mail from '+b.origin.mail.sender,'muted'));}else node.append(el('small','You','muted you'));content(node,b.parts);box.append(node);}
   else if(kind.startsWith('text_')||kind.startsWith('thinking_')){
     if(kind.endsWith('_ended'))return;
     let part=parts.get(b.part);if(!part){const thought=kind.startsWith('thinking_');const wrap=el(thought?'details':'div',undefined,thought?'turn thinking':'turn');if(thought)wrap.append(el('summary','Thinking'));part=el('div','');wrap.append(part);box.append(wrap);parts.set(b.part,part);}
