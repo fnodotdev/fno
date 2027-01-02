@@ -2520,9 +2520,16 @@ struct RawUser {
     working_hours: Option<toml::Value>,
 }
 
+/// The user's newest word. `back` records carry no `until_epoch`, so they
+/// read as no override.
 #[derive(serde::Deserialize)]
 struct AwayFile {
-    until_epoch: i64,
+    #[serde(default)]
+    until_epoch: Option<i64>,
+    #[serde(default)]
+    set_epoch: i64,
+    #[serde(default)]
+    back: bool,
 }
 
 /// Parse `[user]` out of one config file's text. A bad value is an error that
@@ -2697,11 +2704,7 @@ pub fn run_user_hours(args: &[String]) -> i32 {
                 eprintln!("fno-agent user-hours away: --until <time> is required");
                 return 2;
             };
-            let zone = user_hours(&cwd).map(|h| h.timezone).unwrap_or_default();
-            match parse_away_until(spec, &zone, now).and_then(|until| {
-                write_away(until, now)?;
-                Ok(until)
-            }) {
+            match set_away(spec, &cwd, now) {
                 Ok(until) => {
                     println!(
                         "away until epoch {until}; `fno-agent user-hours back` ends it sooner"
@@ -2714,13 +2717,16 @@ pub fn run_user_hours(args: &[String]) -> i32 {
                 }
             }
         }
-        Some("back") => {
-            if let Some(path) = away_state_path() {
-                std::fs::remove_file(path).ok();
+        Some("back") => match mark_back(now) {
+            Ok(()) => {
+                println!("back: the away override is cleared");
+                0
             }
-            println!("back: the away override is cleared");
-            0
-        }
+            Err(e) => {
+                eprintln!("fno-agent user-hours back: {e}");
+                2
+            }
+        },
         Some("status") => {
             match read_away_until(now) {
                 Some(until) => println!("away until epoch {until}"),
@@ -2753,8 +2759,19 @@ fn read_away_until(now: i64) -> Option<i64> {
 /// `away` replace it.
 fn read_away_until_at(path: &Path, now: i64) -> Option<i64> {
     let text = std::fs::read_to_string(path).ok()?;
-    let until = serde_json::from_str::<AwayFile>(&text).ok()?.until_epoch;
-    (until > now).then_some(until)
+    let file = serde_json::from_str::<AwayFile>(&text).ok()?;
+    file.until_epoch.filter(|until| !file.back && *until > now)
+}
+
+/// The user's newest word in the override file, expired or not.
+pub(crate) fn away_word_at(path: &Path) -> Option<crate::user_presence::Word> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let file = serde_json::from_str::<AwayFile>(&text).ok()?;
+    let until = file.until_epoch.filter(|_| !file.back);
+    (file.back || until.is_some()).then_some(crate::user_presence::Word {
+        set_at: file.set_epoch,
+        until,
+    })
 }
 
 fn next_clock<Z: chrono::TimeZone>(zone: &Z, now: i64, at: chrono::NaiveTime) -> Option<i64> {
@@ -2841,12 +2858,25 @@ pub(crate) fn parse_away_until(spec: &str, timezone: &str, now: i64) -> Result<i
     Ok(epoch)
 }
 
-fn write_away(until: i64, now: i64) -> Result<(), Refused> {
+/// Parse `spec` in the configured timezone and store the override.
+pub(crate) fn set_away(spec: &str, cwd: &Path, now: i64) -> Result<i64, Refused> {
+    let zone = user_hours(cwd).map(|h| h.timezone).unwrap_or_default();
+    let until = parse_away_until(spec, &zone, now)?;
+    write_away(serde_json::json!({"until_epoch": until, "set_epoch": now}))?;
+    Ok(until)
+}
+
+/// A record of the return, not a delete, so the newest word wins across
+/// machines.
+pub(crate) fn mark_back(now: i64) -> Result<(), Refused> {
+    write_away(serde_json::json!({"back": true, "set_epoch": now}))
+}
+
+fn write_away(body: serde_json::Value) -> Result<(), Refused> {
     let path = away_state_path().ok_or("no agents home to hold the away state")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Refused(e.to_string()))?;
     }
-    let body = serde_json::json!({"until_epoch": until, "set_epoch": now});
     crate::state::write_json_atomic(&path, &body).map_err(|e| Refused(e.to_string()))
 }
 

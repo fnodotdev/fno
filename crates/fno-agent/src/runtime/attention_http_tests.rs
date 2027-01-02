@@ -96,6 +96,7 @@ fn the_sink_loaders_read_the_trusted_file_only() {
         &mut post,
         &Default::default(),
         &Default::default(),
+        false,
     );
     assert!(!post.0.is_empty(), "the global sink is posted");
     assert!(
@@ -270,6 +271,7 @@ fn a_dropped_opened_resends_past_next_at_then_abandons() {
         &mut post,
         &std::collections::HashMap::new(),
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(t.dropped, 1);
     let state: Deliveries = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -290,6 +292,7 @@ fn a_dropped_opened_resends_past_next_at_then_abandons() {
         &mut post,
         &std::collections::HashMap::new(),
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(t2.acted(), 0);
     assert!(post.bodies.borrow().is_empty());
@@ -315,6 +318,7 @@ fn a_dropped_opened_resends_past_next_at_then_abandons() {
         &mut post,
         &std::collections::HashMap::new(),
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(t3.delivered, 1);
     assert_eq!(post.bodies.borrow().len(), 1);
@@ -355,6 +359,7 @@ fn a_dropped_opened_resends_past_next_at_then_abandons() {
         &mut post,
         &std::collections::HashMap::new(),
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(post.bodies.borrow().len(), 1, "the 8th try still posts");
     assert_eq!(t4.dropped, 1);
@@ -373,6 +378,7 @@ fn a_dropped_opened_resends_past_next_at_then_abandons() {
         &mut post,
         &std::collections::HashMap::new(),
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(t5.acted(), 0);
     assert!(post.bodies.borrow().is_empty(), "abandoned never resends");
@@ -428,6 +434,7 @@ fn a_close_push_names_words_not_the_delivery_id() {
         &mut post,
         &closes,
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(t.closed, 1);
     let raw = post.bodies.borrow().first().unwrap().clone();
@@ -490,6 +497,7 @@ fn a_user_answered_close_posts_nothing() {
         &mut post,
         &std::collections::HashMap::new(),
         &answered,
+        false,
     );
     assert_eq!(t.closed, 1);
     assert!(
@@ -603,6 +611,7 @@ fn failed_posts_stack_fail_streak_and_a_success_resets_it() {
             &mut post,
             &std::collections::HashMap::new(),
             &std::collections::HashSet::new(),
+            false,
         );
         assert_eq!(t.dropped, 0, "a resolve failure is transient, not a drop");
         assert_eq!(post.bodies.borrow().len(), 1, "beat {beat} posts once");
@@ -632,6 +641,7 @@ fn failed_posts_stack_fail_streak_and_a_success_resets_it() {
         &mut post,
         &std::collections::HashMap::new(),
         &std::collections::HashSet::new(),
+        false,
     );
     assert_eq!(t.delivered, 1);
     let row = health(dir.path())["phone"].clone();
@@ -647,4 +657,36 @@ fn loopback_answer_urls_are_refused_at_load() {
     assert!(loopback_reason("http://[::1]:8724/v1").is_some());
     assert!(loopback_reason("https://reach.tailnet-name.ts.net").is_none());
     assert!(loopback_reason("https://ntfy.sh").is_none());
+}
+
+/// AC14: a question open while the user is away is recorded, and the next
+/// beat after the return posts nothing for it.
+#[test]
+fn a_held_item_never_posts_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let items = ready_items();
+    let sinks = vec![webhook_sink()];
+    for hold in [true, false] {
+        let mut post = ScriptedPost {
+            responses: RefCell::new(vec![]),
+            bodies: RefCell::new(vec![]),
+        };
+        let tick = tick_sinks(
+            &items,
+            &sinks,
+            dir.path(),
+            future(),
+            &mut post,
+            &Default::default(),
+            &Default::default(),
+            hold,
+        );
+        assert_eq!(tick.acted(), 0);
+        assert!(post.bodies.borrow().is_empty());
+    }
+    let state: Deliveries =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("deliveries.json")).unwrap())
+            .unwrap();
+    let did = delivery_id("notion", &items[0].id, "item.opened");
+    assert_eq!(state.get(&did).unwrap().status, "held");
 }

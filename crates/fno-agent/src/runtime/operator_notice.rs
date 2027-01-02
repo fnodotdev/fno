@@ -385,6 +385,11 @@ pub fn run_notify_watch(
                 if !board_keys.contains(key) {
                     continue;
                 }
+                // The stored token stays, so the change is news on return.
+                if *key == "operator_question" && crate::user_presence::away() {
+                    notes.push(format!("{key}:user_away"));
+                    continue;
+                }
                 let Some(queue) = queues.get(*key) else {
                     notes.push(format!("{key}:queue_absent"));
                     continue;

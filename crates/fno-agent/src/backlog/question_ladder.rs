@@ -1003,7 +1003,9 @@ fn climb_unanswered_with(
                 let body: String = question.chars().take(200).collect();
                 // The row is on the board either way; the toast only points
                 // at it.
-                let _ = crate::notify_dispatch::send_notification(&title, &body, qid);
+                if !crate::user_presence::away() {
+                    let _ = crate::notify_dispatch::send_notification(&title, &body, qid);
+                }
             }
         }
     }
@@ -1111,6 +1113,19 @@ fn next_by_hand(
     }
 }
 
+/// The row just became the user's to answer and no toast fires on the climb
+/// path, so hand the climbing session its mobile push line, unless the user is
+/// away.
+fn hand_to_user(qid: &str, data: &Value) {
+    if let Some(line) = crate::user_presence::held_here() {
+        eprintln!("{line}");
+        return;
+    }
+    let subject = data.get("subject").and_then(Value::as_str);
+    let payload = push_payload(qid, data["question"].as_str().unwrap_or(""), subject, &[]);
+    println!("{}", push_line(qid, &payload));
+}
+
 /// `fno inbox outstanding climb <qid> --evidence "<what this rung checked>"`:
 /// the rung holder moves the question up one rung, or onto the user's board.
 pub fn run_climb(args: &[String]) -> i32 {
@@ -1206,11 +1221,7 @@ pub fn run_climb(args: &[String]) -> i32 {
         rung["holder_name"].as_str().unwrap_or("the next lead")
     });
     if next.is_none() {
-        // The row just became the user's to answer and no toast fires on
-        // this path, so hand the climbing session its mobile push line.
-        let subject = data.get("subject").and_then(Value::as_str);
-        let payload = push_payload(&qid, data["question"].as_str().unwrap_or(""), subject, &[]);
-        println!("{}", push_line(&qid, &payload));
+        hand_to_user(&qid, &data);
     }
     println!("{} climbed to {to}", crate::numbers::display(&qid));
     0

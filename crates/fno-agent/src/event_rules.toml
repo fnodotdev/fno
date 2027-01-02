@@ -20,7 +20,20 @@ instead = "fno inbox outstanding ask --question-file q.md --node <node>"
 default = true
 [rule.when]
 events = ["stop"]
-predicates = ["last_message_decision_ask", "lead_or_user_turn", "not:turn_filed_question"]
+predicates = ["last_message_decision_ask", "lead_or_user_turn", "not:turn_filed_question", "not:user_away"]
+
+# The same ask while the user is away: ruled, not repeated. `user_away` is
+# last, so a plain stop reads no extra file.
+[[rule]]
+id = "chat_ask_while_away"
+action = "block"
+what = "you asked a user who is away"
+why = "nobody will read it until they are back, and a repeated ask buries the one that matters"
+instead = "rule it yourself and record it (fno inbox decide); if only the user can decide, record it once (fno inbox outstanding ask), name its number, and never ask it again"
+default = true
+[rule.when]
+events = ["stop"]
+predicates = ["last_message_decision_ask", "lead_or_user_turn", "not:turn_filed_question", "user_away"]
 
 [[rule]]
 id = "chat_ask_unfiled_worker"

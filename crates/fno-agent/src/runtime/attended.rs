@@ -91,7 +91,7 @@ fn bus_for(home: &crate::paths::AgentsHome) -> BusIndex {
 /// window of the turn at `turn_epoch`: an `operator_submit` row from
 /// `SUBMIT_WINDOW_AFTER_MS` before the turn to `SUBMIT_WINDOW_BEFORE_MS`
 /// after it. The same window the intel fold binds a turn to its submit with.
-fn witnessed_submit(journal: &Path, session: &str, turn_epoch: f64) -> bool {
+pub(crate) fn witnessed_submit(journal: &Path, session: &str, turn_epoch: f64) -> bool {
     let turn_ms = (turn_epoch * 1000.0) as i64;
     crate::operator_witness::submitted_since(
         journal,

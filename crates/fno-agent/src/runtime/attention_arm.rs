@@ -1369,6 +1369,10 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             emit_tick_row(&home, 0, Some("disabled"), "attention.enabled is false");
             return;
         }
+        // Before the item read, which returns early on an unreadable store.
+        mark("presence");
+        let (presence, measured) = crate::user_presence::sample(&home, &cwd);
+        let hold_opens = presence.is_away();
         mark("read_items");
         let (items, unreadable, stores) = read_items(&cwd);
         if !unreadable.is_empty() {
@@ -1415,6 +1419,12 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             &mut RealIo::new(&cwd),
         );
         let mut acted = answered;
+        if let (Some(back), crate::user_presence::Presence::Here { .. }) =
+            (measured.returned, &presence)
+        {
+            mark("return_notice");
+            acted += u64::from(crate::user_presence::notify_return(&items, back));
+        }
         mark("settle");
         let state_path = state_dir.join("questions.json");
         let mut state = load_state(&state_path);
@@ -1460,6 +1470,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             &mut crate::attention_http::CurlPost,
             &closes,
             &user_closed,
+            hold_opens,
         );
         acted += http.acted();
         if skip.is_none() {
@@ -1498,6 +1509,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             &mut lanes,
             &attention_dir().unwrap_or_else(|_| dir.join(".state")),
             started + std::time::Duration::from_secs(ATTENTION_TICK_BUDGET_S),
+            hold_opens,
         );
         acted += chat.acted();
         if skip.is_none() {

@@ -1925,7 +1925,14 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         // board: raise it through the notify table (mux clients first, then
         // the OS toast). A lead-rung ask woke its holder above, and stays
         // off the user's board unless the climb brings it there.
-        if !leads_only && crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
+        let to_user = !leads_only && crate::question_ladder::rung_is_user(answer.rung.as_ref());
+        // While the user is away the row waits for the return list, with no
+        // toast and no push line.
+        let held = to_user.then(crate::user_presence::held_here).flatten();
+        if let Some(line) = &held {
+            eprintln!("{line}");
+        }
+        if to_user && held.is_none() {
             let mut title = format!("Question {}", crate::numbers::display(qid));
             if let Some(s) = request.subject.as_deref().filter(|s| !s.is_empty()) {
                 title.push_str(": ");

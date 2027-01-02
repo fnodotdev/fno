@@ -14,7 +14,7 @@ fn discord_retries_a_429_answers_a_thread_reply_and_closes_there() {
     let items = vec![question()];
     let mut http = ScriptedHttp::default().status(429);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.delivered, 0);
 
@@ -23,7 +23,7 @@ fn discord_retries_a_429_answers_a_thread_reply_and_closes_there() {
         .ok(r#"{"id":"900"}"#)
         .ok("[]");
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.delivered, 1);
     assert!(http.calls[1]
@@ -33,7 +33,7 @@ fn discord_retries_a_429_answers_a_thread_reply_and_closes_there() {
     let state = std::fs::read_to_string(dir.path().join("chat.json")).unwrap();
     let mut http = ScriptedHttp::default().status(429);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(http.calls.len(), 1, "no re-post: {:?}", http.calls);
     assert!(
@@ -50,7 +50,7 @@ fn discord_retries_a_429_answers_a_thread_reply_and_closes_there() {
             r#"[{"id":"902","author":{"id":"77","bot":true},"content":"Recorded"},{"id":"901","author":{"id":"42"},"content":"b"}]"#,
         );
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&items, &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.answered, 1, "{:?}", tick.detail);
     assert_eq!(answer_rows()[0]["option"], 2);
@@ -60,7 +60,7 @@ fn discord_retries_a_429_answers_a_thread_reply_and_closes_there() {
 
     let mut http = ScriptedHttp::default().ok(r#"{"id":"903"}"#);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&[], &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&[], &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.closed, 1);
     assert!(http.calls[0].1.ends_with("/channels/900/messages"));

@@ -316,9 +316,10 @@ fn split_pastes(text: &str) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
 
 const MAIL_REPLY_LEAD: &str = "reply: fno mail reply --to ";
 
-/// A header-format mail the mux split into several pastes of one id: the
-/// last part sits outside any block and ends on the reply line that names
-/// the header's own mail id.
+/// A header-format mail the mux cut into one or more pastes of one id: the
+/// rest sits outside any block, and the whole ends on the reply line that
+/// names the header's own mail id. Whitespace is ignored, because the cut
+/// can fall inside that line.
 fn is_split_header_mail(pastes: &[&str], opens: &[&str], tail: &str) -> bool {
     let Some(first) = pastes.first().map(|p| p.trim_start()) else {
         return false;
@@ -327,16 +328,15 @@ fn is_split_header_mail(pastes: &[&str], opens: &[&str], tail: &str) -> bool {
     let same_id = opens
         .first()
         .is_some_and(|o| o.contains("id=") && opens.iter().all(|x| x == o));
-    let reply_id = tail
-        .trim_end()
-        .lines()
-        .next_back()
-        .and_then(|l| l.trim().strip_prefix(MAIL_REPLY_LEAD))
-        .map(str::trim);
-    pastes.len() >= 2
-        && same_id
+    let squeeze = |s: &str| s.split_whitespace().collect::<String>();
+    let whole = squeeze(&pastes.concat()) + &squeeze(tail);
+    let reply_id = whole
+        .rsplit_once(&squeeze(MAIL_REPLY_LEAD))
+        .map(|(_, id)| id);
+    same_id
         && crate::mail_header::is_header_line(head)
-        && reply_id.is_some_and(|id| !id.is_empty() && head.contains(id))
+        && reply_id
+            .is_some_and(|id| !id.is_empty() && head.split(['`', ' ']).any(|word| word == id))
 }
 
 fn is_pasted_mail(paste: &str) -> bool {

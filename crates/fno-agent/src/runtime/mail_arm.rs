@@ -138,6 +138,8 @@ pub fn beat(remote: &Remote) -> Result<PullOutcome, String> {
     }
     // Open questions ride the same beat to the other machines of the store.
     crate::question_bus::tick(remote);
+    // So does whether the user is here.
+    crate::user_presence::exchange(remote);
     // So does the mail two agents of this machine exchange.
     crate::mail_carrier::tick(remote);
     Ok(outcome)

@@ -736,3 +736,24 @@ fn idle_pick_legs() {
     a_spawn_gate_refusal_lets_the_idle_lead_stop();
     an_answered_pick_or_unread_gate_or_untitled_session_never_blocks();
 }
+
+#[test]
+fn an_ask_to_an_away_user_is_blocked_with_the_away_text() {
+    let rig = Rig::new(true);
+    let until = crate::provider_cap::now_epoch_secs() + 3600;
+    std::fs::write(
+        rig.home.root().join("user-away.json"),
+        json!({"until_epoch": until, "set_epoch": until - 3600}).to_string(),
+    )
+    .unwrap();
+    let ask = "Which do you want?\n1. Ship\n2. Hold";
+    let fired: Vec<String> = eval_stop_in(&rig.cwd, &rig.journal, &rig.home, &rig.payload(ask))
+        .into_iter()
+        .map(|f| f.rule)
+        .collect();
+    assert!(
+        fired.iter().any(|r| r == "chat_ask_while_away"),
+        "{fired:?}"
+    );
+    assert!(!fired.iter().any(|r| r == "chat_ask_unfiled"), "{fired:?}");
+}

@@ -936,3 +936,38 @@ fn daemon_restart_notice_opens_no_item() {
     assert_eq!(real.typed_text, "and a real ask");
     assert_eq!(real.reply_text, "Answered.");
 }
+
+/// A chat moved from another machine keeps its log under the old folder
+/// name, so the registry cwd names a folder that is not there.
+#[test]
+fn a_moved_chat_is_found_by_its_id() {
+    let dir = std::env::temp_dir().join(format!("you-threads-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let old = dir.join("projects").join("-Users-other-repo");
+    std::fs::create_dir_all(&old).unwrap();
+    let sid = "0a1b2c3d-1111-2222-3333-444455556666";
+    std::fs::write(
+        old.join(format!("{sid}.jsonl")),
+        row("user", "typed after the move", "2026-11-06T10:00:00Z") + "\n",
+    )
+    .unwrap();
+    join(&dir.join("home"), &[sid]);
+    let registry = vec![json!({
+        "harness": "claude", "harness_session_id": sid,
+        "cwd": "/Users/me/repo", "name": "moved"
+    })];
+    let inputs = YouInputs {
+        registry: &registry,
+        projects_dir: dir.join("projects"),
+        home_root: dir.join("home"),
+        cache_path: dir.join("you-cache.json"),
+        capture_dir: dir.join("capture"),
+    };
+    let rows = asks_rows(&inputs);
+    let typed: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r["typed_text"].as_str())
+        .collect();
+    assert_eq!(typed, ["typed after the move"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

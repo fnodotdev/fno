@@ -46,7 +46,7 @@ fn a_threaded_reply_answers_and_nothing_else_does() {
     let items = vec![question()];
     let s = sink(ChatKind::Telegram);
     let mut chat = FakeChat::default();
-    tick_chat(&items, &mut [(&s, &mut chat)], dir.path(), future());
+    tick_chat(&items, &mut [(&s, &mut chat)], dir.path(), future(), false);
     for text in [
         render_item(&items[0]),
         "Recorded: option 1 (chat) for q-9".into(),
@@ -63,7 +63,7 @@ fn a_threaded_reply_answers_and_nothing_else_does() {
         text: "hello".into(),
         ..Default::default()
     });
-    let t = tick_chat(&items, &mut [(&s, &mut chat)], dir.path(), future());
+    let t = tick_chat(&items, &mut [(&s, &mut chat)], dir.path(), future(), false);
     assert_eq!(t.answered, 0);
     assert!(answer_rows().is_empty());
     assert_eq!(chat.replies.len(), 2, "{:?}", chat.replies);
@@ -75,7 +75,7 @@ fn a_threaded_reply_answers_and_nothing_else_does() {
     assert!(chat.sent[1].ends_with("Open: q-9"), "{:?}", chat.sent);
 
     chat.inbound.push(reply("42", "m1", "2"));
-    let t = tick_chat(&items, &mut [(&s, &mut chat)], dir.path(), future());
+    let t = tick_chat(&items, &mut [(&s, &mut chat)], dir.path(), future(), false);
     assert_eq!(chat.sent.len(), 2, "no second post");
     assert_eq!(t.answered, 1);
     let rows = answer_rows();

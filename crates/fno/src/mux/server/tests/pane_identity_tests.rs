@@ -174,10 +174,10 @@ fn reaped_pane_releases_only_when_nothing_wrote_after_the_reap() {
     std::fs::write(&transcript, "{}").unwrap();
     receipts.stage("claude", "sess-1b90", &transcript);
     // AC2-HP: the reap happened AFTER the last write. The transcript's mtime
-    // is now; a 2027 stamp is a reap from the future relative to it.
+    // is now; a 2999 stamp is a reap from the future relative to it.
     core.journal.reaped.insert(
         "x-1b90-worker".to_string(),
-        marker("2027-01-01T00:00:00.000Z".into()),
+        marker("2999-01-01T00:00:00.000Z".into()),
     );
     let verdict = core.orphaned_worker_for_pane_in(pid, &[], &evidence, Some(&receipts.0));
     assert!(verdict.orphaned, "the reaped tier releases the pane");

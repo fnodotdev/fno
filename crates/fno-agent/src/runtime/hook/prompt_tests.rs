@@ -125,3 +125,26 @@ fn a_snoozed_question_never_lists_and_a_corrupt_record_reads_empty() {
     assert!(fresh.is_empty() && record.is_empty());
     assert!(parse_seen("{not json").is_empty());
 }
+
+#[test]
+fn the_return_block_names_the_one_question_that_blocks_most() {
+    let ask = |node: &str, number: &str, created: &str| {
+        serde_json::json!({"kind": "question", "node": node, "number": number,
+                           "title": "Which?", "created_at": created})
+    };
+    let items = [
+        ask("x-low", "Q1", "2026-12-31T00:00:00Z"),
+        ask("x-top", "Q3", "2027-01-01T02:00:00Z"),
+        ask("x-top", "Q2", "2027-01-01T01:00:00Z"),
+        ask("x-other", "Q4", "2026-12-01T00:00:00Z"),
+    ];
+    let scope = ["x-low", "x-top"].map(str::to_string).into_iter().collect();
+    let priorities = [("x-low", "p2"), ("x-top", "p0"), ("x-other", "p0")]
+        .map(|(n, p)| (n.to_string(), p.to_string()))
+        .into_iter()
+        .collect();
+    assert_eq!(
+        blocking_question(&items, &scope, &priorities).as_deref(),
+        Some("Q2: Which?")
+    );
+}

@@ -41,6 +41,7 @@ const PREDICATES: &[&str] = &[
     "class_user_only",
     "lead_idle_reactive_pick",
     "lead_spawn_gate_refused",
+    "user_away",
 ];
 
 struct Row {
@@ -476,6 +477,7 @@ fn predicate(ctx: &Ctx, name: &str, ev: Option<&Value>) -> bool {
         }
         "last_message_decision_ask" => decision_ask(&ctx.last_message),
         "turn_filed_question" => turn_filed_question(ctx),
+        "user_away" => crate::user_presence::read(ctx.home).is_away(),
         "route_self" => {
             ev.and_then(|e| e.get("data"))
                 .and_then(|d| d.get("route"))

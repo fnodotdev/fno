@@ -35,6 +35,7 @@ fn held_lines_name_the_last_check_and_survive_an_unreadable_cache() {
     a_due_question_lists_once_per_window_and_other_scopes_keep_their_record();
     a_re_scoped_lead_still_sees_its_open_questions();
     a_question_the_store_closed_leaves_held();
+    while_away_only_a_work_order_lists();
 }
 
 fn a_due_question_lists_once_per_window_and_other_scopes_keep_their_record() {
@@ -193,4 +194,14 @@ fn a_question_the_store_closed_leaves_held() {
         .filter_map(|r| r["question_id"].as_str())
         .collect();
     assert_eq!(ids, ["q-0pen0001"], "{rows:?}");
+}
+
+fn while_away_only_a_work_order_lists() {
+    let due = vec![
+        serde_json::json!({"question_id": "q-1", "overdue": "overdue: waits (irreversible)"}),
+        serde_json::json!({"question_id": "q-2", "overdue": "overdue: take option 1 and record it"}),
+    ];
+    let (listed, waiting) = split_while_away(due.clone(), true);
+    assert_eq!((listed.len(), waiting), (1, 1));
+    assert_eq!(split_while_away(due, false).1, 0);
 }

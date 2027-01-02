@@ -14,7 +14,7 @@ fn bluebubbles_posts_takes_an_inline_done_and_closes() {
     s.token = "p w&d".into();
     let mut http = ScriptedHttp::default().ok(r#"{"status":200,"data":{"guid":"g-1"}}"#);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&[pin()], &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&[pin()], &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.delivered, 1);
     assert_eq!(http.calls.len(), 1, "the first poll only starts the cursor");
@@ -31,7 +31,7 @@ fn bluebubbles_posts_takes_an_inline_done_and_closes() {
             r#"{"status":200,"data":[{"guid":"g-2","text":"Reply done when it is done. Id: q-pin","isFromMe":true,"dateCreated":99999999999999},{"guid":"g-3","text":"Done","isFromMe":false,"handle":{"address":"+15550001111"},"threadOriginatorGuid":"g-1","dateCreated":99999999999999}]}"#,
         );
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&[pin()], &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&[pin()], &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.answered, 1, "{:?}", tick.detail);
     let rows = answer_rows();
@@ -41,7 +41,7 @@ fn bluebubbles_posts_takes_an_inline_done_and_closes() {
 
     let mut http = ScriptedHttp::default().ok(r#"{"status":200,"data":[]}"#);
     let mut t = transport_for(&s, &mut http);
-    let tick = tick_chat(&[], &mut [(&s, &mut *t)], dir.path(), future());
+    let tick = tick_chat(&[], &mut [(&s, &mut *t)], dir.path(), future(), false);
     drop(t);
     assert_eq!(tick.closed, 1);
     let body: serde_json::Value =
