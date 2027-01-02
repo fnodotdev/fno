@@ -60,6 +60,12 @@ impl Root {
     /// as a fresh launch would. A refusal lands in the closed notice and
     /// the card asks again.
     pub(crate) fn start_mux(&mut self, cx: &mut Context<Self>) {
+        self.start_mux_then(false, cx);
+    }
+
+    /// [`Self::start_mux`], and with `launch` the new-session sheet once the
+    /// server answers.
+    pub(super) fn start_mux_then(&mut self, launch: bool, cx: &mut Context<Self>) {
         if self.offer != Some(crate::first_run::Offer::Ask) {
             return;
         }
@@ -79,6 +85,9 @@ impl Root {
                         root.offer = None;
                         let sent = root.sent_size;
                         Self::attach_link(root, &session, sent, None, cx);
+                        if launch {
+                            root.act(Action::OpenLaunch(None), cx);
+                        }
                     }
                     Err(e) => {
                         root.offer = Some(crate::first_run::Offer::Ask);

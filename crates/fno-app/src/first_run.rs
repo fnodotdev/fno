@@ -79,7 +79,7 @@ pub(crate) fn mark_playing(p: Palette, still: bool) -> gpui::AnyElement {
 }
 
 /// The three keys a first launch needs: palette, new session, split.
-pub(crate) fn key_card(p: &Palette) -> gpui::Div {
+pub(crate) fn key_rows(p: &Palette) -> gpui::Div {
     let row = |keys: &'static str, label: &'static str| {
         div()
             .flex()
@@ -93,15 +93,20 @@ pub(crate) fn key_card(p: &Palette) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(8.0))
+        .child(row("⌘K", "palette: jump to an agent, node or view"))
+        .child(row("⌘N", "new session: an agent, a lead or a shell"))
+        .child(row("⌘D", "split the pane"))
+}
+
+/// [`key_rows`] in the card the first empty pane shows.
+pub(crate) fn key_card(p: &Palette) -> gpui::Div {
+    key_rows(p)
         .px_4()
         .py_3()
         .rounded(px(8.0))
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.raised))
-        .child(row("⌘K", "palette: jump to an agent, node or view"))
-        .child(row("⌘N", "new session: an agent, a lead or a shell"))
-        .child(row("⌘D", "split the pane"))
 }
 
 /// The offer card: no server runs, so say so and offer to start one.

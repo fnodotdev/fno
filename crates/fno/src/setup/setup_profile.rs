@@ -147,7 +147,7 @@ pub(crate) fn export(flat: &BTreeMap<String, toml::Value>) -> Exported {
 /// A loaded profile: its raw text (saved beside the backups on a join) and
 /// its config flattened to dotted keys.
 #[derive(Debug)]
-pub(crate) struct Profile {
+pub struct Profile {
     pub(crate) text: String,
     pub(crate) config: BTreeMap<String, toml::Value>,
     pub(crate) exported_at: String,
@@ -226,7 +226,7 @@ pub(crate) fn load_profile(path: &str) -> Result<Profile, String> {
 }
 
 /// One key's travel story, in the diff shown before a join writes.
-pub(crate) struct DiffRow {
+pub struct DiffRow {
     pub(crate) kind: &'static str,
     pub(crate) key: String,
     pub(crate) old: Option<String>,

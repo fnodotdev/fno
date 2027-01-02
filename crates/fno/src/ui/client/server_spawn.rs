@@ -6,7 +6,9 @@ use std::process::Command;
 /// Two clients racing here both spawn; the bind is the lock, the losing
 /// server exits 0, and both clients attach to the winner (AC4-EDGE).
 pub(super) fn spawn_server(path: &Path, attaching: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find own binary: {e}"))?;
+    // Never `current_exe()`: in the desktop app that is `fno-app`, which has
+    // no `--server`.
+    let exe = crate::plugins_feed::fno_path().ok_or("cannot find the fno command")?;
     let log = crate::mux_log::open_capped(&super::log_path(path))
         .map_err(|e| format!("cannot open server log: {e}"))?;
     let mut cmd = crate::process_admission::std_command(exe);

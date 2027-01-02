@@ -4,6 +4,7 @@
 //! clock live here - a scripted prompter drives the same flow in tests,
 //! and the terminal host in `wizard_term` supplies the real one.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::setup_autowire::HARNESS_LIST;
@@ -35,7 +36,7 @@ impl Preset {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Preset::Aggressive => "aggressive",
             Preset::Balanced => "balanced",
@@ -62,6 +63,8 @@ pub struct Detect {
     /// grant the person already made.
     pub auto_merge: Option<bool>,
     pub band: Option<i64>,
+    /// Setup runs inside a git repository, so it can register a project.
+    pub in_repo: bool,
     pub harnesses: Vec<Found>,
     pub env_keys: Vec<(&'static str, &'static str)>,
     pub models: Vec<String>,
@@ -74,6 +77,7 @@ impl Detect {
             markers_present: false,
             auto_merge: None,
             band: None,
+            in_repo: false,
             harnesses: Vec::new(),
             env_keys: Vec::new(),
             models: Vec::new(),
@@ -115,11 +119,13 @@ impl When {
     }
 }
 
-/// One screen: its id, when it runs, and whether each preset stops to
-/// ask on it (aggressive, balanced, user-reviewed).
+/// One screen: its id, its name in the app's step list, when it runs, and
+/// whether each preset stops to ask on it (aggressive, balanced,
+/// user-reviewed).
 #[derive(Debug, Clone, Copy)]
 pub struct Screen {
     pub id: &'static str,
+    pub title: &'static str,
     pub when: When,
     pub stops: [bool; 3],
 }
@@ -129,101 +135,121 @@ pub struct Screen {
 pub const SCREENS: [Screen; 20] = [
     Screen {
         id: "preflight",
+        title: "First look",
         when: When::Always,
         stops: [false, false, false],
     },
     Screen {
         id: "rerun",
+        title: "Earlier setup",
         when: When::Rerun,
         stops: [false, true, true],
     },
     Screen {
         id: "preset",
+        title: "Merging",
         when: When::FreshAndUnpreset,
         stops: [false, true, true],
     },
     Screen {
         id: "look",
+        title: "This machine",
         when: When::Always,
         stops: [false, false, true],
     },
     Screen {
         id: "harnesses",
+        title: "Harnesses",
         when: When::Always,
         stops: [false, true, true],
     },
     Screen {
         id: "models",
+        title: "Models",
         when: When::ModelsPending,
         stops: [false, false, true],
     },
     Screen {
         id: "keys",
+        title: "API keys",
         when: When::NeedsKey,
         stops: [false, true, true],
     },
     Screen {
         id: "github-app",
+        title: "GitHub quota",
         when: When::Always,
         stops: [false, true, true],
     },
     Screen {
         id: "budget",
+        title: "Worker limit",
         when: When::Always,
         stops: [false, false, true],
     },
     Screen {
         id: "review-merge",
+        title: "Review and merge",
         when: When::Always,
         stops: [false, true, true],
     },
     Screen {
         id: "interview",
+        title: "Working style",
         when: When::Always,
         stops: [false, false, true],
     },
     Screen {
         id: "services",
+        title: "Background",
         when: When::Macos,
         stops: [false, true, true],
     },
     Screen {
         id: "claude-auto-mode",
+        title: "Claude Auto Mode",
         when: When::Always,
         stops: [true, true, true],
     },
     Screen {
         id: "usage-report",
+        title: "Usage report",
         when: When::Always,
         stops: [true, true, true],
     },
     Screen {
         id: "messaging",
+        title: "Chat",
         when: When::Always,
         stops: [false, false, true],
     },
     Screen {
         id: "projects",
+        title: "Projects",
         when: When::Always,
         stops: [false, false, true],
     },
     Screen {
         id: "join",
+        title: "Profile",
         when: When::JoinGiven,
         stops: [false, true, true],
     },
     Screen {
         id: "review",
+        title: "Write changes",
         when: When::Always,
         stops: [false, true, true],
     },
     Screen {
         id: "apply",
+        title: "Apply",
         when: When::Always,
         stops: [false, false, false],
     },
     Screen {
         id: "done",
+        title: "Done",
         when: When::Always,
         stops: [false, false, false],
     },
@@ -252,8 +278,15 @@ pub struct State {
     pub skip_all: bool,
     /// (screen id, "shown" | "skipped") in walk order, for the report.
     pub screens: Vec<(&'static str, &'static str)>,
-    /// The ids of the screens shown so far; back walks this in reverse.
+    /// The ids of the screens that asked something so far; back walks this
+    /// in reverse. A screen that only noted would run through and land the
+    /// person where they started.
     pub trail: Vec<&'static str>,
+    /// The current screen asked something.
+    asked: Cell<bool>,
+    /// The person went back to the current screen, so it asks again even
+    /// when its answer is in.
+    revisit: bool,
     /// (harness, "pass" | "fail:<reason>", milliseconds).
     pub checks: Vec<(&'static str, String, u64)>,
 }
@@ -270,6 +303,8 @@ impl State {
             skip_all: false,
             screens: Vec::new(),
             trail: Vec::new(),
+            asked: Cell::new(false),
+            revisit: false,
             checks: Vec::new(),
         }
     }
@@ -280,6 +315,14 @@ impl State {
             Some(Answer::Picked(picked)) => picked.clone(),
             _ => Vec::new(),
         }
+    }
+
+    fn answer(&self, id: &str) -> Option<&Answer> {
+        self.answers.get(id)
+    }
+
+    fn service_picked(&self, id: &str) -> bool {
+        matches!(self.answer("services"), Some(Answer::Picked(p)) if p.iter().any(|s| s == id))
     }
 
     /// Back is live until the review screen says yes to a write.
@@ -364,6 +407,10 @@ pub trait Prompter {
     ) -> Ticks;
     fn secret(&mut self, screen: &'static str, prompt: &str) -> Hidden;
     fn note(&mut self, screen: &'static str, text: &str);
+    /// Which step of how many the next question belongs to.
+    fn count(&mut self, screen: &'static str, step: usize, of: usize) {
+        self.note(screen, &format!("Step {step} of {of}"));
+    }
     fn progress(&mut self, screen: &'static str, label: &str);
 }
 
@@ -396,6 +443,7 @@ fn confirm_flow(
     prompt: &str,
     default: bool,
 ) -> Flow<bool> {
+    state.asked.set(true);
     loop {
         match pr.confirm(screen, prompt, default) {
             Conf::Yes => return Flow::Answered(true),
@@ -419,6 +467,7 @@ fn explicit_flow(
     screen: &'static str,
     prompt: &str,
 ) -> Flow<bool> {
+    state.asked.set(true);
     loop {
         match pr.confirm_explicit(screen, prompt) {
             Conf::Yes => return Flow::Answered(true),
@@ -442,6 +491,7 @@ fn pick_flow(
     options: &[&str],
     default: usize,
 ) -> Flow<usize> {
+    state.asked.set(true);
     loop {
         match pr.select(screen, prompt, options, default) {
             Pick::Ok(i) => return Flow::Answered(i),
@@ -464,6 +514,7 @@ fn ticks_flow(
     options: &[&str],
     defaults: &[usize],
 ) -> Flow<Vec<usize>> {
+    state.asked.set(true);
     loop {
         match pr.checklist(screen, prompt, options, defaults) {
             Ticks::Ok(v) => return Flow::Answered(v),
@@ -488,26 +539,164 @@ fn asks(screen: &Screen, state: &State) -> bool {
     screen.id == "preset" || screen.stops.get(slot(state)).copied().unwrap_or(false)
 }
 
-/// (this step, all steps) over the screens that ask the person. The total
-/// moves when a later answer adds or drops a screen, so the number is the
-/// count under the answers given so far.
+/// Where one step of the list stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Done,
+    Now,
+    Ahead,
+}
+
+/// One row of the step list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRow {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub mark: Mark,
+    /// The answer in a few words, once the step is done.
+    pub answer: Option<String>,
+}
+
+/// The steps that ask the person, in walk order. The list moves when a
+/// later answer adds or drops a screen, so it is the list under the answers
+/// given so far.
+pub fn step_rows(state: &State) -> Vec<StepRow> {
+    let shown = |id: &str| {
+        let last = state.screens.iter().rev().find(|(s, _)| *s == id);
+        last.is_some_and(|(_, mark)| *mark == "shown")
+    };
+    let mut rows: Vec<StepRow> = Vec::new();
+    for (i, screen) in SCREENS.iter().enumerate() {
+        if !asks(screen, state) || matches!(screen.id, "apply" | "done") {
+            continue;
+        }
+        let here = i == state.index && (state.revisit || state.trail.last() == Some(&screen.id));
+        let mark = if i < state.index {
+            if !shown(screen.id) {
+                continue;
+            }
+            Mark::Done
+        } else if !here && !screen.when.holds(state) {
+            continue;
+        } else if rows.iter().any(|r| r.mark == Mark::Now) {
+            Mark::Ahead
+        } else {
+            Mark::Now
+        };
+        rows.push(StepRow {
+            id: screen.id,
+            title: screen.title,
+            mark,
+            answer: (mark == Mark::Done)
+                .then(|| answer_text(state, screen.id))
+                .flatten(),
+        });
+    }
+    rows
+}
+
+/// (this step, all steps) of [`step_rows`].
 fn step_counts(state: &State) -> (usize, usize) {
-    let done = state
-        .trail
-        .iter()
-        .filter(|id| {
-            SCREENS
+    let rows = step_rows(state);
+    let now = rows.iter().position(|r| r.mark == Mark::Now);
+    (now.map_or(rows.len(), |i| i + 1), rows.len())
+}
+
+/// Whether the GitHub App exchange can still follow the questions: the
+/// person said yes, or has not reached that question yet.
+pub fn app_exchange_open(state: &State) -> bool {
+    match state.answer("github-app") {
+        Some(Answer::Yes) => true,
+        Some(_) => false,
+        None => step_rows(state)
+            .iter()
+            .any(|r| r.id == "github-app" && r.mark != Mark::Done),
+    }
+}
+
+/// A choice in two parts: its last sentence stands alone when the choice
+/// holds more than one.
+pub fn split_choice(choice: &str) -> (&str, Option<&str>) {
+    match choice.rsplit_once(". ") {
+        Some((head, tail)) => (choice.get(..head.len() + 1).unwrap_or(choice), Some(tail)),
+        None => (choice, None),
+    }
+}
+
+/// A harness by the name people know it by.
+pub fn harness_label(name: &str) -> &str {
+    let known = HARNESS_LIST.iter().find(|h| h.name == name);
+    known.map_or(name, |h| h.label)
+}
+
+/// What the person answered on one screen, in a few words. `None` when the
+/// screen recorded nothing.
+fn answer_text(state: &State, id: &str) -> Option<String> {
+    let yes_no = |yes: bool| if yes { "Yes" } else { "No" }.to_string();
+    let list = |words: Vec<String>| {
+        if words.is_empty() {
+            "None".to_string()
+        } else {
+            words.join(", ")
+        }
+    };
+    let picked = |key: &str| match state.answer(key) {
+        Some(Answer::Picked(picked)) => Some(picked.clone()),
+        _ => None,
+    };
+    match id {
+        "preset" => {
+            let option = PRESET_OPTIONS.get(state.preset?.slot())?;
+            Some(split_choice(option).0.to_string())
+        }
+        "harnesses" => Some(list(
+            picked(id)?
                 .iter()
-                .any(|s| s.id == **id && asks(s, state) && s.id != "apply" && s.id != "done")
-        })
-        .count();
-    let ahead = SCREENS
-        .get(state.index + 1..)
-        .unwrap_or_default()
-        .iter()
-        .filter(|s| s.when.holds(state) && asks(s, state) && s.id != "apply" && s.id != "done")
-        .count();
-    (done, done + ahead)
+                .map(|name| harness_label(name).to_string())
+                .collect(),
+        )),
+        "services" => Some(list(
+            SERVICE_IDS
+                .iter()
+                .zip(SERVICE_LABELS)
+                .filter(|(id, _)| state.service_picked(id))
+                .map(|(_, label)| label.to_string())
+                .collect(),
+        )),
+        "messaging" => {
+            let kinds = picked(id)?;
+            Some(list(
+                crate::setup_messaging::CHANNELS
+                    .iter()
+                    .filter(|(kind, _)| kinds.iter().any(|k| k == kind))
+                    .map(|(_, label)| label.to_string())
+                    .collect(),
+            ))
+        }
+        "review-merge" => {
+            let merge = state.answer("merge")? == &Answer::Yes;
+            let own = state.answers.contains_key("review");
+            Some(format!("{}, {}", yes_no(own), yes_no(merge)))
+        }
+        "interview" => {
+            let mut words = picked("interview-review")?;
+            if let Some(Answer::Text(lane)) = state.answer("interview-lane") {
+                if !lane.is_empty() {
+                    words.insert(0, lane.clone());
+                }
+            }
+            Some(list(words))
+        }
+        "review" => state.writes_started.then(|| yes_no(true)),
+        // The answer is the App id once the exchange stored it.
+        "github-app" => Some(yes_no(state.answer(id)? != &Answer::No)),
+        _ => Some(match state.answer(id)? {
+            Answer::Yes => yes_no(true),
+            Answer::No => yes_no(false),
+            Answer::Picked(words) => list(words.clone()),
+            Answer::Text(text) => text.clone(),
+        }),
+    }
 }
 
 /// Walk one screen. Skipped screens record and fall through in the same
@@ -515,7 +704,7 @@ fn step_counts(state: &State) -> (usize, usize) {
 pub fn step(state: &mut State, pr: &mut dyn Prompter, pb: &mut dyn Probes) -> Next {
     while state.index < SCREENS.len() {
         let screen = SCREENS[state.index];
-        if screen.when.holds(state) {
+        if state.revisit || screen.when.holds(state) {
             break;
         }
         state.screens.push((screen.id, "skipped"));
@@ -527,10 +716,12 @@ pub fn step(state: &mut State, pr: &mut dyn Prompter, pb: &mut dyn Probes) -> Ne
     let screen = SCREENS[state.index];
     state.screens.push((screen.id, "shown"));
     state.trail.push(screen.id);
+    state.revisit = false;
+    state.asked.set(false);
     let stops = screen.stops[slot(state)];
-    if stops && !matches!(screen.id, "apply" | "done") {
+    if asks(&screen, state) && !matches!(screen.id, "apply" | "done") {
         let (n, m) = step_counts(state);
-        pr.note(screen.id, &format!("Step {n} of {m}"));
+        pr.count(screen.id, n, m);
     }
     let outcome = match screen.id {
         "preflight" => screen_preflight(state, pr),
@@ -556,28 +747,20 @@ pub fn step(state: &mut State, pr: &mut dyn Prompter, pb: &mut dyn Probes) -> Ne
     };
     match outcome {
         Outcome::Forward => {
+            if !state.asked.get() {
+                state.trail.pop();
+            }
             state.index += 1;
             Next::Forward
         }
         Outcome::Back => {
             state.trail.pop();
-            // A shown screen can still be silent under the running preset
-            // (stops=false): landing there would bounce the person right
-            // back past it. Pop past every silent screen so Back always
-            // lands on one that actually asks.
-            while let Some(last) = state.trail.last() {
-                match SCREENS.iter().find(|s| s.id == *last) {
-                    Some(s) if asks(s, state) => break,
-                    _ => {
-                        state.trail.pop();
-                    }
-                }
+            // The walk pushes the screen again when it asks again.
+            let last = state.trail.pop();
+            if let Some(pos) = last.and_then(|id| SCREENS.iter().position(|s| s.id == id)) {
+                state.index = pos;
             }
-            if let Some(last) = state.trail.last() {
-                if let Some(pos) = SCREENS.iter().position(|s| s.id == *last) {
-                    state.index = pos;
-                }
-            }
+            state.revisit = true;
             Next::Back
         }
         Outcome::Cancel => Next::Cancel,
@@ -635,27 +818,29 @@ fn screen_rerun(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcom
     }
 }
 
+/// What each preset says it does, by slot.
+const PRESET_OPTIONS: [&str; 3] = [
+    "Yes. Agents merge their own PRs once review and CI pass. Setup picks safe answers and asks little.",
+    "No. I merge every PR myself. Setup asks the usual questions.",
+    "No. I merge every PR myself. Setup asks every question and picks nothing for me.",
+];
+
 fn screen_preset(state: &mut State, pr: &mut dyn Prompter) -> Outcome {
     // This screen always asks: an auto-run cannot choose a posture
     // before the posture exists. The `when` gate keeps it off a rerun.
     // The one thing the three postures change for the person is who
     // merges, so the question asks that and each option says what happens.
-    let options = [
-        "Yes. Agents merge their own PRs once review and CI pass. Setup picks safe answers and asks little.",
-        "No. I merge every PR myself. Setup asks the usual questions.",
-        "No. I merge every PR myself. Setup asks every question and picks nothing for me.",
-    ];
-    let default = if state.detect.auto_merge == Some(true) {
-        0
-    } else {
-        1
+    let default = match state.preset {
+        Some(chosen) => chosen.slot(),
+        None if state.detect.auto_merge == Some(true) => 0,
+        None => 1,
     };
     match pick_flow(
         state,
         pr,
         "preset",
         "Should agents merge their own PRs once review and CI pass?",
-        &options,
+        &PRESET_OPTIONS,
         default,
     ) {
         Flow::Answered(i) => {
@@ -874,10 +1059,13 @@ fn screen_harnesses(
                 }
             }
         }
-        state.answers.insert(
-            "harnesses",
-            Answer::Picked(passing.iter().map(|h| h.to_string()).collect()),
-        );
+        let picked = Answer::Picked(passing.iter().map(|h| h.to_string()).collect());
+        if state.answer("harnesses") != Some(&picked) {
+            // Models and keys answer for the harnesses picked before.
+            state.answers.remove("models");
+            state.answers.remove("keys");
+        }
+        state.answers.insert("harnesses", picked);
         if picked_another {
             // Never commit the pre-rejection picks; re-ask without the rejected names.
             state.answers.remove("harnesses");
@@ -1047,6 +1235,30 @@ pub(crate) enum RoundTrip {
     Refused,
 }
 
+/// Open the App creation page and ask for the code it hands back. With no
+/// `launcher` nothing opens.
+pub fn ask_app_code(pr: &mut dyn Prompter, launcher: Option<&std::path::Path>) -> Hidden {
+    pr.note(
+        "github-app",
+        "GitHub's App creation page opens, prefilled for the fleet. Click Create; GitHub bounces to a page whose address bar carries ?code=... and your launcher's state.",
+    );
+    if let Some(page) = launcher {
+        if !crate::setup::github_app_flow::open_in_browser(page) {
+            pr.note(
+                "github-app",
+                &format!(
+                    "No browser opened. Open {} in a browser on any machine, then click Create.",
+                    page.display()
+                ),
+            );
+        }
+    }
+    pr.secret(
+        "github-app",
+        "Paste the code= value from the redirected address bar",
+    )
+}
+
 /// One launcher round-trip, run by the terminal host after the walk:
 /// write the launcher, open it, collect the paste, exchange the code, and
 /// store the key. Every refusal notes itself and names what was written;
@@ -1063,23 +1275,7 @@ pub(crate) fn github_app_round_trip(pr: &mut dyn Prompter) -> RoundTrip {
         );
         return RoundTrip::Refused;
     }
-    pr.note(
-        "github-app",
-        "GitHub's App creation page opens, prefilled for the fleet. Click Create; GitHub bounces to a page whose address bar carries ?code=... and your launcher's state.",
-    );
-    if !flow::open_in_browser(&launcher) {
-        pr.note(
-            "github-app",
-            &format!(
-                "No browser opened. Open {} in a browser on any machine, then click Create.",
-                launcher.display()
-            ),
-        );
-    }
-    let code = match pr.secret(
-        "github-app",
-        "Paste the code= value from the redirected address bar",
-    ) {
+    let code = match ask_app_code(pr, Some(&launcher)) {
         Hidden::Value(code) => code,
         Hidden::Back => return RoundTrip::Back,
         Hidden::Cancel => return RoundTrip::Cancel,
@@ -1521,11 +1717,10 @@ fn screen_messaging(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
 }
 
 fn screen_projects(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcome {
-    // The project layer answers only inside a git repo: repo_root()
-    // falls back to the cwd, and setup must not litter an arbitrary
-    // directory with .fno/ - the same gate the batch path applies.
-    let in_repo = crate::setup_run::repo_root().join(".git").exists();
-    if !in_repo {
+    // The project layer answers only inside a git repo: setup must not
+    // litter an arbitrary directory with .fno/ - the same gate the batch
+    // path applies.
+    if !state.detect.in_repo {
         state.answers.insert("projects", Answer::No);
         state.answers.insert("scan", Answer::No);
         pr.note(
