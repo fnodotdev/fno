@@ -1,6 +1,6 @@
 use super::*;
 
-const CLAUDE_ONLY: &str = "--route zai/glm-5.3 requires the claude harness; got harness 'opencode' substrate 'thread'. A non-claude harness resolves its provider from its own config: pass that harness's own model id via --model instead (opencode spells it provider/model, e.g. zai-coding-plan/glm-5.3-flash).";
+const CLAUDE_ONLY: &str = "--route zai/glm-5.3 requires the claude harness; got harness 'opencode' substrate 'thread'. A non-claude harness resolves its provider from its own config: pass --route '' to start without a route.";
 const MALFORMED: &str =
     "--route takes 'provider,model' or a declared lane name; got 'no-such-lane'";
 
@@ -32,6 +32,7 @@ fn refusals_copy_the_python_lane() {
     let cwd = std::env::temp_dir();
     let seam = |route, harness, substrate| route_seam(route, harness, substrate, &cwd, &no_env);
     assert_eq!(seam(None, "claude", "thread"), RouteSeam::None);
+    assert_eq!(seam(Some(" "), "codex", "pane"), RouteSeam::None);
     assert_eq!(
         seam(Some("zai/glm-5.3"), "opencode", "thread"),
         RouteSeam::Refuse(CLAUDE_ONLY.into())
@@ -41,7 +42,7 @@ fn refusals_copy_the_python_lane() {
             seam(Some("zai/glm-5.3"), "codex", "thread"),
             RouteSeam::Refuse(refused(
                 "zai/glm-5.3",
-                "codex carries a route on the headless lane only; got substrate 'thread'. Pass --as headless"
+                "codex carries a route on the headless lane only; got substrate 'thread'. Pass --as headless, or --route '' to start without a route"
             ))
         );
     // An anthropic-only vendor refuses on codex headless: unconfigured,

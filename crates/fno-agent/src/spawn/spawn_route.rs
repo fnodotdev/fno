@@ -91,18 +91,21 @@ pub fn route_seam(
     cwd: &Path,
     env_get: &dyn Fn(&str) -> Option<String>,
 ) -> RouteSeam {
-    let Some(route) = route else {
+    // A blank route is no route, so `--route ''` turns a config default off.
+    let Some(route) = route.filter(|r| !r.trim().is_empty()) else {
         return RouteSeam::None;
     };
     if harness.as_harness() == Harness::Codex {
         return codex_seam(route, substrate, cwd);
     }
     if harness.as_harness() != Harness::Claude {
+        let advice = match harness.as_harness() {
+            Harness::Opencode => "pass --route '' to start without a route",
+            _ => "pass that harness's own model id via --model instead, or --route '' to start without one",
+        };
         return RouteSeam::Refuse(format!(
             "--route {route} requires the claude harness; got harness {} substrate {}. \
-             A non-claude harness resolves its provider from its own config: pass that \
-             harness's own model id via --model instead (opencode spells it \
-             provider/model, e.g. zai-coding-plan/glm-5.3-flash).",
+             A non-claude harness resolves its provider from its own config: {advice}.",
             py_repr(harness),
             py_repr(substrate)
         ));
@@ -124,7 +127,7 @@ pub fn route_seam(
 fn codex_seam(route: &str, substrate: &str, cwd: &Path) -> RouteSeam {
     if substrate != "headless" {
         let reason = format!(
-            "codex carries a route on the headless lane only; got substrate {}. Pass --as headless",
+            "codex carries a route on the headless lane only; got substrate {}. Pass --as headless, or --route '' to start without a route",
             py_repr(substrate)
         );
         return RouteSeam::Refuse(refused(route, &reason));
