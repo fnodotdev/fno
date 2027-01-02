@@ -322,9 +322,12 @@ impl RowMenu {
             _ => {}
         }
         items.push(("Peek", MenuAct::Peek(a.name.clone()), true));
-        let diff = Command::ToggleDiffPane {
+        // The reply names the row's worktree, and the app's diff view opens on
+        // it (`right_pane::open_diff_for`).
+        let diff = Command::ChangesDir {
             agent: Some(a.name.clone()),
             pane: a.pane_id,
+            seq: 0,
         };
         items.push(("Diff", send(diff), false));
         let sid = a.harness_session_id.clone().filter(|s| !s.is_empty());
@@ -665,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_node_id_shows_only_for_a_row_that_has_a_node() {
+    fn diff_asks_for_its_row_and_copy_node_id_needs_a_node() {
         let row = |node: Option<&str>| -> AgentRow {
             serde_json::from_value(serde_json::json!({
                 "squad": null, "name": "w", "pane_id": 4, "badge": null,
@@ -680,6 +683,12 @@ mod tests {
                 .iter()
                 .any(|(l, _, _)| *l == "Copy node id")
         };
+        let menu = RowMenu::of(Some(&row(None)));
+        let diff = menu.items.iter().find(|(l, _, _)| *l == "Diff").unwrap();
+        assert!(matches!(
+            &diff.1,
+            MenuAct::Run(acts) if matches!(&acts[..], [Action::Send(Command::ChangesDir { pane: Some(4), .. })])
+        ));
         assert!(has(&row(Some("node-demo"))));
         assert!(!has(&row(None)));
     }

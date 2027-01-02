@@ -202,7 +202,6 @@ fn new_core(
         worker_session_pane: HashMap::new(),
         held_workers: HashMap::new(),
         detached_panes: HashMap::new(),
-        diff_pane: None,
         recall: crate::server::focus_recall::FocusRecall::default(),
         shell_runs: Default::default(),
         portals: BTreeMap::new(),

@@ -4,8 +4,9 @@
 //! Each card is keyed by its id, so a later card joins the list without a
 //! layout change. Chat, Terminal and the diff view mount it; ⌥⌘B folds it.
 
-use fno::process_admission::std_output;
+use fno::worktree_changes::{diff_text, ChangesError, Scope};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::process::Command as Proc;
 use std::time::{Duration, Instant};
 
@@ -181,6 +182,35 @@ pub(crate) fn diff_target(root: &Root) -> Option<(SessionKey, String)> {
     Some((key, cwd))
 }
 
+/// Open the diff view on the directory the server named for a row menu's
+/// Diff, or say why not. Line comments go to the row's session, so a name two
+/// rows share opens nothing.
+pub(crate) fn open_diff_for(
+    root: &mut Root,
+    agent: Option<String>,
+    dir: Option<String>,
+    why: String,
+    cx: &mut Context<Root>,
+) {
+    let Some(cwd) = dir else {
+        return root.say(why, cx);
+    };
+    let named = |a: &&AgentRow| Some(&a.name) == agent.as_ref();
+    let mut rows = root.layout.agents.iter().filter(named);
+    let key = match (rows.next(), rows.next()) {
+        (Some(a), None) => a.harness_session_id.clone().map(|session_id| SessionKey {
+            harness: a.harness.clone().unwrap_or_default(),
+            session_id,
+            subagent: None,
+        }),
+        _ => None,
+    };
+    match key {
+        Some(key) => super::diff_view::open(root, key, cwd, cx),
+        None => root.say("no one session to send line comments to".into(), cx),
+    }
+}
+
 /// The shot world's one row is its bare shell pane, which the server mints
 /// harness-less, so the panel would read "no agent in this pane". A shot
 /// seats the pinned demo session on it with fixed facts; the live app never
@@ -235,29 +265,23 @@ pub enum DiffFailed {
     Git(String),
 }
 
+impl From<ChangesError> for DiffFailed {
+    fn from(e: ChangesError) -> Self {
+        match e {
+            ChangesError::NotARepo(_) => DiffFailed::NotARepo,
+            e => {
+                let said = e.to_string();
+                DiffFailed::Git(said.lines().next().unwrap_or("git failed").to_string())
+            }
+        }
+    }
+}
+
 /// The diff of `cwd` against its merge base with the remote's default
 /// branch, working tree included; against HEAD when no remote base reads.
 fn read_changes(cwd: &str) -> Result<Diffstat, DiffFailed> {
-    let git = |args: &[&str]| {
-        std_output(fno_proto::git::git_at(cwd).args(args))
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
-    if git(&["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
-        return Err(DiffFailed::NotARepo);
-    }
-    let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .and_then(|up| git(&["merge-base", "HEAD", &up]))
-        .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "--numstat", &base]))
-        .map_err(|e| DiffFailed::Git(e.to_string()))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err.lines().next().unwrap_or("git diff failed");
-        return Err(DiffFailed::Git(line.to_string()));
-    }
-    Ok(parse_numstat(&String::from_utf8_lossy(&out.stdout)))
+    let text = diff_text(Path::new(cwd), Scope::Branch, &["--numstat"])?;
+    Ok(parse_numstat(&text))
 }
 
 /// One file's diff: its path, whether git marked it binary, and the hunks
@@ -292,26 +316,8 @@ pub enum DiffLine {
 /// uses, parsed into files, hunks and numbered lines. The same failures
 /// apply: not a repo, or git's first stderr line.
 pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
-    let git = |args: &[&str]| {
-        std_output(fno_proto::git::git_at(cwd).args(args))
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
-    if git(&["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
-        return Err(DiffFailed::NotARepo);
-    }
-    let base = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .and_then(|up| git(&["merge-base", "HEAD", &up]))
-        .unwrap_or_else(|| "HEAD".to_string());
-    let out = std_output(fno_proto::git::git_at(cwd).args(["diff", "-U3", &base]))
-        .map_err(|e| DiffFailed::Git(e.to_string()))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err.lines().next().unwrap_or("git diff failed");
-        return Err(DiffFailed::Git(line.to_string()));
-    }
-    Ok(parse_diff(&String::from_utf8_lossy(&out.stdout)))
+    let text = diff_text(Path::new(cwd), Scope::Branch, &["-U3"])?;
+    Ok(parse_diff(&text))
 }
 
 /// Parse `git diff -U3` output into files, hunks and numbered lines. Pure,

@@ -376,6 +376,30 @@ impl TLine {
             join: self.join,
         }
     }
+
+    /// Cut to `w` display columns. A cut line ends in `\u{2026}`.
+    pub(crate) fn ellipsize(self, w: usize) -> TLine {
+        if w == 0 || self.text.chars().map(char_w).sum::<usize>() <= w {
+            return self.trunc(w);
+        }
+        let mut line = self.trunc(w - 1);
+        line.text.push('\u{2026}');
+        let last = line.roles.last().copied();
+        line.roles.extend(last);
+        line
+    }
+
+    /// A row of an unframed panel `w` columns wide: the text keeps the side
+    /// pad of a framed row, and a band still runs edge to edge.
+    pub(crate) fn inset(self, w: usize) -> TLine {
+        let pad = crate::chrome::side_pad(w);
+        let mut line = self.ellipsize(w.saturating_sub(2 * pad));
+        line.text.insert_str(0, &" ".repeat(pad));
+        if !line.roles.is_empty() {
+            line.roles.splice(0..0, vec![TextStyle::Item; pad]);
+        }
+        line
+    }
 }
 
 /// A line borrows as its text, so `[TLine]::join` and string-shaped helpers

@@ -34,8 +34,9 @@ pub(super) async fn tap(
         Some(Ok(StdinFlow::Detach)) => return Ok(StdinFlow::Detach),
         Some(Err(e)) => return Err(e),
         // The same holds for an open but unfocused file viewer panel. The
-        // review split reads it as its own Esc, so unsent drafts warn first.
-        None if view.viewer.review.is_some() => {
+        // review and the Changes view read it as their own Esc, so typed
+        // text warns first.
+        None if view.viewer.split_on_top() => {
             file_viewer::keys(view, &[0x1b], sock_w).await?;
             return Ok(StdinFlow::Continue);
         }

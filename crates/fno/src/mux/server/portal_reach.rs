@@ -918,9 +918,9 @@ impl Core {
             .find(|c| c.id == client_id)
             .map(|c| c.dims);
         let (rows, cols) = portal_spawn_size(None, (vp.rows, vp.cols), client_dims);
-        // Entry: take THIS portal, then verify against the live tree (the
-        // diff-pane stale-id guard - a recorded pane closed by any other path
-        // reads as closed and never wedges the portal). Only this index is
+        // Entry: take THIS portal, then verify against the live tree (a
+        // recorded pane closed by any other path reads as closed and never
+        // wedges the portal). Only this index is
         // removed; every other portal is untouched by this reach. The take
         // is SILENT: a focus of the shown row and a failed retune both put
         // the slot back, so the close half of the retune pair is journaled

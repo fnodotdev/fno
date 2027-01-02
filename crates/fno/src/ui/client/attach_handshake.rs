@@ -138,6 +138,7 @@ pub(super) async fn read_preamble<R: tokio::io::AsyncRead + Unpin>(
                 // PeekBody answers a post-attach PeekAgent: impossible
                 // in the preamble, ignore rather than desync.
                 | ServerMsg::PeekBody { .. }
+                | ServerMsg::ChangesDir { .. }
                 // (v41) Script-layout control-command replies: only ever sent on a
                 // one-shot control connection, never to an attached client.
                 | ServerMsg::TabList { .. }

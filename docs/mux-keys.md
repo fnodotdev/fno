@@ -101,6 +101,24 @@ For any other link in a pane whose app owns the mouse, hold Option (Alt) and cli
 - `S`: send every staged comment as one blocking finding on the node. A success clears the drafts, and the notice is the engine's receipt.
 - `Esc` (or `I` in the split): close. With unsent comments, the first `Esc` warns and the second closes and drops them.
 
+## Inside the Changes view
+
+`prefix+D` on a focused agent opens the changed files of that agent's worktree, beside the chat. The row menu's Diff (`d`) opens the same view for any row, with or without a pane. `prefix+D` again closes it.
+
+| Key | Action |
+|---|---|
+| `j` / `k`, arrows, `PgUp` / `PgDn` | Move in the list, or scroll the diff |
+| `Enter` | Move into the diff. On the Files tab, open a folder or a file |
+| `Tab` | Next tab: Uncommitted, Branch, Files |
+| `Space` | Take the file out of the commit, or put it back. Every file starts in it |
+| `c` | Write the commit message. `Enter` commits, `Esc` keeps the text |
+| `r` | Read the worktree again |
+| `?` | Show every key of the view |
+| `Esc` / `q` | Go back to the list. In the list, close the view |
+| `D` | Close the view |
+
+A commit takes only the marked files, and only as you saw them. If an agent wrote one of them meanwhile, nothing is committed and the view shows the new text. The commit stays on this machine: the view never pushes.
+
 ## Inside the navigator
 
 The overlay owns every keystroke, so bare arrows are free there.

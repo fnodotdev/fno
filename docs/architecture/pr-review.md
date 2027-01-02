@@ -46,4 +46,4 @@ Mail cannot carry a review. The mux mail door caps text at 400 chars on one line
 
 ## What it does not do
 
-It does not post to GitHub, because that writes on a public repo under your account. It does not edit files, show the worker's replies, or review uncommitted work. The diff pane (`prefix+D`) covers uncommitted work.
+It does not post to GitHub, because that writes on a public repo under your account. It does not edit files, show the worker's replies, or review uncommitted work. The [Changes view](mux-changes.md) (`prefix+D`) covers uncommitted work.

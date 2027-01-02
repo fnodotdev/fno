@@ -1,0 +1,52 @@
+diff --git a/README.md b/README.md
+index 8d1c2aa..b7f90e1 100644
+--- a/README.md
++++ b/README.md
+@@ -12,3 +12,4 @@ Install with the one-line script.
+ ## Use
+
+ Run `parcel send <file>` and share the link it prints.
++A link expires after one day. Pass `--keep` to hold it for a week.
+diff --git a/src/link.rs b/src/link.rs
+index 41f0c3d..9ce1b72 100644
+--- a/src/link.rs
++++ b/src/link.rs
+@@ -18,12 +18,17 @@ pub struct Link {
+     pub id: LinkId,
+     pub size: u64,
+     pub created: SystemTime,
++    pub keep: bool,
+ }
+
+ impl Link {
+-    /// A link is live for one day.
++    /// A link is live for one day, or for a week when it is kept.
+     pub fn expired(&self, now: SystemTime) -> bool {
+-        now.duration_since(self.created).unwrap_or_default() > DAY
++        let life = if self.keep { WEEK } else { DAY };
++        now.duration_since(self.created).unwrap_or_default() > life
+     }
+ }
+
+ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
++const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+diff --git a/src/old_args.rs b/src/old_args.rs
+deleted file mode 100644
+index 5f2c9aa..0000000
+--- a/src/old_args.rs
++++ /dev/null
+@@ -1,3 +0,0 @@
+-pub fn keep(args: &[String]) -> bool {
+-    args.iter().any(|a| a == "-k")
+-}
+diff --git a/tests/expiry.rs b/tests/expiry.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/expiry.rs
+@@ -0,0 +1,6 @@
++#[test]
++fn a_kept_link_lives_for_a_week() {
++    let link = Link::kept_at(UNIX_EPOCH);
++    assert!(!link.expired(UNIX_EPOCH + DAY * 6));
++    assert!(link.expired(UNIX_EPOCH + DAY * 8));
++}
