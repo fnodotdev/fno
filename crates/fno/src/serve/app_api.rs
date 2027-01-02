@@ -88,6 +88,7 @@ pub mod transcript_tail {
 
 pub mod chat_events {
     pub use crate::chat_events::opencode::newest_session_id;
+    pub use crate::chat_events::{newest_agy_session_id, NO_AGY_TRANSCRIPT};
 }
 
 pub mod web_hq {

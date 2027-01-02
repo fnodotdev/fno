@@ -251,7 +251,8 @@ STUB
 log "T7: transcript synth feeds loop-check a claude-shaped line"
 {
     setup_env
-    printf '{"role":"model","parts":[{"text":"<promise>MISSION COMPLETE: x</promise>"}]}\n' > "$TRANSCRIPT_FILE"
+    # agy's own step shape: no role, flat content.
+    printf '{"type":"PLANNER_RESPONSE","source":"MODEL","content":"<promise>MISSION COMPLETE: x</promise>"}\n' > "$TRANSCRIPT_FILE"
     CAP="${TMP_DIR}/captured.jsonl"
     STUB="${TMP_DIR}/fno-agent"
     make_stub "$STUB" <<STUB

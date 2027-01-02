@@ -243,7 +243,7 @@ fn event_frame(session: &SessionKey, events: &[ChatEvent]) -> String {
 fn error_frame(error: &ChatReadError) -> String {
     let kind = match error {
         ChatReadError::UnsupportedHarness(_) => "unsupported_harness",
-        ChatReadError::NotFound { .. } => "not_found",
+        ChatReadError::NotFound { .. } | ChatReadError::NoAgyTranscript => "not_found",
         _ => "io",
     };
     json!({"v": 1, "error": {"kind": kind, "message": error.to_string()}}).to_string()

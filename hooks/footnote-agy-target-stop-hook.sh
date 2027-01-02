@@ -396,16 +396,16 @@ TRANSCRIPT_PATH="$EARLY_TRANSCRIPT_PATH"
 # malformed line individually (the scan is newest-first, so losing an early
 # bad line is harmless).
 #
-# ponytail: agy's exact transcript.jsonl line schema is unconfirmed at build time
-# (deferred capture, dated 2026-07-11) -- this filter handles the documented-
-# likely shapes (Gemini model/parts, claude message.content, flat role/content).
-# A line matching none is dropped, which is SAFE: no promise detected -> the
-# adapter keeps the session working (loop-check's world-gate + NoProgress backstop
-# remain the real terminators). Tighten the filter once a real sample is captured.
+# agy writes a reply as a `PLANNER_RESPONSE` step with a flat `content` and no
+# role, so that type counts as the assistant. The Gemini model/parts and claude
+# shapes stay accepted. A line matching none is dropped, which is SAFE: no
+# promise detected -> the adapter keeps the session working (loop-check's
+# world-gate + NoProgress backstop remain the real terminators).
 synthesize_transcript() {
     jq -Rc '
         (fromjson? // empty) as $o
-        | ($o.message.role // $o.role // "") as $r
+        | ($o.message.role // $o.role
+            // (if $o.type == "PLANNER_RESPONSE" then "assistant" else "" end)) as $r
         | select($r == "assistant" or $r == "model")
         | ($o.message.content // $o.content) as $c
         | (

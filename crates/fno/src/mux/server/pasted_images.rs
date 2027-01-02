@@ -115,7 +115,7 @@ pub(crate) fn resolve(
     };
     let turns = match crate::chat_events::pasted_turns(&key, &stores.chat) {
         Ok(turns) => turns,
-        Err(ChatReadError::NotFound { .. }) => Vec::new(),
+        Err(ChatReadError::NotFound { .. } | ChatReadError::NoAgyTranscript) => Vec::new(),
         Err(error) => return Err(error.into()),
     };
     let candidates: Vec<&PastedTurn> = turns
