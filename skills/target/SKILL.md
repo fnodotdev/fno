@@ -34,13 +34,15 @@ resolve node  →  fno do target start <node>   worktree off origin/main + claim
               →  investigate                settle each open `- [ ]` unknown in the plan, append `chosen:` under ## Routes
               →  prior-work search          fno backlog find "<topic>" (the graph spans projects) + the sibling plans under the project's plans dir; prints matches; a read, never a gate
               →  implement                  edit the plan; atomic commits as you go
-              →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (the receipt's tests: line says where tests run)
-              →  docs step                   fno do docs surface --diff-base origin/main; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
+              →  validate                    the project's checks; fno repo: cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style
+              →  docs step                   fno do docs surface; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
               →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens), or --fresh when review.posture is independent_review (references/phase-bodies.md); a named config.review.reviewers entry replaces this step - run its invocation, then emit
               →  fix + re-review             only when the round raised findings; one clean round is enough
               →  /fno:ship pr create                  runs inline in this session; the body carries the reviewed-at line
               →  <promise>MISSION COMPLETE...  PR green + reviewed = done; merge if config.auto_merge.enabled
 ```
+
+fno repo: `docs/test-audit/scopes.tsv` at the root.
 
 The fno skills ship together. At each moment in `references/toolbag.md` (a red test, an unknown cause, a behavior change, a paint diff) reach for the skill by name. A reach is a call, never a copy. Load `fno:tdd` before the production edit of any behavior change.
 
@@ -52,7 +54,7 @@ When a backlog node or plan is already bound, that is the whole job. `fno do tar
 
 - **ready node** (a plan is bound and its frontmatter reads `status: ready`): you are on the spine above. The idea-first work (think, blueprint, discovery) is already done - do not re-open it or load its references. A typed **size profile** still sets the post-build phases (`references/pipeline-and-philosophy.md`). Multi-wave plans continue in this session. A flat single-file plan skips `ph_write`.
 - **design-rung node** (a plan is bound, frontmatter still `status: design`): take the `/blueprint`-first branch in init-state.md, then the spine.
-- **bare idea** (no plan): take the init-state.md branch for your model (D1065), then the spine.
+- **bare idea** (no plan): take the init-state.md branch for your model, then the spine.
 
 - **A `<help>` starts a workflow, never a stop.** Emit the `class` attribute. The classes: stale-plan, missing-prereq, ci-red, stuck, held, wait, env-denied, gate-deadlock, gate-unsatisfiable, question, budget. Take the routed step. The router blocks the in-session classes with their next move. It mails the off-session ones to the rung that owns them. It climbs the question ladder until a named owner rules. STOP only for irreversible, money, public surface, or taste. The class table: [help-routing.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/help-routing.md).
 - **Workers ask the lead, never the user.** A spawned, `bg`, or unattended worker never opens `AskUserQuestion`. Nobody sees it, so the worker idles. Every "present to user via AskUserQuestion" step in the references below means, for a worker, `fno inbox outstanding ask`. It goes to the lead first. The lead rules it or climbs it to the user. Keep working on other work while it waits. An attended session in the user's own terminal can still ask directly.
@@ -123,7 +125,7 @@ If the receipt prints `path: small`, read `references/small-path.md` in place of
 | investigate | before the first source edit | `references/investigate-phase.md`, `references/boundary-reconcile.md` on STALE |
 | build | the first commit | `references/phase-bodies.md` |
 | validate | before any push | `references/ship-phase.md` |
-| docs | `fno do docs surface --diff-base origin/main` prints a path | `references/docs-step.md`, `references/phase-bodies.md` |
+| docs | `fno do docs surface` prints a path | `references/docs-step.md`, `references/phase-bodies.md` |
 | review | the final local HEAD is built | `references/phase-bodies.md` |
 | ship and wait | `/fno:ship pr create`, a watcher, or the promise | `references/ship-and-promise.md`, `references/pre-promise.md`, `references/ship-phase.md` |
 

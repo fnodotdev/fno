@@ -387,6 +387,23 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
         assert_eq!(refusal.exit, 2);
         assert!(refusal.message.contains("--no-epic"));
     }
+    // A folder with no scope table is a user's project: who and why are
+    // filled, and the filing passes. This checkout carries the table, so
+    // nothing is filled there.
+    let bare = || {
+        let mut args = parse(&["--priority", "p2"]);
+        args.why = None;
+        args
+    };
+    let outside = tempfile::tempdir().unwrap();
+    let mut args = bare();
+    assume_record_fields(&mut args, outside.path());
+    assert_eq!(args.audience.as_deref(), Some("internal"));
+    assert!(check_filing_flags(&args).is_ok());
+    let mut args = bare();
+    assume_record_fields(&mut args, Path::new(env!("CARGO_MANIFEST_DIR")));
+    assert!(args.why.is_none() && args.audience.is_none());
+    assert!(check_filing_flags(&args).is_err());
 }
 
 #[test]

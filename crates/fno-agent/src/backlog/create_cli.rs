@@ -1315,6 +1315,8 @@ pub fn run(tail: &[String]) -> i32 {
         }
         ParsedAdd::Args(a) => a,
     };
+    let dir = filing_dir(&args);
+    assume_record_fields(&mut args, &dir);
     prompt_missing_record_fields(&mut args);
     match create_node(&args, &|_| None) {
         Ok(born) => {
@@ -1453,6 +1455,36 @@ fn prompt_missing_record_fields(args: &mut AddArgs) {
             args.audience = Some(a);
         }
     }
+}
+
+/// Who and why are the fno repo's own filing rule. In a user's project the
+/// door fills what is missing and says what it assumed. `dir` is the folder
+/// the node is filed for.
+fn assume_record_fields(args: &mut AddArgs, dir: &Path) {
+    if crate::test_delta::house_rules_apply(dir) {
+        return;
+    }
+    if args.why.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        let why = format!("filed as: {}", args.title);
+        eprintln!("assumed --why {why:?} (change it: fno backlog update <id> --set why=<goal>)");
+        args.why = Some(why);
+    }
+    if args.audience.is_none() && args.parent.is_none() {
+        eprintln!("assumed --audience internal");
+        args.audience = Some("internal".to_string());
+    }
+}
+
+/// The folder a filing is for: the `--project` checkout, else `--cwd`, else
+/// where the caller stands. The same order the node's cwd is stamped in.
+fn filing_dir(args: &AddArgs) -> PathBuf {
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    args.project
+        .as_deref()
+        .and_then(super::settings::project_root)
+        .map(PathBuf::from)
+        .or_else(|| args.cwd.as_deref().map(|cwd| here.join(cwd)))
+        .unwrap_or(here)
 }
 
 /// The graph-free flag checks every filing runs, in the order the refusals
@@ -1720,6 +1752,12 @@ pub(crate) fn create_node(
                     Some(s) => {
                         scope_carried_from = args.parent.clone();
                         Some(s)
+                    }
+                    // A parent that names nobody: a user's project assumes,
+                    // the fno repo asks.
+                    None if !crate::test_delta::house_rules_apply(&filing_dir(args)) => {
+                        eprintln!("assumed --audience internal");
+                        Some("internal".to_string())
                     }
                     None => None,
                 }
@@ -3356,6 +3394,10 @@ pub fn run_idea(tail: &[String]) -> i32 {
             return exit;
         }
         ParsedIdea::Args(mut a) => {
+            if a.wave_of.is_none() {
+                let dir = filing_dir(&a.add);
+                assume_record_fields(&mut a.add, &dir);
+            }
             prompt_missing_record_fields(&mut a.add);
             if a.wave_of.is_none() {
                 if let Err(r) = check_filing_flags(&a.add).and_then(|_| check_audience_word(&a.add))

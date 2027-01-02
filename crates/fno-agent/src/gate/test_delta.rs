@@ -429,6 +429,14 @@ pub fn scopes_opt_in(git_bin: &str, cwd: &Path) -> Result<Option<(PathBuf, Strin
     }
 }
 
+/// Whether `cwd` sits in a checkout of the fno repo, the one that carries the
+/// scope table. The rules this repo keeps for itself (refusals, wording, its
+/// own suite) read this. A folder with no git root, or a table that does not
+/// read, answers false.
+pub fn house_rules_apply(cwd: &Path) -> bool {
+    matches!(scopes_opt_in("git", cwd), Ok(Some(_)))
+}
+
 /// The scoped test-delta gate the push and create doors share with CI: nets
 /// per scope over the committed `{base}...{head}` diff, refused when a scope
 /// exceeds its cap (`docs/test-audit/scopes.tsv`). A repo with no table

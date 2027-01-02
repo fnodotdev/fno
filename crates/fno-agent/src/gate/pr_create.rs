@@ -534,6 +534,18 @@ pub(crate) fn open_unknowns(plan: &str) -> Vec<String> {
     open
 }
 
+/// A house rule of the fno repo: it refuses there with `code`, and in a
+/// user's project the same text is a warning and the create goes on.
+fn house_refusal(a: &Args, code: i32, text: &str) -> Option<i32> {
+    if crate::test_delta::house_rules_apply(&a.cwd) {
+        eprintln!("pr-create: REFUSED: {text}");
+        Some(code)
+    } else {
+        eprintln!("pr-create: warning: {text}");
+        None
+    }
+}
+
 /// The Serves gate: a node that names its goal owes the PR body an answer.
 /// The body carries a `Serves:` section with one met-or-not-met line per
 /// part of the node's why; a line marked not met names the follow-up node
@@ -549,23 +561,24 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     let scope = crate::backlog::question_intake::str_field(&row, "audience").unwrap_or("");
     let body = std::fs::read_to_string(&a.body_file).ok()?;
     let Some(serves) = serves_section(&body) else {
-        eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves section answering each part of it met or not met\n  why: {why}\n  pass: add a `Serves:` line or a `## Serves` heading; a part marked not met names the follow-up node (fno backlog carveout add)"
+        return house_refusal(
+            a,
+            6,
+            &format!("the node carries a why, so the body owes a Serves section answering each part of it met or not met\n  why: {why}\n  pass: add a `Serves:` line or a `## Serves` heading; a part marked not met names the follow-up node (fno backlog carveout add)"),
         );
-        return Some(6);
     };
     if serves.contains("not met") && !serves_has_follow_up(&serves) {
-        eprintln!(
-            "pr-create: REFUSED: a Serves line is marked not met and names no follow-up node\n  file one first: fno backlog carveout add"
+        return house_refusal(
+            a,
+            6,
+            "a Serves line is marked not met and names no follow-up node\n  file one first: fno backlog carveout add",
         );
-        return Some(6);
     }
     if scope.contains("customer") && !serves_is_customer_shaped(&serves) {
         eprintln!(
             "pr-create: notice: the node serves {scope}; the Serves: line should name the persona and its job"
         );
     }
-    let _ = why;
     None
 }
 
@@ -643,12 +656,14 @@ fn unknowns_gate_refusal(a: &Args) -> Option<i32> {
         if !premises_missing(&plan) {
             return None;
         }
-        eprintln!(
-            "pr-create: REFUSED: {} has no ## Premises section",
-            index.display()
+        return house_refusal(
+            a,
+            6,
+            &format!(
+                "{} has no ## Premises section\n  load /fno:verify-footnotes, measure each premise the node and plan assert, and write one verdict per line under ## Premises",
+                index.display()
+            ),
         );
-        eprintln!("  load /fno:verify-footnotes, measure each premise the node and plan assert, and write one verdict per line under ## Premises");
-        return Some(6);
     }
     eprintln!(
         "pr-create: REFUSED: {} unknown(s) still open in {}",
@@ -1412,8 +1427,10 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 &["log", "--format=%s", &format!("{base}..{}", a.head)],
             )
             .unwrap_or_default();
-            if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
-                return code;
+            if crate::test_delta::house_rules_apply(&a.cwd) {
+                if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
+                    return code;
+                }
             }
             let body = std::fs::read_to_string(&a.body_file).unwrap_or_default();
             if let Some(code) = deferral_gate_refusal(&body) {

@@ -1592,7 +1592,14 @@ check_ask_file() {
     # A missing row is the miss this gate exists for: name each absent kind.
     local consumers kind
     consumers=$(awk '/^## Consumers$/{on=1;next} /^#{1,2} /{on=0} on && /^\|/' "$file" | awk -F'|' '{print tolower($2)}')
-    for kind in build install sibling law mechanism cli mux tui web; do
+    # The sibling, law, mux and tui rows name the fno repo's own surfaces: its
+    # scope table marks it, and a user's project owes the generic rows only.
+    local kinds="build install mechanism cli web" root
+    root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -n "$root" && -f "$root/docs/test-audit/scopes.tsv" ]]; then
+        kinds="build install sibling law mechanism cli mux tui web"
+    fi
+    for kind in $kinds; do
         grep -q "$kind" <<<"$consumers" || problems+=("## Consumers has no row for '$kind' - add it with 'changes' or 'unaffected because <reason>'")
     done
     awk '/^## Ask$/{on=1;next} /^#{1,2} /{on=0} on && /^- / && !/^- (assumes|leaves out):/' "$file" | grep -q . \

@@ -411,7 +411,7 @@ fn cargo_runs_in_ci(project_root: &Path) -> bool {
         || crate::test_run::agent_freeze_set(project_root)
 }
 
-fn tests_line(project_root: &Path) -> String {
+pub(crate) fn tests_line(project_root: &Path) -> String {
     let mut cmds: Vec<&str> = Vec::new();
     if project_root.join("pyproject.toml").is_file()
         || project_root.join("cli/pyproject.toml").is_file()
@@ -1000,8 +1000,14 @@ fn required_bots(settings: &Settings) -> Vec<String> {
 /// The honored-if-present reviewer logins: unset resolves to the built-in
 /// default, an explicit `[]` is a real opt-out, a non-empty list EXTENDS the
 /// default.
-fn optional_bots(settings: &Settings) -> Vec<String> {
+///
+/// The built-in default is the fno repo's own review bot, so a user's project
+/// names only what its config lists.
+fn optional_bots(settings: &Settings, project_root: &Path) -> Vec<String> {
     const DEFAULT_OPTIONAL_APPS: &[&str] = &["chatgpt-codex-connector"];
+    if !crate::test_delta::house_rules_apply(project_root) {
+        return settings.optional_apps.clone().unwrap_or_default();
+    }
     match &settings.optional_apps {
         None => DEFAULT_OPTIONAL_APPS
             .iter()
@@ -1153,7 +1159,7 @@ fn done_when_line(manifest_raw: &Option<BTreeMap<String, String>>, project_root:
     // ONE settings load for the whole line; a missing file names itself.
     let settings = load_review_config(project_root);
     let mut bots = required_bots(&settings);
-    let mut optional = optional_bots(&settings);
+    let mut optional = optional_bots(&settings, project_root);
     let local = local_review_gates(&settings);
     // no_external skips loop-check's GitHub-login reads entirely: announcing
     // those gates anyway sends the session off to satisfy reviews nothing is
