@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Move the plugin catalog pins to a release tag. Pure file edit: no git, no
 # network. The release workflow checks out a pin branch, runs this, commits,
-# opens the pin PR and arms auto-merge.
+# and opens the pin PR for a lead to merge (this repository does not allow
+# auto-merge).
 #
 # Both plugin.json versions on main are bumped to the version JUST released.
 # The version a user's install reads lives in the PINNED tree: the stable
