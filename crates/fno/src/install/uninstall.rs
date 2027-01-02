@@ -67,7 +67,7 @@ const RESIDUE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const RESIDUE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
-const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
+const MARKETPLACE_NAMES: [&str; 4] = ["fno", "fno-dev", "footnote", "fno-rc"];
 
 /// What fno writes into its cache folder beyond the `cache/` rows of the
 /// state layout table. Any other name there is not fno's to delete.

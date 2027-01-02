@@ -995,6 +995,22 @@ fn sync_plugin(want: &str) {
     if ids.is_empty() {
         return;
     }
+    // `plugin update` cannot move a marketplace pinned to a tag, so the wiring
+    // step moves a candidate: to a newer one, or off it at a stable release.
+    if ids.iter().any(|(id, _)| id == "fno@fno-rc") {
+        let run = |argv: &[&str]| {
+            claude_plugin(argv.get(2..).unwrap_or_default(), 120).map_err(|e| e.to_string())
+        };
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let outcome = crate::setup_autowire::claude_wire(&home, want, &run);
+        println!(
+            "{}",
+            crate::setup_autowire::outcome_line("claude", &outcome)
+        );
+        return;
+    }
     if let Err(why) = claude_plugin(&["marketplace", "update"], 60) {
         eprintln!("fno update: WARNING: marketplace refresh failed ({why}); {BY_HAND}");
     }

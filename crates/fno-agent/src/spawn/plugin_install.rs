@@ -175,6 +175,8 @@ const LEGACY_MARKETPLACE_NAME: &str = "footnote";
 const PLUGIN_ID: &str = "fno@fno";
 const DEV_PLUGIN_ID: &str = "fno@fno-dev";
 const LEGACY_PLUGIN_ID: &str = "fno@footnote";
+/// The release candidate's id; its catalog is `fno-rc`.
+const CANDIDATE_PLUGIN_ID: &str = "fno@fno-rc";
 
 /// The fno records in a known_marketplaces.json, the local stage first.
 fn known_fno_marketplaces(known: &Value) -> Vec<&Value> {
@@ -204,10 +206,15 @@ fn is_local_source(record: &Value) -> bool {
 /// each. None when no id is registered.
 fn registry_fno_entries(registry: &Value) -> Option<Vec<&Value>> {
     let plugins = registry.get("plugins")?;
-    let lists: Vec<&Vec<Value>> = [DEV_PLUGIN_ID, PLUGIN_ID, LEGACY_PLUGIN_ID]
-        .iter()
-        .filter_map(|id| plugins.get(*id).and_then(Value::as_array))
-        .collect();
+    let lists: Vec<&Vec<Value>> = [
+        DEV_PLUGIN_ID,
+        PLUGIN_ID,
+        LEGACY_PLUGIN_ID,
+        CANDIDATE_PLUGIN_ID,
+    ]
+    .iter()
+    .filter_map(|id| plugins.get(*id).and_then(Value::as_array))
+    .collect();
     (!lists.is_empty()).then(|| lists.into_iter().flatten().collect())
 }
 
@@ -1202,9 +1209,14 @@ pub fn pack_status(harness: &str) -> Option<String> {
 
 /// Where claude reads its plugins from: the install door's resolution.
 pub(crate) fn claude_config_dir() -> PathBuf {
+    claude_config_dir_in(&dirs_home())
+}
+
+/// The same resolution under a named home.
+pub fn claude_config_dir_in(home: &Path) -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => dirs_home().join(".claude"),
+        _ => home.join(".claude"),
     }
 }
 
@@ -1363,6 +1375,45 @@ fn claude_remote_remedy(plugin_id: &str) -> String {
     )
 }
 
+/// `fno@fno` and a candidate's `fno@fno-rc` both on, so every hook runs
+/// twice: a person ran the public install commands beside a candidate.
+fn candidate_beside_stable(claude: &Path) -> Option<RenameFinding> {
+    #[derive(serde::Deserialize, Default)]
+    struct Registry {
+        #[serde(default)]
+        plugins: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct Settings {
+        #[serde(rename = "enabledPlugins", default)]
+        enabled: std::collections::BTreeMap<String, serde_json::Value>,
+    }
+    let read = |name: &str| std::fs::read_to_string(claude.join(name)).ok();
+    let registry: Registry = serde_json::from_str(&read("plugins/installed_plugins.json")?).ok()?;
+    let settings: Settings = read("settings.json")
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let on = |id: &str| {
+        registry.plugins.contains_key(id)
+            && settings.enabled.get(id).and_then(Value::as_bool) != Some(false)
+    };
+    (on(PLUGIN_ID) && on(CANDIDATE_PLUGIN_ID)).then(|| RenameFinding {
+        harness: "claude",
+        kind: "candidate-beside-stable",
+        name: CANDIDATE_PLUGIN_ID.to_string(),
+        detail: format!(
+            "claude has {PLUGIN_ID} and {CANDIDATE_PLUGIN_ID} both on, so every fno hook runs twice"
+        ),
+        command: "fno config setup auto-wire".to_string(),
+    })
+}
+
+/// The both-plugins-on finding as a doctor row. It reads Claude's own files,
+/// so a release install with no source checkout gets it too.
+pub fn candidate_beside_stable_row() -> Option<Value> {
+    candidate_beside_stable(&claude_config_dir()).and_then(|f| serde_json::to_value(f).ok())
+}
+
 /// The old-name registrations on this machine: Claude marketplaces whose
 /// url still names a renamed repo, plugin ids registered under the
 /// pre-rename marketplace, and the Codex plugin entry that names a
@@ -1450,6 +1501,9 @@ fn rename_findings() -> Vec<RenameFinding> {
                 command,
             });
         }
+    }
+    if let Some(finding) = candidate_beside_stable(&claude) {
+        findings.push(finding);
     }
     if local_stage_holds_public_name(&claude) {
         findings.push(RenameFinding {
@@ -1706,7 +1760,7 @@ fn print_roots_report(report: &RootsReport) {
         }
     }
     for f in &report.rename_findings {
-        println!("old-name install: {} fix: {}", f.detail, f.command);
+        println!("plugin install: {} fix: {}", f.detail, f.command);
     }
 }
 
@@ -4532,6 +4586,18 @@ mod tests {
         assert!(local_stage_holds_public_name(tmp.path()));
         assert!(commands_for(json!({"fno": github.clone(), "fno-dev": local})).is_empty());
         assert!(!local_stage_holds_public_name(tmp.path()));
+        // A candidate beside the stable plugin is named only while both are on.
+        let put = |rel: &str, v: Value| fs::write(tmp.path().join(rel), v.to_string()).unwrap();
+        put(
+            "plugins/installed_plugins.json",
+            json!({"plugins": {"fno@fno": [], "fno@fno-rc": []}}),
+        );
+        assert!(candidate_beside_stable(tmp.path()).is_some());
+        put(
+            "settings.json",
+            json!({"enabledPlugins": {"fno@fno": false}}),
+        );
+        assert!(candidate_beside_stable(tmp.path()).is_none());
         assert_eq!(
             commands_for(json!({"footnote": github})),
             ["uninstall fno@footnote", "marketplace remove footnote"]

@@ -1191,7 +1191,7 @@ fn emit_plugin_cache(view: &de::DoctorReport, err: bool) {
         emit(
             err,
             &format!(
-                "fno doctor: old-name install: {}. Fix: {}",
+                "fno doctor: plugin install: {}. Fix: {}",
                 f.detail.as_deref().unwrap_or_default(),
                 f.command.as_deref().unwrap_or_default()
             ),

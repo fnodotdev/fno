@@ -82,6 +82,14 @@ wsl --install        # installs WSL2 + Ubuntu; reboot if prompted
 
 Then open the Ubuntu shell and work from there. Install `gh` and `jq`. Run Claude Code inside WSL2, and follow the install steps above. Keep your repos on the Linux filesystem (under `~/`), not `/mnt/c/...`. On the Windows mount, file locking and file watches are slow and unreliable.
 
+## Try a release candidate
+
+A candidate (`0.0.26rc2`, say) carries its own hooks and skills. Install it with `curl -fsSL https://fno.sh | FNO_VERSION=0.0.26rc2 sh`, then run `fno config setup auto-wire`.
+
+In Claude Code the candidate installs as `fno@fno-rc`, from a catalog of its own, and `fno@fno` turns off. Its plugin options and data are its own, and a move to a newer candidate resets them. The public `fno` marketplace is not touched, so `claude plugin marketplace add fnodotdev/fno` keeps working. Running the public commands on a candidate turns both plugins on: `fno doctor` names it, and `fno config setup auto-wire` fixes it. To go back, run `fno update` to the next stable release. To go back to `0.0.25` or older, that program does not know the candidate plugin and leaves it on. Run `curl -fsSL https://fno.sh | FNO_VERSION=0.0.25 sh`, then `claude plugin marketplace remove fno-rc`, then `claude plugin enable fno@fno`. On a machine that never had `fno@fno`, run `claude plugin marketplace add fnodotdev/fno` and `claude plugin install fno@fno` instead of the last command.
+
+In Codex the plugin keeps the id `fno@fno` and is pinned to the candidate's tag.
+
 ## Verify it worked
 
 ```bash
